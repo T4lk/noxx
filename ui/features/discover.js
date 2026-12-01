@@ -954,9 +954,15 @@
       : 'My Wave is on: more songs are added as you listen')}</div>`);
   }
 
+  // Radio / My Wave is saved next to the resumed queue, so a restart (an update, a reboot) keeps
+  // adding songs like the seed instead of running out into autoplay's looser picks.
+  const AUTO_KEY = 'dc.auto';
+  const saveAuto = () => R.store(AUTO_KEY, D.auto ? { mode: D.auto.mode, seed: D.auto.seed } : null);
+
   function stopAuto() {
     if (!D.auto) return;
     D.auto = null;
+    saveAuto();
     updatePill();
     if (R.state.view === 'queue') R.render(true);
   }
@@ -969,6 +975,7 @@
     p.order = p.context.map((_, i) => i);
     p.pos = start;
     D.auto = { mode, seed, ctx: p.context, extending: false };
+    saveAuto();
     if (!keepPlaying) R.playTrack(p.context[start]);
     updatePill();
     R.queueChanged();
@@ -1194,6 +1201,17 @@
     if (added) return added + await topUp(attempt + 1);
     return 0;
   }
+
+  // The core restores the saved queue right after 'ready'; pick the radio back up on top of it.
+  R.on('ready', () => setTimeout(() => {
+    const saved = R.load(AUTO_KEY, null);
+    if (!saved || !saved.seed || (saved.mode !== 'radio' && saved.mode !== 'wave')) return;
+    if (D.auto || !R.player.current || !R.player.context.length || !R.pref('resumeSession', true)) { R.store(AUTO_KEY, null); return; }
+    D.auto = { mode: saved.mode, seed: saved.seed, ctx: R.player.context, extending: false };
+    R.log('info', `resumed ${saved.mode === 'radio' ? `radio from "${saved.seed.title}"` : 'My Wave'}`);
+    updatePill();
+    topUp();
+  }, 0));
 
   let lastTrack = null, endedNaturally = false;
   R.on('ended', () => { endedNaturally = true; });
