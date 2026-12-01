@@ -1144,7 +1144,16 @@
 
   // When any queue (a playlist, a mix, search results, one song) runs out, the core asks for more:
   // songs like what just played, then My Wave. The core falls back to trending after these.
-  R.addContinuation((recent, avoid) => looseRecs(recent, avoid, 20), 'radio');
+  R.addContinuation(async (recent, avoid) => {
+    // Skipping faster than radio tops up reaches the end of the queue. While radio is on, carry on
+    // from its seed, not from the songs just skipped (they are often the off-genre ones).
+    const a = D.auto;
+    if (a && a.mode === 'radio' && R.player.context === a.ctx) {
+      try { const r = await radioRecs(a.seed, { avoid, limit: 20 }); if (r.length) return r; } catch (e) { R.log('warn', `autoplay radio ${a.seed.title}: ${errText(e)}`); }
+      return looseRecs([a.seed, ...recent.filter((t) => !D.skipped.has(t.id))], avoid, 20);
+    }
+    return looseRecs(recent, avoid, 20);
+  }, 'radio');
   R.addContinuation(async (recent, avoid) => {
     const skip = new Set(avoid);
     return ((await loadWave(true)) || []).filter((t) => !skip.has(t.id));
