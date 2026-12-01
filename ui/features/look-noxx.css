@@ -10,6 +10,8 @@ html.th-noxx:not(.riff-android) {
   --nx-raised: var(--th-container-solid, var(--container));
   --nx-field: color-mix(in srgb, var(--nx-panel) 55%, var(--nx-raised));
   --nx-hover: var(--container-high);
+  /* popups stay opaque whatever the UI transparency slider says */
+  --nx-pop: var(--th-container-high-solid, var(--container-high));
   --nx-hi: var(--container-highest);
   --nx-sep: color-mix(in srgb, var(--on-surface) 11%, transparent);
   --nx-ring: inset 0 0 0 1px color-mix(in srgb, var(--on-surface) 8%, transparent);
@@ -164,7 +166,7 @@ html.th-noxx:not(.riff-android) .th-dd-trigger { background: var(--nx-hi) !impor
 
 /* ---------- popups: menus, dropdowns, modals, toasts ---------- */
 html.th-noxx:not(.riff-android) .menu, html.th-noxx:not(.riff-android) .th-dd-menu {
-  background: var(--nx-hover) !important; border-radius: 12px !important; padding: 5px !important;
+  background: var(--nx-pop) !important; border-radius: 12px !important; padding: 5px !important;
   box-shadow: var(--nx-ring), 0 18px 48px rgba(0, 0, 0, .6) !important; backdrop-filter: none !important;
 }
 html.th-noxx:not(.riff-android) .menu button, html.th-noxx:not(.riff-android) .th-dd-opt { border-radius: 8px !important; }
@@ -470,7 +472,7 @@ html.th-noxx:not(.riff-android) .track-row:active, html.th-noxx:not(.riff-androi
    ====================================================================== */
 /* recent searches under the search box */
 html.th-noxx:not(.riff-android) .search-history {
-  top: calc(100% + 6px); padding: 5px; background: var(--nx-hover); border: 0; border-radius: 12px;
+  top: calc(100% + 6px); padding: 5px; background: var(--nx-pop); border: 0; border-radius: 12px;
   box-shadow: var(--nx-ring), 0 18px 48px rgba(0, 0, 0, .6); animation: nx-pop 140ms var(--nx-ease); transform-origin: top center;
 }
 html.th-noxx:not(.riff-android) .sh-head { padding: 6px 10px 6px; color: var(--nx-mute); font-weight: 600; }
@@ -604,7 +606,7 @@ html.th-noxx:not(.riff-android) #cover-bg { opacity: var(--nx-glow, .6); }
 /* ---------- menus and dropdowns are solid (text under them must never read through) ---------- */
 html.th-noxx:not(.riff-android) .menu, html.th-noxx:not(.riff-android) .th-dd-menu, html.th-noxx:not(.riff-android) .imp-dd-menu,
 html.th-noxx:not(.riff-android) .search-history, html.th-noxx:not(.riff-android) .ly-timing {
-  background: var(--nx-hover) !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; opacity: 1;
+  background: var(--nx-pop) !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; opacity: 1;
 }
 html.th-noxx:not(.riff-android) .th-dd:not(.open) .th-dd-menu { opacity: 0; }
 html.th-noxx:not(.riff-android) :is(.menu, .th-dd-menu, .imp-dd-menu, .modal, .search-history)::-webkit-scrollbar { width: 6px; }
