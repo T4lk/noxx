@@ -8,7 +8,7 @@
   const R = window.riff;
 
   // The bottom-bar bars are off by default (they added little); Settings → Interface turns them on.
-  const DEF = { barWave: false, vizOpacity: 85, vizSmooth: 70, vizSens: 100, wavyProgress: true, progressKnob: true, progressBg: true, crossfade: 4 };
+  const DEF = { barWave: false, vizOpacity: 85, vizSmooth: 70, vizSens: 100, wavyProgress: false, progressKnob: true, progressBg: true, crossfade: 4 };
   // One-time: switch it off for anyone who had the old default.
   if (R.load('barWave.offByDefault', false) !== true) { R.store('barWave', false); R.store('barWave.offByDefault', true); }
   // One-time: songs blend into each other (4 s crossfade) unless a crossfade was already chosen.
@@ -212,11 +212,15 @@
       log(`playbar visualizer off ${ok(box.style.display === 'none' && !(R.analyserHolders ? R.analyserHolders() : []).includes('bar') && (others.length > 0 || !/\+viz$/.test(R.fx?.routing || '')))}: routing=${R.fx?.routing} other holders=${others.join(',') || 'none'}`);
 
       // 3. progress bar prefs -> body classes
+      const was = { wavyProgress: P.wavyProgress, progressKnob: P.progressKnob, progressBg: P.progressBg };
       set('wavyProgress', false); set('progressKnob', false); set('progressBg', false); applyProgress();
       const off = b.contains('no-wavy') && b.contains('no-knob') && b.contains('no-progress-bg');
       set('wavyProgress', true); set('progressKnob', true); set('progressBg', true); applyProgress();
       const on = !b.contains('no-wavy') && !b.contains('no-knob') && !b.contains('no-progress-bg');
-      log(`playbar progress prefs ${ok(off && on && R.load('wavyProgress', null) === true)}: off=${off} on=${on}`);
+      const stored = R.load('wavyProgress', null) === true;
+      for (const [k, v] of Object.entries(was)) set(k, v);
+      applyProgress();
+      log(`playbar progress prefs ${ok(off && on && stored)}: off=${off} on=${on}`);
 
       // 4. viz settings mapping (riff clamps)
       set('vizSmooth', 70); set('vizSens', 100); set('vizOpacity', 85); applyVizVars();
