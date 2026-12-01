@@ -166,6 +166,74 @@ async fn sc_login(app: AppHandle, state: State<'_, AppState>, force: bool) -> Re
     Err(err("Sign-in timed out."))
 }
 
+/// SoundCloud's sign-in token lives about 24 hours. The sign-in window's cookie jar also
+/// holds a long-lived `oauth_refresh_token`, and soundcloud.com swaps it for a fresh
+/// `oauth_token` cookie whenever the site loads. So when the saved token is (nearly) dead,
+/// load soundcloud.com in a hidden window with that jar and save the token it hands out.
+/// Does nothing when signed out, when the token has hours left, or when the jar holds no
+/// login (browser-bookmark sign-ins); those keep the old "session expired" prompt.
+#[cfg(desktop)]
+async fn renew_session(app: &AppHandle) -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    const RENEW_LABEL: &str = "sc-renew";
+
+    let state = app.state::<AppState>();
+    if !state.sc.needs_renewal(Duration::from_secs(2 * 60 * 60)) || reset_marker(&state).exists() {
+        return false;
+    }
+    // A visible sign-in window owns the jar; it saves its own token.
+    if app.get_webview_window(LOGIN_LABEL).is_some() || RUNNING.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    let stale = state.sc.session_token().unwrap_or_default();
+    let blank = Url::parse("about:blank").unwrap();
+    let built = WebviewWindowBuilder::new(app, RENEW_LABEL, WebviewUrl::External(blank))
+        .title("SoundCloud")
+        .data_directory(state.data_dir.join("sc-login-webview"))
+        .visible(false)
+        .skip_taskbar(true)
+        .focused(false)
+        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .build();
+    let Ok(win) = built else {
+        RUNNING.store(false, Ordering::SeqCst);
+        return false;
+    };
+
+    let mut renewed = false;
+    let mut tried = stale.clone();
+    // The jar may already hold a newer token (refreshed during an earlier visit).
+    let mut navigated = false;
+    for _ in 0..40 {
+        if let Some(token) = read_oauth_cookie(&win).filter(|t| *t != tried) {
+            tried = token.clone();
+            if state.sc.login_with_token(&token).await.is_ok() {
+                renewed = true;
+                break;
+            }
+        }
+        if !navigated {
+            navigated = true;
+            if win.navigate(Url::parse("https://soundcloud.com/discover").unwrap()).is_err() {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(750)).await;
+    }
+    let _ = win.close();
+    RUNNING.store(false, Ordering::SeqCst);
+    if renewed {
+        let _ = app.emit("sc-status", state.sc.status());
+    }
+    renewed
+}
+
+#[cfg(mobile)]
+async fn renew_session(_app: &AppHandle) -> bool {
+    false
+}
+
 fn after_login(app: &AppHandle) {
     let status = app.state::<AppState>().sc.status();
     let _ = app.emit("sc-status", status);
@@ -412,6 +480,11 @@ pub fn run() {
             sc.set_on_expired(move || {
                 let status = handle.state::<AppState>().sc.status();
                 let _ = handle.emit("sc-status", status);
+                // Try to get a fresh token quietly before the user has to sign in again.
+                let handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    renew_session(&handle).await;
+                });
             });
             app.manage(AppState {
                 sc,
@@ -425,6 +498,7 @@ pub fn run() {
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 loop {
+                    renew_session(&handle).await;
                     let _ = sync_likes_inner(&handle).await;
                     tokio::time::sleep(LIKES_SYNC_EVERY).await;
                 }

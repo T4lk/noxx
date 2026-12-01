@@ -269,6 +269,22 @@ impl SoundCloud {
         self.session.read().unwrap().as_ref().map(|s| s.oauth_token.clone())
     }
 
+    /// The saved token, when signed in.
+    pub fn session_token(&self) -> Option<String> {
+        self.saved_token()
+    }
+
+    /// True when signed in and the saved token was rejected or expires within `margin`.
+    /// SoundCloud's web tokens are JWTs that live about 24 hours; a token without a
+    /// readable expiry only counts once it has been rejected.
+    pub fn needs_renewal(&self, margin: Duration) -> bool {
+        let Some(token) = self.saved_token() else { return false };
+        if *self.rejected_token.read().unwrap() == token {
+            return true;
+        }
+        jwt_exp(&token).is_some_and(|exp| exp <= now_secs() + margin.as_secs())
+    }
+
     /// The token to send, or None when logged out or the token was rejected.
     pub(crate) fn token(&self) -> Option<String> {
         let token = self.saved_token()?;
@@ -766,6 +782,32 @@ impl SoundCloud {
 // helpers / mapping
 // ------------------------------------------------------------------
 
+/// The `exp` claim (unix seconds) of a JWT, read without checking the signature.
+fn jwt_exp(token: &str) -> Option<u64> {
+    let payload = token.split('.').nth(1)?;
+    let mut bytes = Vec::with_capacity(payload.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in payload.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'-' | b'+' => 62,
+            b'_' | b'/' => 63,
+            b'=' => break,
+            _ => return None,
+        };
+        acc = (acc << 6) | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    serde_json::from_slice::<Value>(&bytes).ok()?.get("exp")?.as_u64()
+}
+
 pub(crate) fn id_of(v: &Value) -> Option<String> {
     match &v["id"] {
         Value::Number(n) => Some(n.to_string()),
@@ -933,6 +975,15 @@ mod tests {
         ]);
         let ranked: Vec<&str> = rank_transcodings(&list).iter().map(|t| t["url"].as_str().unwrap()).collect();
         assert_eq!(ranked, vec!["c", "a", "e"]);
+    }
+
+    #[test]
+    fn reads_jwt_expiry() {
+        // {"exp":1795623457,"sub":"x"}
+        let token = "eyJhbGciOiJSUzI1NiJ9.eyJleHAiOjE3OTU2MjM0NTcsInN1YiI6IngifQ.sig";
+        assert_eq!(jwt_exp(token), Some(1795623457));
+        assert_eq!(jwt_exp("not-a-jwt"), None);
+        assert_eq!(jwt_exp("2-1234567-abcdef"), None);
     }
 
     #[test]
