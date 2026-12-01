@@ -781,6 +781,12 @@
   }
   window.addEventListener('resize', () => { if (tv.open) { vizResize(); updateViz(); } });
   R.on('play', updateViz);
+  // Settings sliders (playbar.js applyVizVars) emit 'vizsettings': apply the opacity right away.
+  // Smoothness / sensitivity are read per frame in vizDraw, so they are already live.
+  R.on('vizsettings', (s) => {
+    const o = s && Number.isFinite(s.opacity) ? s.opacity : window.riff.vizSettings?.().opacity;
+    if (o != null) tvEl.style.setProperty('--tvk-vis-opacity', String(o));
+  });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) updateViz(); });
 
   function updateTv() {

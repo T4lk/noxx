@@ -58,7 +58,10 @@
   box.append(cv);
   (document.querySelector('.pb-right') || document.body).prepend(box);
   const c2 = cv.getContext('2d');
-  let freq = null, color = '#fff', loop = 0, drawn = false;
+  let freq = null, prev = null, color = '#fff', loop = 0, drawn = false;
+  // Smoothness / sensitivity, same mapping as the karaoke visualizer (R.vizSettings); kept live via 'vizsettings'.
+  let vs = R.vizSettings();
+  R.on('vizsettings', (s) => { vs = s || R.vizSettings(); });
 
   function sizeCanvas() {
     const r = cv.getBoundingClientRect();
@@ -72,16 +75,19 @@
   function draw() {
     c2.clearRect(0, 0, W, H);
     drawn = false;
-    if (R.audio.paused) return;
+    if (R.audio.paused) { prev?.fill(0); return; }
     const an = R.getAnalyser('bar');
     if (!an) return;
-    if (!freq || freq.length !== an.frequencyBinCount) freq = new Uint8Array(an.frequencyBinCount);
+    if (!freq || freq.length !== an.frequencyBinCount) { freq = new Uint8Array(an.frequencyBinCount); prev = new Float32Array(an.frequencyBinCount); }
     an.getByteFrequencyData(freq);
+    const { smooth, sens } = vs;
     c2.fillStyle = color;
     const startX = (W - BARS * (BAR_W + GAP)) / 2;
     c2.beginPath();
     for (let i = 0; i < BARS; i++) {
-      const h = Math.max(2, ((freq[i * 2] || 0) / 255) * (H - 4));
+      const b = i * 2;
+      prev[b] = prev[b] * smooth + Math.min(255, (freq[b] || 0) * sens) * (1 - smooth);
+      const h = Math.max(2, (prev[b] / 255) * (H - 4));
       c2.roundRect(startX + i * (BAR_W + GAP), H - h, BAR_W, h, 2);
     }
     c2.fill();

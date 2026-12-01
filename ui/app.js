@@ -1906,7 +1906,7 @@ const coreSettings = {
   tracks: {
     before() {
       SET.group([
-        SET.prefToggle('searchArtists', true, 'Show artists in search'),
+        SET.prefToggle('searchArtists', true, 'Show artists in search (SoundCloud)'),
         SET.prefToggle('showLocal', true, 'Show My files tab', '', applyBodyPrefs),
       ]);
     },
@@ -1942,7 +1942,7 @@ const coreSettings = {
       const homeRender = () => { if (['home', 'discover', 'search'].includes(state.view)) render(true); };
       SET.group([
         SET.prefToggle('albums', true, 'Albums', 'Shows albums in search results'),
-        SET.prefToggle('homeAmbient', true, 'Ambient light on home page', 'Display colored glow behind the recommendation card', applyBodyPrefs),
+        SET.prefToggle('homeAmbient', true, 'Ambient light behind My Wave', 'Coloured glow behind the My Wave card on Discover', applyBodyPrefs),
         SET.prefToggle('myWave', true, 'My Wave recommendations', 'Show personal recommendations on the Discover page', homeRender),
         SET.prefToggle('jumpBack', true, 'Jump back in', 'Recently played tracks on the home page', homeRender),
         SET.prefToggle('reduceMotion', false, 'Reduce motion', 'Replace spring animations with simple fades', applyBodyPrefs),
@@ -2429,6 +2429,13 @@ function drawWave(dt = 0) {
     ctx.stroke();
     ctx.restore();
   }
+  // Wavy progress (Settings > Tracks): the played part is a gentle sine. The phase only moves while
+  // playing (not while dragging, and never with reduce motion / performance mode); this runs from
+  // the paced wave + cover loop below, so no extra frame loop is needed.
+  const wavy = !cls.contains('no-wavy');
+  if (wavy && dt && !audio.paused && !dragging && !cls.contains('reduce-motion') && !cls.contains('perf')) {
+    phase = (phase + dt * 3.5) % (Math.PI * 2);
+  }
   if (x > PAD + 1) {
     ctx.save();
     ctx.strokeStyle = wavePrimary;
@@ -2438,6 +2445,14 @@ function drawWave(dt = 0) {
     ctx.globalAlpha = 0.95;
     ctx.beginPath();
     ctx.moveTo(PAD, mid);
+    if (wavy) {
+      // Amplitude eases in over the first wavelength and flattens into the knob, so both ends sit on the midline.
+      const amp = Math.max(0, Math.min(5, mid - 6)) * Math.min(1, (x - PAD) / 42);
+      for (let px = PAD; px < x; px += 2) {
+        const env = Math.min(1, (px - PAD) / 10, (x - px) / 12);
+        ctx.lineTo(px, mid + amp * env * Math.sin(WAVE_K * (px - PAD) - phase));
+      }
+    }
     ctx.lineTo(x, mid);
     ctx.stroke();
     ctx.restore();

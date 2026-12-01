@@ -60,7 +60,7 @@
       const bar = document.createElement('div');
       bar.className = 'nx-tabs';
       bar.setAttribute('role', 'tablist');
-      bar.innerHTML = TABS.map(([t, label]) =>
+      bar.innerHTML = TABS.filter(([t]) => t !== 'files' || R.pref('showLocal', true) || v === 'files').map(([t, label]) =>
         `<button type="button" role="tab" class="nx-tab${t === v ? ' active' : ''}" aria-selected="${t === v}" data-nx-tab="${t}">${label}</button>`).join('');
       bar.addEventListener('click', (e) => { const b = e.target.closest('[data-nx-tab]'); if (b && b.dataset.nxTab !== R.state.view) R.go(b.dataset.nxTab); });
       view.prepend(bar);
@@ -88,7 +88,7 @@
   const GLASS = { noxxBlur: { def: 24, min: 0, max: 40, unit: 'px', css: '--nx-blur', fmt: (v) => `${v}px` },
                   noxxGlass: { def: 84, min: 40, max: 100, unit: '%', css: '--nx-glass', fmt: (v) => `${v}%` },
                   noxxGlow: { def: 60, min: 0, max: 100, unit: '%', css: '--nx-glow', fmt: (v) => String(v / 100) },
-                  noxxDim: { def: 0, min: 0, max: 90, unit: '%', css: '--nx-dim', fmt: (v) => String(v / 100) } };
+                  noxxDim: { def: 0, min: 0, max: 90, unit: '%', css: '--nx-darken', fmt: (v) => String(v / 100) } };
   // A dark layer over the background (album glow, mesh, your image or video), under the cards.
   const dim = document.createElement('div');
   dim.className = 'nx-dim';
@@ -110,7 +110,7 @@
         <div class="th-hints"><span>${lo}</span><span>${hi}</span></div><div class="th-desc">${desc}</div></div>`;
     };
     R.add('<div class="section-title">Background and glass</div>');
-    const g = R.add(`<div class="th-group">${row('noxxBlur', 'Blur', 'Blurs what is behind the cards and the player. Turn it down if the app feels slow on your PC.', 'Off', 'Strong')}${row('noxxGlass', 'Card opacity', 'Lower lets more of the background show through the cards.', 'See-through', 'Solid')}${row('noxxGlow', 'Album glow', 'How bright the colour from the playing cover is behind the app. Turn the glow itself on or off in Banners > Cover background.', 'Off', 'Full')}${row('noxxDim', 'Darken background', 'Dims the glow, mesh or your own image or video so text stays easy to read. Pick an image or video in Banners > Background media.', 'None', 'Dark')}</div>`);
+    const g = R.add(`<div class="th-group">${row('noxxBlur', 'Blur', root.classList.contains('nx-nogpu') ? 'Off while noxx runs without the GPU (Performance mode). Turn Performance mode off to use it.' : 'Blurs what is behind the cards and the player. Easiest to see with a background image or video; the album glow is already soft. Turn it down if the app feels slow on your PC.', 'Off', 'Strong')}${row('noxxGlass', 'Card opacity', 'Lower lets more of the background show through the cards.', 'See-through', 'Solid')}${row('noxxGlow', 'Album glow', 'How bright the colour from the playing cover is behind the app. Turn the glow itself on or off in Banners > Cover background.', 'Off', 'Full')}${row('noxxDim', 'Darken background', 'Dims the glow, mesh or your own image or video so text stays easy to read. Pick an image or video in Banners > Background media.', 'None', 'Dark')}</div>`);
     g.addEventListener('input', (e) => {
       const i = e.target.closest('[data-nx-glass]');
       if (!i) return;

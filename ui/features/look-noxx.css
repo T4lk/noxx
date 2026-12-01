@@ -546,11 +546,11 @@ html.th-noxx:not(.riff-android) .sc-msg.bad { color: #F07A7A; }
 html.th-noxx:not(.riff-android) .main-content, html.th-noxx:not(.riff-android) .right-panel, html.th-noxx:not(.riff-android) body.docked .playbar, html.th-noxx:not(.riff-android) .playbar,
 html.th-noxx:not(.riff-android).nx-min body.docked .rail:not(#x) { backdrop-filter: none !important; }
 html.th-noxx:not(.riff-android) .main-content, html.th-noxx:not(.riff-android) .right-panel, html.th-noxx:not(.riff-android) body.docked .playbar, html.th-noxx:not(.riff-android) .playbar {
-  background: color-mix(in srgb, var(--surface) var(--nx-glass, 84%), transparent) !important;
+  background: color-mix(in srgb, var(--nx-panel) var(--nx-glass, 84%), transparent) !important;
   -webkit-backdrop-filter: blur(var(--nx-blur, 28px)) saturate(120%) !important; backdrop-filter: blur(var(--nx-blur, 28px)) saturate(120%) !important;
 }
 html.th-noxx:not(.riff-android):not(.nx-min) body.docked .rail {
-  background: color-mix(in srgb, var(--surface) var(--nx-glass, 84%), transparent) !important;
+  background: color-mix(in srgb, var(--nx-panel) var(--nx-glass, 84%), transparent) !important;
   -webkit-backdrop-filter: blur(var(--nx-blur, 28px)) saturate(120%) !important; backdrop-filter: blur(var(--nx-blur, 28px)) saturate(120%) !important;
 }
 html.th-noxx:not(.riff-android) .search-box { background: color-mix(in srgb, var(--nx-field) 80%, transparent); -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); }
@@ -602,7 +602,7 @@ html.th-noxx:not(.riff-android) .imp-modal .btn:disabled { opacity: .5; }
 
 /* ---------- background: album glow strength and a dim layer (Settings > Theme > Background and glass) ---------- */
 .nx-dim { display: none; }
-html.th-noxx:not(.riff-android) .nx-dim { display: block; position: fixed; inset: 0; z-index: -1; pointer-events: none; background: #000; opacity: var(--nx-dim, 0); transition: opacity 160ms ease; }
+html.th-noxx:not(.riff-android) .nx-dim { display: block; position: fixed; inset: 0; z-index: -1; pointer-events: none; background: #000; opacity: var(--nx-darken, 0); transition: opacity 160ms ease; }
 html.th-noxx:not(.riff-android) #cover-bg { opacity: var(--nx-glow, .6); }
 
 /* ---------- menus and dropdowns are solid (text under them must never read through) ---------- */
@@ -655,7 +655,7 @@ html.th-noxx:not(.riff-android) #right-panel .rp-next::-webkit-scrollbar { width
 html.th-noxx:not(.riff-android) #right-panel .rp-next::-webkit-scrollbar-thumb { background: var(--nx-hi); border-radius: 3px; }
 /* shaped cover: centred on the card, no box behind it */
 html.th-noxx:not(.riff-android) #right-panel.np-shaped .rp-art-box { background: none !important; }
-html.th-noxx:not(.riff-android) #right-panel.np-shaped .rp-meta { text-align: center; }
+html.th-noxx:not(.riff-android) #right-panel.np-shaped.np-center .rp-meta { text-align: center; }
 
 /* ---------- audio popup (enhancer, speed, equalizer, sleep timer) ---------- */
 html.th-noxx:not(.riff-android) .modal.fx-modal {
