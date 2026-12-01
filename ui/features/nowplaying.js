@@ -553,13 +553,13 @@
       S.select({ name: 'Now playing cover', desc: 'Large fills the panel with the title on the cover; Shaped morphs between expressive shapes',
         options: [['large', 'Large'], ['shaped', 'Shaped']], value: pref('cover'), onChange: (v) => R.setPref(PREF.cover[0], v) }),
       S.select({ name: 'Now playing alignment', options: [['left', 'Left'], ['center', 'Centre']], value: pref('align'), onChange: (v) => R.setPref(PREF.align[0], v) }),
-      S.prefToggle(PREF.tint[0], PREF.tint[1], 'Tint pages with the cover colour', 'A soft colour wash at the top of playlists, mixes and artist pages'),
+      S.prefToggle(PREF.tint[0], PREF.tint[1], 'Tint pages with the cover colour', 'A soft colour wash at the top of playlists, mixes and artist pages (not on this Settings page)'),
       S.select({ name: 'Now playing panel', desc: 'Cover only shows just the big cover with the title, nothing under it',
         options: [['full', 'Full'], ['cover', 'Cover only']], value: pref('panel'), onChange: (v) => R.setPref(PREF.panel[0], v) }),
       S.prefToggle(PREF.next[0], PREF.next[1], 'Show up next in the panel', 'The list of upcoming songs under the cover. Click its heading to fold it'),
       S.prefToggle(PREF.artist[0], PREF.artist[1], 'Show About the artist', 'Artist picture, followers, bio and Follow'),
       S.prefToggle(PREF.credits[0], PREF.credits[1], 'Show credits', 'Artist, source, genre and year'),
-      S.prefToggle(PREF.queue[0], PREF.queue[1], 'Show next in queue', 'The next song you queued yourself'),
+      S.prefToggle(PREF.queue[0], PREF.queue[1], 'Show next in queue', 'The next song you queued yourself, shown while lyrics are open'),
     ], 'np-settings');
     const rows = [
       S.prefToggle(PREF.glow[0], PREF.glow[1], 'Glow behind the now playing cover', 'A soft light behind the cover and lyrics that moves with the music'),

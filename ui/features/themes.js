@@ -923,6 +923,15 @@
         if (lab) lab.textContent = DD[k][cfg[k]];
         dd.querySelectorAll('.th-dd-opt').forEach((o) => o.classList.toggle('selected', o.dataset.v === cfg[k]));
       });
+      // The mesh is drawn under the cover background and under background media, so either hides it.
+      const meshBlock = cfg.bgMedia ? 'Hidden while a background image or video is set (Banners > Background media).'
+        : cfg.coverBg ? 'Hidden while Banners > Cover background is on.' : '';
+      host.querySelectorAll('[data-th-mesh-lock]').forEach((n) => n.classList.toggle('is-disabled', !cfg.mesh || !!meshBlock));
+      host.querySelectorAll('[data-th-mesh-note]').forEach((n) => {
+        const text = !cfg.mesh ? (n.tagName === 'DIV' ? 'Turn on Background mesh gradient in Advanced first.' : '') : meshBlock;
+        n.hidden = !text;
+        n.textContent = n.tagName === 'SPAN' && text ? ` · ${text}` : text;
+      });
       host.querySelectorAll('[data-th-media-reset]').forEach((b) => { b.disabled = !cfg[b.dataset.thMediaReset === 'banner' ? 'bannerMedia' : 'bgMedia']; });
       const glassOn = false;
       host.querySelectorAll('[data-th-auto-lock], [data-th-glass-lock]').forEach((n) => n.classList.toggle('is-disabled', (n.hasAttribute('data-th-auto-lock') && eff.auto) || (n.hasAttribute('data-th-glass-lock') && glassOn)));
@@ -941,11 +950,16 @@
 
   // Picking a colour while in "Auto (album)" switches to the mode auto last showed (as riff does).
   function leaveAuto() { if (cfg.mode === 'auto') cfg.mode = lastEffectiveMode === 'light' ? 'light' : 'dark'; }
+  // Intensity 0 is the black and white noxx palette, which ignores accent, hue, style and
+  // brightness. Touching any of those means colour is wanted, so bring the colour in.
+  const GREY_WAKE = 60;
+  function leaveGrey() { if (cfg.intensity === 0) cfg.intensity = GREY_WAKE; }
 
   function setSlider(k, v, commit) {
     switch (k) {
-      case 'hue': leaveAuto(); cfg.accent = hslToHex(v, 55, 50); break;
-      case 'intensity': case 'brightness': if (cfg.mode === 'auto') return; cfg[k] = v; break;
+      case 'hue': leaveAuto(); leaveGrey(); cfg.accent = hslToHex(v, 55, 50); break;
+      case 'intensity': if (cfg.mode === 'auto') return; cfg[k] = v; break;
+      case 'brightness': if (cfg.mode === 'auto') return; leaveGrey(); cfg[k] = v; break;
       case 'speed': case 'blur': cfg.meshCfg = { ...cfg.meshCfg, [k]: v }; break;
       default: cfg[k] = v;
     }
@@ -964,7 +978,7 @@
         if (label) label.textContent = FMT[t.dataset.thK](+t.value);
         setSlider(t.dataset.thK, +t.value, false);
       } else if (t.matches('input[type=color]')) {
-        leaveAuto(); cfg.accent = t.value; schedule(); save();
+        leaveAuto(); leaveGrey(); cfg.accent = t.value; schedule(); save();
       }
     });
     host.addEventListener('change', (e) => {
@@ -981,7 +995,7 @@
         schedule(); save(); return;
       }
       const swatch = t.closest('.th-swatch');
-      if (swatch) { leaveAuto(); cfg.accent = swatch.dataset.color; schedule(); save(); return; }
+      if (swatch) { leaveAuto(); leaveGrey(); cfg.accent = swatch.dataset.color; schedule(); save(); return; }
       const swb = t.closest('[data-th-sw]');
       if (swb) {
         const k = swb.dataset.thSw;
@@ -1002,7 +1016,9 @@
       const opt = t.closest('.th-dd-opt');
       if (opt) {
         const dd = opt.closest('.th-dd');
-        cfg[dd.dataset.thDd || 'style'] = opt.dataset.v;
+        const ddKey = dd.dataset.thDd || 'style';
+        if (ddKey === 'style') leaveGrey();
+        cfg[ddKey] = opt.dataset.v;
         dd.classList.remove('open'); schedule(); save(); return;
       }
       const pick = t.closest('[data-th-media]');
@@ -1045,7 +1061,7 @@
       ${item(top('Hue', val('hue')) + `<div class="th-sl th-hue"><div class="th-hue-track">${Array.from({ length: 12 }, (_, i) => `<i style="background:linear-gradient(90deg,hsl(${i * 30} 75% 55%),hsl(${(i + 1) * 30} 75% 55%))"></i>`).join('')}</div><input type="range" data-th-k="hue" min="0" max="360" step="1"></div>`, ' data-th-glass-lock')}
       ${item(top('Intensity', val('intensity')) + slider('intensity', 0, 100, 1) + hints('Black & white', 'Soft', 'Vivid'), ' data-th-auto-lock data-th-glass-lock')}
       ${item(top('Brightness', val('brightness')) + slider('brightness', 0, 100, 1) + hints('Dark', 'Default', 'Bright'), ' data-th-auto-lock data-th-glass-lock')}
-      ${item(top('Mesh gradient brightness', val('meshBrightness'), '<button type="button" class="th-mini" data-th-mesh>Configure</button>') + slider('meshBrightness', 0, 100, 5) + hints('Off', 'Subtle', 'Full'))}
+      ${item(top('Mesh gradient brightness', val('meshBrightness'), '<button type="button" class="th-mini" data-th-mesh>Configure</button>') + slider('meshBrightness', 0, 100, 5) + hints('Off', 'Subtle', 'Full') + '<div class="th-desc" data-th-mesh-note hidden></div>', ' data-th-mesh-lock')}
       ${toggleRow('highlight', 'Highlight buttons', 'Fill the main button of each screen with the accent color')}
     </div>`));
     syncUI();
@@ -1077,9 +1093,9 @@
     const riff = window.riff;
     title('Effects');
     wire(riff.add(`<div class="th-group">
-      ${toggleRow('mesh', 'Background mesh gradient', 'Show dynamic ambient color gradients behind interface panels')}
-      ${toggleRow('meshFollow', 'Mesh follows theme intensity', 'Low intensity makes the gradient colors grayer')}
-      ${toggleRow('meshCover', 'Mesh color from current cover', 'Off: uses the accent color of the theme')}
+      ${toggleRow('mesh', 'Background mesh gradient', 'Show dynamic ambient color gradients behind interface panels<span data-th-mesh-note hidden></span>')}
+      ${toggleRow('meshFollow', 'Mesh follows theme intensity', 'Low intensity makes the gradient colors grayer', ' data-th-mesh-lock')}
+      ${toggleRow('meshCover', 'Mesh color from current cover', 'Off: uses the accent color of the theme', ' data-th-mesh-lock')}
       ${toggleRow('uiAlphaAuto', 'Lower interface opacity for backgrounds', 'Sets interface opacity to 50% when you add a background. You can change it afterwards.')}
       ${toggleRow('clipFx', 'Clip effects to panels', 'Off: blur and gradients can spread outside their panel')}
       ${descRow('CSS editor', 'Write your own CSS. Ctrl+Shift+R resets it if something breaks.', '<button type="button" class="btn primary" data-th-css>Open editor</button>')}
