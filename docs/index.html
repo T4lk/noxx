@@ -3,123 +3,299 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>noxx</title>
-<meta name="description" content="noxx: a fast music player for SoundCloud, YouTube and YouTube Music, written in Rust.">
+<title>noxx · music player for SoundCloud, YouTube and YouTube Music</title>
+<meta name="description" content="noxx: a fast music player for SoundCloud, YouTube and YouTube Music on Windows, Linux and Android. Written in Rust.">
 <meta property="og:title" content="noxx">
-<meta property="og:description" content="A fast desktop music player for SoundCloud, YouTube and YouTube Music, written in Rust.">
+<meta property="og:description" content="A fast music player for SoundCloud, YouTube and YouTube Music on Windows, Linux and Android. Written in Rust.">
 <meta property="og:image" content="https://t4lk.github.io/noxx/screenshot.png">
+<meta name="theme-color" content="#070707">
 <link rel="icon" href="assets/favicon.png">
 <style>
   @font-face { font-family: 'noxx-word'; src: url('assets/UnifrakturCook-Bold.woff2') format('woff2'); font-weight: 700; font-display: swap; }
-  :root { --bg: #070707; --panel: #111113; --line: #222226; --text: #ebebee; --muted: #8d8d94; }
+  :root {
+    --bg: #070707; --panel: #111113; --panel-2: #17171a; --line: #222226; --line-2: #2c2c31;
+    --text: #ebebee; --muted: #8d8d94; --faint: #5d5d63;
+    --r: 16px; --ease: cubic-bezier(.2, .7, .2, 1);
+  }
   * { box-sizing: border-box; }
-  html, body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  html { scroll-behavior: smooth; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
   a { color: inherit; }
-  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 16px; }
-  nav { display: flex; align-items: center; justify-content: space-between; padding: 22px 0; }
-  .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; }
-  .brand img { width: 30px; height: 30px; }
+  img { max-width: 100%; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 20px; }
   .word { font-family: 'noxx-word', serif; font-weight: 700; letter-spacing: .02em; }
-  .brand .word { font-size: 28px; line-height: 1; }
-  nav .links a { color: var(--muted); text-decoration: none; margin-left: 22px; font-size: 15px; }
-  nav .links a:hover { color: var(--text); }
-  header.hero { text-align: center; padding: 64px 0 40px; }
-  .hero img.mark { width: 132px; height: 132px; filter: drop-shadow(0 0 40px rgba(255,255,255,.08)); }
-  .hero h1 { font-family: 'noxx-word', serif; font-weight: 700; font-size: clamp(64px, 12vw, 120px); line-height: 1; margin: 18px 0 10px; }
-  .hero p { color: var(--muted); font-size: 19px; max-width: 560px; margin: 0 auto 30px; }
-  .btns { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
-  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 12px 22px; border-radius: 999px; font-weight: 600; text-decoration: none; border: 1px solid var(--line); }
+
+  /* nav */
+  nav { position: sticky; top: 0; z-index: 10; background: color-mix(in srgb, var(--bg) 82%, transparent); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border-bottom: 1px solid transparent; transition: border-color 160ms var(--ease); }
+  nav.stuck { border-bottom-color: var(--line); }
+  nav .wrap { display: flex; align-items: center; justify-content: space-between; height: 64px; }
+  .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; }
+  .brand img { width: 28px; height: 28px; }
+  .brand .word { font-size: 26px; line-height: 1; }
+  .links { display: flex; align-items: center; gap: 4px; }
+  .links a { color: var(--muted); text-decoration: none; font-size: 15px; padding: 7px 12px; border-radius: 999px; transition: color 120ms, background-color 120ms; }
+  .links a:hover { color: var(--text); background: var(--panel); }
+  .links a.gh { color: var(--text); border: 1px solid var(--line-2); }
+  @media (max-width: 640px) { .links a:not(.gh) { display: none; } }
+
+  /* hero */
+  .hero { text-align: center; padding: 72px 0 0; position: relative; }
+  .hero::before { content: ''; position: absolute; inset: -40px 0 auto; height: 520px; background: radial-gradient(600px 280px at 50% 30%, rgba(255,255,255,.07), transparent 70%); pointer-events: none; }
+  .hero img.mark { width: 104px; height: 104px; filter: drop-shadow(0 0 40px rgba(255,255,255,.1)); position: relative; }
+  .hero h1 { font-family: 'noxx-word', serif; font-weight: 700; font-size: clamp(72px, 13vw, 132px); line-height: .95; margin: 14px 0 14px; position: relative; }
+  .hero .lead { color: var(--muted); font-size: clamp(17px, 2.2vw, 20px); max-width: 620px; margin: 0 auto 30px; position: relative; }
+  .hero .lead b { color: var(--text); font-weight: 600; }
+  .btns { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; position: relative; }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 12px 22px; border-radius: 999px; font-weight: 600; font-size: 15px; text-decoration: none; border: 1px solid var(--line-2); background: var(--panel); transition: transform 120ms var(--ease), background-color 120ms, opacity 120ms; }
+  .btn:hover { background: var(--panel-2); }
+  .btn:active { transform: scale(.98); }
   .btn.primary { background: var(--text); color: #0b0b0b; border-color: var(--text); }
-  .btn:hover { opacity: .88; }
-  .small { color: var(--muted); font-size: 13px; margin-top: 12px; }
-  .shot { margin: 30px auto 0; border-radius: 16px; border: 1px solid var(--line); overflow: hidden; box-shadow: 0 30px 80px rgba(0,0,0,.6); }
+  .btn.primary:hover { opacity: .9; }
+  .btn svg { width: 17px; height: 17px; flex: none; }
+  .ver { color: var(--muted); font-size: 13px; margin-top: 14px; position: relative; }
+  .ver a { color: var(--muted); }
+  .hero-shot { margin: 48px auto 0; position: relative; max-width: 1100px; }
+  .hero-shot::before { content: ''; position: absolute; inset: 8% 6% -4%; background: radial-gradient(closest-side, rgba(214, 120, 60, .22), transparent); filter: blur(40px); z-index: -1; }
+  .shot { border-radius: var(--r); border: 1px solid var(--line-2); overflow: hidden; box-shadow: 0 30px 90px rgba(0,0,0,.65); background: var(--panel); }
   .shot img { display: block; width: 100%; height: auto; }
-  section { padding: 72px 0 0; }
-  h2 { font-size: 28px; margin: 0 0 22px; font-weight: 650; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; }
-  .card h3 { margin: 0 0 6px; font-size: 17px; }
-  .card p { margin: 0; color: var(--muted); font-size: 15px; }
-  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }
-  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; }
-  .stat b { display: block; font-size: 32px; }
-  .stat span { color: var(--muted); font-size: 14px; }
-  footer { color: var(--muted); font-size: 14px; padding: 72px 0 40px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
-  code { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; font-size: 14px; }
+
+  /* sources */
+  .sources { display: flex; justify-content: center; gap: 28px; flex-wrap: wrap; margin: 44px 0 0; color: var(--muted); font-size: 15px; }
+  .sources span { display: inline-flex; align-items: center; gap: 8px; }
+  .sources svg { width: 18px; height: 18px; }
+
+  section { padding: 96px 0 0; }
+  .eyebrow { color: var(--muted); font-size: 13px; letter-spacing: .12em; text-transform: uppercase; margin: 0 0 8px; }
+  h2 { font-size: clamp(26px, 3.4vw, 34px); line-height: 1.2; margin: 0 0 12px; font-weight: 700; letter-spacing: -.01em; }
+  .sub { color: var(--muted); margin: 0 0 30px; max-width: 640px; }
+
+  /* gallery */
+  .gallery { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .gallery figure { margin: 0; }
+  .gallery figcaption { color: var(--muted); font-size: 14px; margin-top: 10px; }
+  .gallery figcaption b { color: var(--text); font-weight: 600; display: block; }
+  .gallery .shot { cursor: zoom-in; box-shadow: 0 16px 50px rgba(0,0,0,.5); transition: transform 160ms var(--ease), border-color 160ms; }
+  .gallery .shot:hover { transform: translateY(-2px); border-color: #3a3a40; }
+  @media (max-width: 860px) { .gallery { grid-template-columns: 1fr; } }
+
+  /* features */
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 12px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 20px 20px 18px; }
+  .card .ic { width: 36px; height: 36px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--line-2); display: grid; place-items: center; margin-bottom: 14px; }
+  .card .ic svg { width: 18px; height: 18px; }
+  .card h3 { margin: 0 0 6px; font-size: 16px; }
+  .card p { margin: 0; color: var(--muted); font-size: 14.5px; }
+
+  /* what's new */
+  .news { display: grid; gap: 10px; }
+  .rel { display: grid; grid-template-columns: 110px 1fr; gap: 16px; align-items: baseline; padding: 16px 20px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; text-decoration: none; transition: border-color 120ms; }
+  a.rel:hover { border-color: #3a3a40; }
+  .rel .tag { font-weight: 700; font-variant-numeric: tabular-nums; }
+  .rel .tag small { display: block; color: var(--faint); font-weight: 400; font-size: 12.5px; }
+  .rel .what { color: var(--muted); }
+  .rel .what b { color: var(--text); font-weight: 600; }
+  @media (max-width: 560px) { .rel { grid-template-columns: 1fr; gap: 4px; } }
+
+  /* install */
+  .install { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 12px; }
+  .plat { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 20px; display: flex; flex-direction: column; gap: 10px; }
+  .plat h3 { margin: 0; font-size: 17px; display: flex; align-items: center; gap: 10px; }
+  .plat h3 svg { width: 20px; height: 20px; }
+  .plat p { margin: 0; color: var(--muted); font-size: 14.5px; flex: 1; }
+  .plat .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .plat .btn { padding: 9px 16px; font-size: 14px; }
+  .plat.you { border-color: #4a4a52; }
+  .plat .you-tag { display: none; font-size: 12px; color: #0b0b0b; background: var(--text); border-radius: 999px; padding: 1px 8px; font-weight: 600; }
+  .plat.you .you-tag { display: inline-block; }
+
+  code { background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 6px; padding: 1px 6px; font-size: 13.5px; }
+  footer { color: var(--muted); font-size: 14px; padding: 96px 0 44px; }
+  footer .wrap { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; border-top: 1px solid var(--line); padding-top: 24px; }
+  footer a { color: var(--muted); }
+
+  /* lightbox */
+  dialog { border: 0; padding: 0; background: transparent; max-width: min(1400px, 94vw); }
+  dialog::backdrop { background: rgba(0,0,0,.82); backdrop-filter: blur(6px); }
+  dialog img { display: block; width: 100%; border-radius: 12px; border: 1px solid var(--line-2); }
+  dialog[open] { animation: pop 160ms var(--ease); }
+  @keyframes pop { from { opacity: 0; transform: scale(.98); } }
+
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } html { scroll-behavior: auto; } }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <nav>
+<nav id="nav">
+  <div class="wrap">
     <a class="brand" href="./"><img src="assets/noxx-mark.svg" alt=""><span class="word">noxx</span></a>
-    <div class="links"><a href="#features">Features</a><a href="https://github.com/T4lk/noxx">GitHub</a></div>
-  </nav>
+    <div class="links">
+      <a href="#screens">Screenshots</a>
+      <a href="#features">Features</a>
+      <a href="#new">What's new</a>
+      <a href="#download">Download</a>
+      <a class="gh" href="https://github.com/T4lk/noxx">GitHub</a>
+    </div>
+  </div>
+</nav>
 
+<div class="wrap">
   <header class="hero">
     <img class="mark" src="assets/noxx-mark.svg" alt="noxx logo">
     <h1>noxx</h1>
-    <p>A fast music player for SoundCloud, YouTube and YouTube Music, on Windows, Linux and Android. Written in Rust.</p>
+    <p class="lead">A fast music player for <b>SoundCloud</b>, <b>YouTube</b> and <b>YouTube Music</b>. One search bar, your likes and playlists, radio that stays in your genre, lyrics, offline play. Written in Rust.</p>
     <div class="btns">
-      <a class="btn primary" id="dl" href="https://github.com/T4lk/noxx/releases/latest">Download installer</a>
-      <a class="btn" id="dl-portable" href="https://github.com/T4lk/noxx/releases/latest">Portable (.zip)</a>
-      <a class="btn" id="dl-linux" href="https://github.com/T4lk/noxx/releases/latest">Linux (AppImage)</a>
-      <a class="btn" id="dl-android" href="https://github.com/T4lk/noxx/releases/latest">Android (.apk)</a>
-      <a class="btn" href="https://github.com/T4lk/noxx">View source</a>
+      <a class="btn primary" id="dl-main" href="https://github.com/T4lk/noxx/releases/latest">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+        <span id="dl-main-label">Download noxx</span>
+      </a>
+      <a class="btn" href="#download">All downloads</a>
+      <a class="btn" href="https://github.com/T4lk/noxx">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.87-1.37-3.87-1.37-.53-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.42-2.7 5.39-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg>
+        Source
+      </a>
     </div>
-    <div class="small" id="ver">Windows · Linux · Android · free</div>
-    <div class="shot"><img src="screenshot.png" alt="noxx playing a song: home with trending tracks, now playing and about the artist"></div>
+    <div class="ver" id="ver">Windows · Linux · Android · free</div>
+    <div class="hero-shot"><div class="shot"><img src="screenshot.png" width="1424" height="891" alt="noxx playing a song: home with trending tracks, the album glow behind the app and the queue in the right panel"></div></div>
   </header>
 
-  <section>
-    <div class="stats">
-      <div class="stat"><b>~200 MB</b><span>total memory, vs ~1.4 GB for the Electron version</span></div>
-      <div class="stat"><b>3 sources</b><span>SoundCloud, YouTube and YouTube Music in one search bar</span></div>
-      <div class="stat"><b>130+</b><span>languages for lyrics translation</span></div>
-    </div>
-  </section>
+  <div class="sources">
+    <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M17.5 19a4.5 4.5 0 1 0-1.4-8.78A6 6 0 0 0 4.5 12.5 3.5 3.5 0 0 0 7 19h10.5Z"/></svg>SoundCloud</span>
+    <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="4"/><path d="m10 9 5 3-5 3z" fill="currentColor"/></svg>YouTube</span>
+    <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="m11 10.5 2.5 1.5-2.5 1.5z" fill="currentColor" stroke="none"/></svg>YouTube Music</span>
+    <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>Spotify &amp; Apple Music imports</span>
+  </div>
 
-  <section>
-    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(300px,1fr))">
-      <div class="shot" style="margin:0"><img src="screenshot-home.png" alt="noxx home with trending tracks"></div>
-      <div class="shot" style="margin:0"><img src="screenshot-settings.png" alt="noxx settings, theme tab"></div>
+  <section id="screens">
+    <p class="eyebrow">Screenshots</p>
+    <h2>Black and white by default. Colour when you want it.</h2>
+    <p class="sub">A minimal layout with glass cards and the playing cover's colour glowing behind the app. Pick an accent and the whole app follows it.</p>
+    <div class="gallery">
+      <figure><div class="shot" data-full="screenshot-search.png"><img src="screenshot-search.png" width="1424" height="891" loading="lazy" alt="YouTube Music search in noxx with album results and tracks"></div>
+        <figcaption><b>One search bar</b>SoundCloud, YouTube or YouTube Music, with albums.</figcaption></figure>
+      <figure><div class="shot" data-full="screenshot-colour.png"><img src="screenshot-colour.png" width="1424" height="891" loading="lazy" alt="noxx Discover page with My Wave in the Colour look, purple accent"></div>
+        <figcaption><b>Discover and My Wave</b>Here in the Colour look with a purple accent.</figcaption></figure>
+      <figure><div class="shot" data-full="screenshot-settings.png"><img src="screenshot-settings.png" width="1424" height="891" loading="lazy" alt="noxx settings, theme tab with blur, card opacity, album glow and darken background"></div>
+        <figcaption><b>Make it yours</b>Blur, card opacity, album glow, themes and more.</figcaption></figure>
     </div>
   </section>
 
   <section id="features">
-    <h2>Features</h2>
+    <p class="eyebrow">Features</p>
+    <h2>Everything a music player should do</h2>
+    <p class="sub">And nothing in your way: every animation is under 200 ms, and it runs in a fraction of the memory of the Electron app it replaces.</p>
     <div class="grid">
-      <div class="card"><h3>Your SoundCloud</h3><p>Likes and playlists sync on launch and every 30 minutes, in SoundCloud's order.</p></div>
-      <div class="card"><h3>Playlist imports</h3><p>Paste a Spotify, Apple Music, SoundCloud or YouTube link. Every track gets matched and saved.</p></div>
-      <div class="card"><h3>Lyrics and karaoke</h3><p>Synced lyrics, word highlighting, a full-screen karaoke mode and translation.</p></div>
-      <div class="card"><h3>Sound</h3><p>EQ, effects, tempo and pitch, presets, crossfade and a sleep timer.</p></div>
-      <div class="card"><h3>Make it yours</h3><p>Glasshouse theme, accent colours, custom themes, image or video backgrounds, a CSS editor.</p></div>
-      <div class="card"><h3>Discover</h3><p>Mixes, artist pages, radio from any song, and history.</p></div>
-      <div class="card"><h3>Offline and local</h3><p>Download tracks for offline play, or add your own music folders.</p></div>
-      <div class="card"><h3>On your phone</h3><p>The Android app has a phone layout, full-screen now playing, background playback and lock-screen controls.</p></div>
-      <div class="card"><h3>Extras</h3><p>Discord Rich Presence, media keys, minimize to tray and JavaScript plugins.</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7Z"/></svg></div><h3>Your SoundCloud</h3><p>Likes and playlists sync on launch and every 30 minutes, in SoundCloud's order. You stay signed in across restarts.</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49"/><path d="M7.76 16.24a6 6 0 0 1 0-8.49"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M4.93 19.07a10 10 0 0 1 0-14.14"/></svg></div><h3>Radio that stays on genre</h3><p>Start radio from any song. It keeps adding songs like it, skips remixes, covers and AI songs, and keeps going after a restart.</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg></div><h3>Playlist imports</h3><p>Paste a Spotify, Apple Music, SoundCloud or YouTube link. Spotify playlists import in full, and your Spotify Liked songs too.</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16"/><path d="M4 12h10"/><path d="M4 17h13"/></svg></div><h3>Lyrics and karaoke</h3><p>Synced lyrics with word highlighting, a full-screen karaoke mode and translation into 130+ languages.</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M1 14h6"/><path d="M9 8h6"/><path d="M17 16h6"/></svg></div><h3>Sound</h3><p>10-band EQ, effects, tempo and pitch, your own presets, crossfade and a sleep timer.</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="3"/></svg></div><h3>Mini player</h3><p>A floating, always-on-top player with a spinning record, a progress ring and a live visualizer.</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg></div><h3>Offline</h3><p>Songs you play are cached, liked songs can download in the background, and your own music folders play too.</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2a10 10 0 1 0 10 10"/><path d="M12 6v6l4 2"/></svg></div><h3>Picks up where you left off</h3><p>Your queue, song, position and radio come back after a restart, and so does the window.</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="13.5" cy="6.5" r="1.5"/><circle cx="17.5" cy="10.5" r="1.5"/><circle cx="8.5" cy="7.5" r="1.5"/><circle cx="6.5" cy="12.5" r="1.5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.7-.8 1.7-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.8-1.7 1.7-1.7H16c3.3 0 6-2.7 6-6 0-4.9-4.5-8.4-10-8.4Z"/></svg></div><h3>Looks</h3><p>Black and white or any accent colour, glass and blur, image or video backgrounds, custom themes and a CSS editor.</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="2" y="6" width="20" height="12" rx="3"/><path d="M6 10h.01"/><path d="M10 10h.01"/><path d="M14 10h.01"/><path d="M18 10h.01"/><path d="M8 14h8"/></svg></div><h3>Keyboard first</h3><p>Every shortcut can be changed, and any action can get a system-wide key. Media keys and taskbar buttons work too.</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/></svg></div><h3>On your phone</h3><p>The Android app has a phone layout, full-screen now playing, background playback and lock-screen controls.</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v4"/><path d="M12 18v4"/><path d="m4.93 4.93 2.83 2.83"/><path d="m16.24 16.24 2.83 2.83"/><path d="M2 12h4"/><path d="M18 12h4"/></svg></div><h3>Extras</h3><p>Discord Rich Presence, history, recent searches, minimize to tray, JavaScript plugins.</p></div>
     </div>
   </section>
 
-  <footer>
-    <span><span class="word" style="font-size:18px">noxx</span> · built with Rust and Tauri</span>
-    <span>Build it yourself: <code>cargo run --release</code></span>
-  </footer>
+  <section id="new">
+    <p class="eyebrow">What's new</p>
+    <h2>Recent releases</h2>
+    <p class="sub">noxx updates often. Full notes are on the <a href="https://github.com/T4lk/noxx/releases">releases page</a>.</p>
+    <div class="news" id="news">
+      <a class="rel" href="https://github.com/T4lk/noxx/releases/tag/v0.1.24"><span class="tag">0.1.24</span><span class="what"><b>Radio keeps its genre</b> after a restart and while you skip through songs. The progress bar is straight by default.</span></a>
+      <a class="rel" href="https://github.com/T4lk/noxx/releases/tag/v0.1.23"><span class="tag">0.1.23</span><span class="what"><b>Settings that did nothing now work</b>, or say what they depend on. Turning Performance mode off brings the GPU back.</span></a>
+      <a class="rel" href="https://github.com/T4lk/noxx/releases/tag/v0.1.22"><span class="tag">0.1.22</span><span class="what"><b>Menus and recent searches are always solid</b>, whatever the transparency settings.</span></a>
+      <a class="rel" href="https://github.com/T4lk/noxx/releases/tag/v0.1.20"><span class="tag">0.1.20</span><span class="what"><b>Stays signed in to SoundCloud</b>: noxx renews the sign-in by itself, so a restart never logs you out.</span></a>
+    </div>
+  </section>
+
+  <section id="download">
+    <p class="eyebrow">Download</p>
+    <h2>Free for Windows, Linux and Android</h2>
+    <p class="sub">Updates install from inside the app. For personal and other non-commercial use (<a href="https://github.com/T4lk/noxx/blob/main/LICENSE">license</a>).</p>
+    <div class="install">
+      <div class="plat" data-os="windows">
+        <h3><svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 5.5 10.5 4.5v7H3zM11.5 4.4 21 3v8.5h-9.5zM3 12.5h7.5v7L3 18.5zM11.5 12.5H21V21l-9.5-1.4z"/></svg>Windows <span class="you-tag">Your system</span></h3>
+        <p>Windows 10 or 11. The installer adds Start menu and desktop shortcuts; the portable zip runs from any folder, even a USB stick.</p>
+        <div class="row"><a class="btn primary" id="dl-exe" href="https://github.com/T4lk/noxx/releases/latest">Installer</a><a class="btn" id="dl-zip" href="https://github.com/T4lk/noxx/releases/latest">Portable .zip</a></div>
+      </div>
+      <div class="plat" data-os="linux">
+        <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/></svg>Linux <span class="you-tag">Your system</span></h3>
+        <p>The AppImage runs on most distros (<code>chmod +x</code> it first). Debian and Ubuntu can use the .deb.</p>
+        <div class="row"><a class="btn primary" id="dl-appimage" href="https://github.com/T4lk/noxx/releases/latest">AppImage</a><a class="btn" id="dl-deb" href="https://github.com/T4lk/noxx/releases/latest">.deb</a></div>
+      </div>
+      <div class="plat" data-os="android">
+        <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/></svg>Android <span class="you-tag">Your system</span></h3>
+        <p>Android 7 or newer, 64-bit. Open the .apk on your phone and allow installing from your browser when asked.</p>
+        <div class="row"><a class="btn primary" id="dl-apk" href="https://github.com/T4lk/noxx/releases/latest">Download .apk</a></div>
+      </div>
+    </div>
+  </section>
 </div>
+
+<footer>
+  <div class="wrap">
+    <span><span class="word" style="font-size:18px">noxx</span> · built with Rust and Tauri · <a href="https://github.com/T4lk/noxx">source on GitHub</a></span>
+    <span>Build it yourself: <code>cargo run --release</code></span>
+  </div>
+</footer>
+
+<dialog id="lightbox"><img alt=""></dialog>
+
 <script>
-  // Point the download button straight at the newest installer when the API answers.
-  fetch('https://api.github.com/repos/T4lk/noxx/releases/latest')
+  // Sticky nav gets a line once the page scrolls.
+  const nav = document.getElementById('nav');
+  const onScroll = () => nav.classList.toggle('stuck', scrollY > 8);
+  addEventListener('scroll', onScroll, { passive: true }); onScroll();
+
+  // Screenshots open full size.
+  const box = document.getElementById('lightbox');
+  document.querySelectorAll('[data-full]').forEach((s) => s.addEventListener('click', () => {
+    box.querySelector('img').src = s.dataset.full;
+    box.querySelector('img').alt = s.querySelector('img').alt;
+    box.showModal();
+  }));
+  box.addEventListener('click', () => box.close());
+
+  // Which system is this? The main button and the matching download card follow it.
+  const ua = navigator.userAgent;
+  const os = /Android/i.test(ua) ? 'android' : /Linux/i.test(ua) && !/CrOS/i.test(ua) ? 'linux' : /Windows/i.test(ua) ? 'windows' : null;
+  const LABEL = { windows: 'Download for Windows', linux: 'Download for Linux', android: 'Download for Android' };
+  if (os) {
+    document.getElementById('dl-main-label').textContent = LABEL[os];
+    const card = document.querySelector(`.plat[data-os="${os}"]`);
+    if (card) { card.classList.add('you'); card.parentElement.prepend(card); }
+  }
+
+  const fmtDate = (s) => new Date(s).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+  // Point the buttons straight at the newest files when GitHub answers.
+  fetch('https://api.github.com/repos/T4lk/noxx/releases?per_page=6')
     .then((r) => (r.ok ? r.json() : null))
-    .then((rel) => {
+    .then((list) => {
+      const rels = (list || []).filter((r) => !r.draft && !r.prerelease);
+      const rel = rels[0];
       if (!rel) return;
-      const exe = (rel.assets || []).find((a) => /setup\.exe$/i.test(a.name));
-      if (exe) document.getElementById('dl').href = exe.browser_download_url;
-      const zip = (rel.assets || []).find((a) => /portable\.zip$/i.test(a.name));
-      if (zip) document.getElementById('dl-portable').href = zip.browser_download_url;
-      const appimage = (rel.assets || []).find((a) => /\.AppImage$/i.test(a.name));
-      if (appimage) document.getElementById('dl-linux').href = appimage.browser_download_url;
-      const apk = (rel.assets || []).find((a) => /\.apk$/i.test(a.name));
-      if (apk) document.getElementById('dl-android').href = apk.browser_download_url;
-      document.getElementById('ver').textContent = `${rel.tag_name} · Windows · Linux · Android · free`;
+      const assets = rel.assets || [];
+      const find = (re) => assets.find((a) => re.test(a.name));
+      const set = (id, a) => { if (a) document.getElementById(id).href = a.browser_download_url; };
+      const exe = find(/setup\.exe$/i), zip = find(/portable\.zip$/i), img = find(/\.AppImage$/i), deb = find(/\.deb$/i), apk = find(/\.apk$/i);
+      set('dl-exe', exe); set('dl-zip', zip); set('dl-appimage', img); set('dl-deb', deb); set('dl-apk', apk);
+      set('dl-main', { windows: exe, linux: img, android: apk }[os]);
+      document.getElementById('ver').innerHTML = `<a href="${esc(rel.html_url)}">${esc(rel.tag_name)}</a> · released ${fmtDate(rel.published_at)} · Windows · Linux · Android · free`;
+
+      // What's new: the latest releases' titles (the tag message after "noxx x.y.z: ").
+      const news = document.getElementById('news');
+      const items = rels.slice(0, 5).map((r) => {
+        const title = String(r.name || '').replace(/^noxx\s+v?[\d.]+\s*:?\s*/i, '').trim();
+        if (!title || /^v?[\d.]+$/i.test(title)) return ''; // a bare version says nothing
+        const head = title.charAt(0).toUpperCase() + title.slice(1);
+        return `<a class="rel" href="${esc(r.html_url)}"><span class="tag">${esc(r.tag_name.replace(/^v/, ''))}<small>${fmtDate(r.published_at)}</small></span><span class="what">${esc(head)}.</span></a>`;
+      });
+      // Only once the newest releases carry real titles; until then the written list stays.
+      if (items[0] && items.filter(Boolean).length >= 3) news.innerHTML = items.filter(Boolean).join('');
     })
     .catch(() => {});
 </script>
