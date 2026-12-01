@@ -11,13 +11,14 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshot.png" width="860" alt="noxx screenshot">
+  <img src="docs/screenshot.png" width="860" alt="noxx playing a song: home with trending tracks, the album glow behind the app and the queue in the right panel">
 </p>
 
 ## Features
 
-- **SoundCloud:** search, trending, your playlists and likes. Likes sync on launch and every 30 minutes, keep SoundCloud's order, and keep tracks you only hearted in noxx.
-- **YouTube and YouTube Music:** search and play from either, with a source switch in the search bar.
+- **SoundCloud:** search, trending, your playlists and likes. Likes sync on launch and every 30 minutes, keep SoundCloud's order, and keep tracks you only hearted in noxx. You stay signed in: noxx renews SoundCloud's day-long sign-in by itself, so a restart never asks you to log in again.
+- **YouTube and YouTube Music:** search and play from either, with a source switch in the search bar. YouTube Music searches also show albums, which open with their tracks, cover and year.
+- **Radio and My Wave:** start radio from any song and it keeps adding songs in the same genre as you listen, even after a restart or when you skip a lot. It leaves out remixes, covers and AI songs unless you started from one, and never plays songs or artists you've blocked.
 - **Playlist imports:** paste a Spotify, Apple Music, SoundCloud or YouTube link. Each track is matched to a playable one and saved as a local playlist. Spotify playlists import in full (thousands of tracks) without logging in.
 - **Spotify Liked songs:** sign in to Spotify inside noxx (a free account is enough, no developer app) and import your Liked songs. noxx checks the sign-in and shows it in Settings and the top bar.
 - **Mini player:** a floating, always-on-top player with a spinning record or wavy cover, a progress ring, a live visualizer and like / skip buttons. It can open by itself when you minimize noxx.
@@ -26,15 +27,18 @@
 - **Keyboard:** every shortcut can be changed, and any action can get a system-wide key that works while noxx is in the background. On Windows, the taskbar preview has previous / play / next buttons.
 - **Lyrics:** synced lyrics with karaoke word highlighting, a full-screen karaoke mode and translation into 130+ languages. Lyrics running early or late can be nudged, for one song or all of them.
 - **Sound:** EQ, effects, tempo and pitch, presets, crossfade, sleep timer.
-- **Looks:** a black-and-white look by default, or a Colour look with accent colours and Material You palettes; glass cards with blur and background settings, custom themes, banner and background images or videos, a CSS editor.
+- **Looks:** a minimal black-and-white look by default; pick an accent colour and it turns into a Colour look with Material You palettes. Glass cards with blur, card opacity, album glow and background darkening, custom themes, banner and background images or videos, a CSS editor. Settings that depend on another one say so, instead of silently doing nothing. Every animation is under 200 ms.
 - **Android:** the same app on your phone, with a phone layout, full-screen now playing, background playback and lock-screen controls.
-- **Also:** Discover (mixes, artist pages, radio), history, downloads for offline play, local files (drag them onto the window), recent searches, album audio instead of the music-video version when YouTube Music has it, pause when headphones disconnect, keep the screen awake while playing, Discord Rich Presence, media keys, minimize to tray, and plugins.
+- **Also:** Discover (mixes, artist pages), history, downloads for offline play, local files (drag them onto the window), recent searches, album audio instead of the music-video version when YouTube Music has it, pause when headphones disconnect, keep the screen awake while playing, Discord Rich Presence, media keys, minimize to tray, and plugins.
 
 ## Screenshots
 
 <p align="center">
-  <img src="docs/screenshot-home.png" width="420" alt="noxx home with trending tracks">
-  <img src="docs/screenshot-settings.png" width="420" alt="noxx settings, theme tab">
+  <img src="docs/screenshot-search.png" width="420" alt="YouTube Music search in noxx with album results and tracks">
+  <img src="docs/screenshot-colour.png" width="420" alt="noxx Discover page with My Wave in the Colour look, purple accent">
+</p>
+<p align="center">
+  <img src="docs/screenshot-settings.png" width="420" alt="noxx settings, theme tab with blur, card opacity, album glow and darken background">
 </p>
 
 ## Install
