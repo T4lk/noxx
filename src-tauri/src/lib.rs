@@ -429,14 +429,32 @@ pub fn run() {
     }
     // Performance mode draws without the GPU (less memory, no GPU process). WebView2 adds these to
     // the arguments from tauri.conf.json; they are read once, when the webview starts.
+    // A restart (`app.restart()`) hands this process's environment to the new one, so the
+    // arguments are rebuilt from what the first launch got: otherwise turning Performance mode
+    // off and restarting would keep the GPU off, and each restart would add the flags again.
     #[cfg(windows)]
-    if features::system::early_settings().no_gpu {
-        let extra = "--disable-gpu --in-process-gpu";
-        let args = match std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") {
-            Ok(cur) if !cur.trim().is_empty() => format!("{cur} {extra}"),
-            _ => extra.to_string(),
+    {
+        const BASE: &str = "NOXX_WEBVIEW2_BASE_ARGS";
+        const ARGS: &str = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
+        let base = match std::env::var(BASE) {
+            Ok(b) => b,
+            Err(_) => {
+                let b = std::env::var(ARGS).unwrap_or_default();
+                std::env::set_var(BASE, &b);
+                b
+            }
         };
-        std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", args);
+        let args = if features::system::early_settings().no_gpu {
+            let extra = "--disable-gpu --in-process-gpu";
+            if base.trim().is_empty() { extra.to_string() } else { format!("{base} {extra}") }
+        } else {
+            base
+        };
+        if args.trim().is_empty() {
+            std::env::remove_var(ARGS);
+        } else {
+            std::env::set_var(ARGS, args);
+        }
     }
     #[allow(unused_mut)]
     let mut builder = tauri::Builder::default();
