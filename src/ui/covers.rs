@@ -23,7 +23,7 @@ use gpui_kit::*;
 use std::f32::consts::{PI, TAU};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// Spectrum bins the engine hands over.
 pub const BINS: usize = 64;
@@ -615,9 +615,10 @@ impl NoxxApp {
             return;
         }
         self.fx.tick_pending = true;
-        let ms = if self.fx.fast { 16 } else { 33 };
+        // Every loop runs at the "Animation frame rate" setting.
+        let dt = crate::motion::frame();
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(ms)).await;
+            cx.background_executor().timer(dt).await;
             let _ = this.update(cx, |this, cx| {
                 this.fx.tick_pending = false;
                 cx.notify();

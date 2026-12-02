@@ -330,6 +330,9 @@ impl NoxxApp {
 
     /// Leave now playing for the queue in the right panel (nowplaying.js "Open queue").
     pub(super) fn open_queue(&mut self, cx: &mut Context<Self>) {
+        if self.right != RightMode::Queue {
+            self.right_gen += 1;
+        }
         self.right = RightMode::Queue;
         if self.route == Route::NowPlaying {
             if self.back.is_empty() {
@@ -508,15 +511,13 @@ impl NoxxApp {
         }
 
         if let Some(n) = next {
-            let row = div()
-                .id("np-q-row")
+            let row = self
+                .surface("np-q-row", c(HOVER).opacity(0.0), c(HOVER), c(HIGHEST), 9.0, cx)
                 .flex()
                 .items_center()
                 .gap(px(10.0))
                 .p(px(4.0))
-                .rounded(rx(9.0))
                 .cursor_pointer()
-                .hover(|s| s.bg(c(HOVER)))
                 .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.play_upcoming(0, cx))))
                 .child(cover(n.artwork.as_deref(), 36.0, 6.0))
                 .child(

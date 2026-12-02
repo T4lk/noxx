@@ -37,11 +37,13 @@ const POSITION_EVERY: Duration = Duration::from_secs(5);
 pub struct GpuiOnly {
     /// Output device name (`Engine::output_devices()`), None = system default.
     pub output_device: Option<String>,
+    /// Animation frame rate.
+    pub frame_rate: FrameRate,
 }
 
 impl GpuiOnly {
     fn of(p: &Prefs) -> GpuiOnly {
-        GpuiOnly { output_device: p.output_device.clone() }
+        GpuiOnly { output_device: p.output_device.clone(), frame_rate: p.frame_rate }
     }
 }
 
@@ -502,6 +504,7 @@ pub fn to_gpui(c: &cp::Prefs, settings: &Settings, only: &GpuiOnly) -> Prefs {
         keys,
         global_keys,
         output_device: only.output_device.clone(),
+        frame_rate: only.frame_rate,
     }
 }
 
@@ -1433,7 +1436,7 @@ mod tests {
             "someFutureKey": 1,
         }))
         .unwrap();
-        let p = to_gpui(&c, &Settings { tray_on_close: false, ..Settings::default() }, &GpuiOnly { output_device: Some("Speakers".into()) });
+        let p = to_gpui(&c, &Settings { tray_on_close: false, ..Settings::default() }, &GpuiOnly { output_device: Some("Speakers".into()), ..Default::default() });
         assert_eq!(p.rail, RailMode::Icons);
         assert_eq!(p.music_sources, MusicSources::SoundCloud);
         assert_eq!(p.accent, 0xF5B83D);
@@ -1518,6 +1521,7 @@ mod tests {
         p.tray_on_close = !p.tray_on_close;
         p.multi_instance = true;
         p.output_device = Some("Headphones".into());
+        p.frame_rate = FrameRate::Fps120;
         p.reduce_motion = true;
         p.cache_limit_gb = 5.0;
         saver.save(&core, None, &tx, &p);
@@ -1525,6 +1529,7 @@ mod tests {
         // The cache limit is set on the core runtime.
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(read_gpui_only(&dir).output_device.as_deref(), Some("Headphones"));
+        assert_eq!(read_gpui_only(&dir).frame_rate, FrameRate::Fps120);
         let s = noxx_core::settings::read_settings(&dir);
         assert_eq!((s.tray_on_close, s.multi_instance), (p.tray_on_close, true));
         let file: Value = serde_json::from_slice(&std::fs::read(dir.join("prefs.json")).unwrap()).unwrap();

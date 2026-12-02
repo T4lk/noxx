@@ -61,6 +61,18 @@ impl NoxxApp {
         });
     }
 
+    /// A row's hover action button (Tauri `.tr-actions` button): its fill fades.
+    fn row_act(&mut self, cx: &mut Context<Self>, key: String, glyph: IconName, on: bool) -> Stateful<Div> {
+        self.surface(key, c(HOVER).opacity(0.0), c(HOVER), c(HIGHEST), 8.0, cx)
+            .size(px(32.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .child(icon(glyph, 16.0, if on { c(ACCENT) } else { c(DIM) }))
+    }
+
     /// One track row (61 px): index, cover, title/artist, hover actions,
     /// small heart, duration.
     pub fn track_row(
@@ -99,19 +111,6 @@ impl NoxxApp {
                 .child((ix + 1).to_string())
                 .into_any_element()
         };
-        let act_btn = |key: String, glyph: IconName, on: bool| {
-            div()
-                .id(SharedString::from(key))
-                .size(px(32.0))
-                .flex_none()
-                .rounded(rx(8.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(|s| s.bg(c(HOVER)))
-                .child(icon(glyph, 16.0, if on { c(ACCENT) } else { c(DIM) }))
-        };
         let actions = div()
             .flex()
             .items_center()
@@ -119,7 +118,7 @@ impl NoxxApp {
             .invisible()
             .group_hover(group.clone(), |s| s.visible())
             .child(
-                act_btn(format!("{id}-like"), IconName::Heart, liked)
+                self.row_act(cx, format!("{id}-like"), IconName::Heart, liked)
                     .tooltip(tip(if liked { "Remove from likes" } else { "Add to likes" }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
@@ -128,7 +127,7 @@ impl NoxxApp {
                     })),
             )
             .child(
-                act_btn(format!("{id}-q"), IconName::ListEnd, false)
+                self.row_act(cx, format!("{id}-q"), IconName::ListEnd, false)
                     .tooltip(tip("Add to queue"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
@@ -137,7 +136,7 @@ impl NoxxApp {
                     })),
             )
             .child(
-                act_btn(format!("{id}-more"), IconName::Ellipsis, false).on_click(cx.listener(
+                self.row_act(cx, format!("{id}-more"), IconName::Ellipsis, false).on_click(cx.listener(
                     move |this, ev: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         let pos = ev.position();
@@ -145,8 +144,8 @@ impl NoxxApp {
                     },
                 )),
             );
-        div()
-            .id(id)
+        let rest = if playing { c(RAISED) } else { c(PANEL).opacity(0.0) };
+        self.surface(id, rest, c(RAISED), c(HIGHEST), 10.0, cx)
             .group(group)
             .h(px(TRACK_ROW_H))
             .w_full()
@@ -154,9 +153,6 @@ impl NoxxApp {
             .flex()
             .items_center()
             .gap(px(14.0))
-            .rounded(rx(10.0))
-            .when(playing, |d| d.bg(c(RAISED)))
-            .hover(|s| s.bg(c(RAISED)))
             .cursor_pointer()
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 let _ = ev;

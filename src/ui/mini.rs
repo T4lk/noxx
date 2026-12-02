@@ -31,7 +31,7 @@ use gpui_kit::*;
 use std::cell::Cell;
 use std::f32::consts::{PI, TAU};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// Window size (mini.html's design base; the Tauri window was exactly this).
 pub const W: f32 = 430.0;
@@ -42,8 +42,6 @@ const MARGIN: f32 = 16.0;
 const RECORD_TURN_S: f32 = 9.0;
 /// Wavy cover: the waves turn this fast while playing (rad/s).
 const WAVE_SPEED: f32 = 0.12;
-/// Repaint rate while playing (ring, time, record).
-const TICK: Duration = Duration::from_millis(33);
 
 // mini.html colours (only the accent follows the theme there too).
 const CARD: u32 = 0x161619F0;
@@ -272,7 +270,7 @@ impl MiniPlayer {
         // Ring, time and record move smoothly while playing; when paused the state
         // observer repaints on change.
         cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(TICK).await;
+            cx.background_executor().timer(crate::motion::frame()).await;
             let alive = this.update(cx, |this, cx| {
                 if this.state.read(cx).player.playing {
                     cx.notify();

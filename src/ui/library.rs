@@ -309,15 +309,12 @@ impl NoxxApp {
             let t = d.track.clone();
             let tm = d.track.clone();
             rows.push(
-                div()
-                    .id(SharedString::from(format!("dl-{i}")))
+                self.surface(format!("dl-{i}"), c(RAISED).opacity(0.0), c(RAISED), c(HIGHEST), 10.0, cx)
                     .h(px(TRACK_ROW_H))
                     .px(px(14.0))
                     .flex()
                     .items_center()
                     .gap(px(14.0))
-                    .rounded(rx(10.0))
-                    .hover(|s| s.bg(c(RAISED)))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let t = t.clone();

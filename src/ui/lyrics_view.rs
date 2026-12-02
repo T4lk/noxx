@@ -168,16 +168,16 @@ impl NoxxApp {
                 let next = if (target - cur).abs() < 0.5 { target } else { cur + (target - cur) * k };
                 if next != cur {
                     h.set_offset(point(off.x, gpui_kit::px(next)));
-                    window.request_animation_frame();
+                    crate::motion::request_tick(window, cx);
                 }
             }
         }
         if playing && !self.lyrics_tick {
-            // Karaoke needs smooth frames; ~30 fps is plenty. One timer at a time
-            // (every panel on screen renders through here).
+            // Karaoke frames at the "Animation frame rate" setting. One timer at
+            // a time (every panel on screen renders through here).
             self.lyrics_tick = true;
             cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(Duration::from_millis(33)).await;
+                cx.background_executor().timer(crate::motion::frame()).await;
                 let _ = this.update(cx, |this, cx| {
                     this.lyrics_tick = false;
                     cx.notify()
@@ -225,14 +225,12 @@ impl NoxxApp {
             let is_active = active == Some(i);
             let opacity = line_opacity(dist);
             let seek_to = (l.t_ms as i64 - offset).max(0) as u64;
-            let mut line = div()
-                .id(SharedString::from(format!("ly-{i}")))
+            let mut line = self
+                .surface(format!("ly-{i}"), c(TEXT).opacity(0.0), c(TEXT).opacity(0.05), c(TEXT).opacity(0.08), 12.0, cx)
                 .w_full()
                 .px(px(12.0))
                 .py(px(font * 0.36))
-                .rounded(rx(12.0))
                 .cursor_pointer()
-                .hover(|s| s.bg(c(TEXT).opacity(0.05)))
                 .when(center, |d| d.text_center())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.lyrics_hold = None;

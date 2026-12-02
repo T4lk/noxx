@@ -253,7 +253,7 @@ impl Fades {
             .left_0()
             .size_full()
             .rounded(rx(radius));
-        if f.from == f.to {
+        if f.from == f.to || !ui_motion() {
             return base.bg(f.to).into_any_element();
         }
         let (from, to) = (f.from, f.to);
@@ -266,9 +266,357 @@ impl Fades {
     }
 }
 
+
+// ------------------------------------------------------------------ frame rate
+
+thread_local! {
+    static FRAME: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::from_micros(16_667)) };
+    static PERF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TICKS: std::cell::RefCell<std::collections::HashSet<EntityId>> = std::cell::RefCell::new(Default::default());
+}
+
+/// The time between animation frames for `rate`. `display` is the monitor's
+/// refresh interval when the platform reports it (Match display falls back to
+/// 60 fps without it). Never faster than 240 fps.
+pub fn frame_interval(rate: crate::model::FrameRate, display: Option<Duration>) -> Duration {
+    use crate::model::FrameRate;
+    let us = match rate {
+        FrameRate::Fps30 => 33_333,
+        FrameRate::Fps60 => 16_667,
+        FrameRate::Fps120 => 8_333,
+        FrameRate::Display => display
+            .map(|d| d.as_micros() as u64)
+            .filter(|us| *us > 0)
+            .unwrap_or(16_667),
+    };
+    Duration::from_micros(us.clamp(4_167, 100_000))
+}
+
+/// Applies the frame-rate setting (call when prefs or the window's display
+/// change). Every frame loop reads it through [`frame`].
+pub fn set_frame_rate(rate: crate::model::FrameRate, display: Option<Duration>) {
+    FRAME.with(|f| f.set(frame_interval(rate, display)));
+}
+
+/// The current animation frame interval.
+pub fn frame() -> Duration {
+    FRAME.with(|f| f.get())
+}
+
+/// Performance mode: hover / selection transitions are instant (Tauri `body.perf`).
+pub fn set_perf(on: bool) {
+    PERF.with(|p| p.set(on));
+}
+
+/// Whether small UI transitions (hover fades, pills, switches) run at all.
+pub fn ui_motion() -> bool {
+    style() != Style::Off && !PERF.with(|p| p.get())
+}
+
+/// A UI transition's length in the current style (0 when motion is off).
+pub fn ui_ms(ms: u64) -> u64 {
+    if !ui_motion() {
+        return 0;
+    }
+    let ms = ms.min(200);
+    if style() == Style::Subtle { ms * 3 / 4 } else { ms }
+}
+
+/// Asks for one more frame of the view being drawn, after [`frame`]: the
+/// driver for [`Glide`] / [`Tween`]. One pending tick per view, so idle views
+/// cost nothing and many running animations still repaint once per frame.
+pub fn request_tick(window: &mut Window, cx: &mut App) {
+    let view = window.current_view();
+    if !TICKS.with(|t| t.borrow_mut().insert(view)) {
+        return;
+    }
+    let dt = frame();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(dt).await;
+        TICKS.with(|t| t.borrow_mut().remove(&view));
+        cx.update(|cx| cx.notify(view));
+    })
+    .detach();
+}
+
+// ------------------------------------------------------------------ tweens
+
+/// A retargetable scalar transition (the switch knob, a pill's opacity).
+#[derive(Clone, Copy, Debug)]
+pub struct Tween {
+    from: f32,
+    to: f32,
+    start: Instant,
+    ms: u64,
+}
+
+impl Tween {
+    pub fn settled(v: f32) -> Self {
+        Tween { from: v, to: v, start: Instant::now(), ms: 0 }
+    }
+
+    pub fn target(&self) -> f32 {
+        self.to
+    }
+
+    /// The value at `now` and whether it is still moving.
+    pub fn at(&self, now: Instant) -> (f32, bool) {
+        let el = now.saturating_duration_since(self.start).as_millis() as u64;
+        if self.ms == 0 || el >= self.ms || self.from == self.to {
+            return (self.to, false);
+        }
+        (lerp(self.from, self.to, ease(el as f32 / self.ms as f32)), true)
+    }
+
+    /// Heads to `to` over `ms` from wherever it is now.
+    pub fn retarget(&mut self, to: f32, ms: u64, now: Instant) {
+        if to == self.to {
+            return;
+        }
+        let (cur, _) = self.at(now);
+        *self = Tween { from: cur, to, start: now, ms };
+    }
+}
+
+/// A rectangle in pixels relative to some container (x, y, w, h).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub fn lerp(a: Rect, b: Rect, t: f32) -> Rect {
+        Rect { x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t), w: lerp(a.w, b.w, t), h: lerp(a.h, b.h, t) }
+    }
+
+    /// The smallest rectangle holding both.
+    pub fn union(a: Rect, b: Rect) -> Rect {
+        let (x0, y0) = (a.x.min(b.x), a.y.min(b.y));
+        let (x1, y1) = ((a.x + a.w).max(b.x + b.w), (a.y + a.h).max(b.y + b.h));
+        Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+    }
+}
+
+/// How a [`Glide`] moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Path {
+    /// Straight to the target on the noxx curve (segmented thumbs, tab pills).
+    Slide,
+    /// riff's / the Tauri sidebar pill: stretch over old and new item (ease-in,
+    /// 45 % of the time), then settle onto the new one.
+    Stretch,
+}
+
+/// The Tauri nav pill's stretch phase share (90 of 200 ms).
+const STRETCH_SPLIT: f32 = 0.45;
+
+/// CSS `cubic-bezier(.3, 0, .8, .15)` (the stretch phase).
+fn ease_in_stretch(t: f32) -> f32 {
+    cubic_bezier(0.3, 0.0, 0.8, 0.15, t)
+}
+
+/// A retargetable rectangle transition: a sliding selection pill.
+#[derive(Clone, Copy, Debug)]
+pub struct Glide {
+    from: Rect,
+    to: Rect,
+    start: Instant,
+    ms: u64,
+    path: Path,
+}
+
+impl Glide {
+    pub fn settled(r: Rect) -> Self {
+        Glide { from: r, to: r, start: Instant::now(), ms: 0, path: Path::Slide }
+    }
+
+    /// The rectangle `el_ms` into the transition and whether it still moves.
+    pub fn sample(&self, el_ms: f32) -> (Rect, bool) {
+        if self.ms == 0 || el_ms >= self.ms as f32 || self.from == self.to {
+            return (self.to, false);
+        }
+        let p = (el_ms / self.ms as f32).clamp(0.0, 1.0);
+        let r = match self.path {
+            Path::Slide => Rect::lerp(self.from, self.to, ease(p)),
+            Path::Stretch => {
+                let mid = Rect::union(self.from, self.to);
+                if p < STRETCH_SPLIT {
+                    Rect::lerp(self.from, mid, ease_in_stretch(p / STRETCH_SPLIT))
+                } else {
+                    Rect::lerp(mid, self.to, ease((p - STRETCH_SPLIT) / (1.0 - STRETCH_SPLIT)))
+                }
+            }
+        };
+        (r, true)
+    }
+
+    pub fn at(&self, now: Instant) -> (Rect, bool) {
+        self.sample(now.saturating_duration_since(self.start).as_secs_f32() * 1000.0)
+    }
+
+    pub fn running(&self, now: Instant) -> bool {
+        self.at(now).1
+    }
+
+    /// Heads to `to` from wherever it is now.
+    pub fn retarget(&mut self, to: Rect, ms: u64, path: Path, now: Instant) {
+        let (cur, _) = self.at(now);
+        *self = Glide { from: cur, to, start: now, ms, path };
+    }
+
+    /// The same item moved (layout, resize): follow it without a new transition.
+    pub fn track(&mut self, to: Rect, now: Instant) {
+        if self.running(now) {
+            self.to = to;
+        } else {
+            *self = Glide::settled(to);
+        }
+    }
+}
+
+/// One sliding pill's memory: which item it sits on, its glide and fade.
+pub struct PillSlot {
+    key: Option<SharedString>,
+    glide: Glide,
+    alpha: Tween,
+}
+
+impl Default for PillSlot {
+    fn default() -> Self {
+        PillSlot { key: None, glide: Glide::settled(Rect::default()), alpha: Tween::settled(0.0) }
+    }
+}
+
+pub type Pill = std::rc::Rc<std::cell::RefCell<PillSlot>>;
+
+/// Pill slots by group key (owned by the view).
+#[derive(Default)]
+pub struct Pills {
+    map: HashMap<SharedString, Pill>,
+}
+
+impl Pills {
+    pub fn get(&mut self, group: &str) -> Pill {
+        self.map.entry(SharedString::from(group.to_string())).or_default().clone()
+    }
+}
+
+/// A selection pill that slides between the items of a group (the noxx
+/// switcher / Tauri sidebar indicator). Put it as an early child of the
+/// group's `relative()` container, under the items; each item records its
+/// bounds with `widgets::probe` into its cell, and the selected one's cell is
+/// passed here as `sel` with its key. It paints in the same frame the items
+/// are laid out, so it never lags behind layout, and asks for frames (at the
+/// frame-rate setting) only while moving.
+pub fn pill(
+    slot: Pill,
+    sel: Option<(SharedString, std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>)>,
+    color: Hsla,
+    radius: Pixels,
+    path: Path,
+    ms: u64,
+) -> AnyElement {
+    let sel2 = sel.clone();
+    canvas(
+        move |_, _, _| {
+            // Items lay out after this: a cell still empty at paint time means
+            // the selected item is not on screen.
+            if let Some((_, cell)) = &sel2 {
+                cell.set(Bounds::default());
+            }
+        },
+        move |b, _, window, cx| {
+            let now = Instant::now();
+            let mut s = slot.borrow_mut();
+            let target = sel.as_ref().and_then(|(k, cell)| {
+                let c = cell.get();
+                (f32::from(c.size.width) > 0.0).then(|| {
+                    (
+                        k.clone(),
+                        Rect {
+                            x: f32::from(c.origin.x - b.origin.x),
+                            y: f32::from(c.origin.y - b.origin.y),
+                            w: f32::from(c.size.width),
+                            h: f32::from(c.size.height),
+                        },
+                    )
+                })
+            });
+            match target {
+                Some((k, r)) => {
+                    let shown = s.alpha.target() > 0.0 && s.key.is_some();
+                    if !shown {
+                        s.glide = Glide::settled(r);
+                    } else if s.key.as_ref() != Some(&k) {
+                        s.glide.retarget(r, ui_ms(ms), path, now);
+                    } else {
+                        s.glide.track(r, now);
+                    }
+                    s.key = Some(k);
+                    s.alpha.retarget(1.0, ui_ms(150), now);
+                }
+                None => {
+                    s.key = None;
+                    s.alpha.retarget(0.0, ui_ms(150), now);
+                }
+            }
+            let (r, moving) = s.glide.at(now);
+            let (a, fading) = s.alpha.at(now);
+            if a > 0.0 && r.w > 0.0 {
+                let o = b.origin;
+                let rb = Bounds::new(
+                    point(o.x + gpui_kit::px(r.x), o.y + gpui_kit::px(r.y)),
+                    size(gpui_kit::px(r.w), gpui_kit::px(r.h)),
+                );
+                let rad = radius.min(gpui_kit::px(r.w.min(r.h) / 2.0));
+                window.paint_quad(fill(rb, color.opacity(color.a * a)).corner_radii(rad));
+            }
+            if moving || fading {
+                request_tick(window, cx);
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+    .into_any_element()
+}
+
+/// Scalar tweens by key (switch knobs), shared with paint closures.
+#[derive(Default)]
+pub struct Tweens {
+    map: HashMap<SharedString, std::rc::Rc<std::cell::Cell<Option<Tween>>>>,
+}
+
+impl Tweens {
+    pub fn get(&mut self, key: &str) -> std::rc::Rc<std::cell::Cell<Option<Tween>>> {
+        self.map.entry(SharedString::from(key.to_string())).or_default().clone()
+    }
+}
+
+/// Samples a tween cell toward `target` (first use adopts it), asking for a
+/// frame while it moves. For paint closures.
+pub fn drive(cell: &std::rc::Rc<std::cell::Cell<Option<Tween>>>, target: f32, ms: u64, window: &mut Window, cx: &mut App) -> f32 {
+    let now = Instant::now();
+    let mut tw = cell.get().unwrap_or_else(|| Tween::settled(target));
+    tw.retarget(target, ui_ms(ms), now);
+    cell.set(Some(tw));
+    let (v, moving) = tw.at(now);
+    if moving {
+        request_tick(window, cx);
+    }
+    v
+}
+
 #[cfg(test)]
 mod tests {
-    use super::ease;
+    use super::{Glide, Path, Rect, STRETCH_SPLIT, Tween, ease, frame_interval};
+    use std::time::{Duration, Instant};
+    use crate::model::FrameRate;
 
     #[test]
     fn curve_is_monotone_and_ends_right() {
@@ -282,5 +630,72 @@ mod tests {
         }
         // Fast start: by a quarter of the time most of the way is done.
         assert!(ease(0.25) > 0.6);
+    }
+
+    #[test]
+    fn frame_rate_maps_to_intervals() {
+        assert_eq!(frame_interval(FrameRate::Fps30, None), Duration::from_micros(33_333));
+        assert_eq!(frame_interval(FrameRate::Fps60, Some(Duration::from_millis(7))), Duration::from_micros(16_667));
+        assert_eq!(frame_interval(FrameRate::Fps120, None), Duration::from_micros(8_333));
+        // Match display follows the monitor, 60 fps when it is unknown.
+        assert_eq!(frame_interval(FrameRate::Display, Some(Duration::from_micros(6_944))), Duration::from_micros(6_944));
+        assert_eq!(frame_interval(FrameRate::Display, None), Duration::from_micros(16_667));
+        assert_eq!(frame_interval(FrameRate::Display, Some(Duration::ZERO)), Duration::from_micros(16_667));
+    }
+
+    #[test]
+    fn tween_retargets_from_where_it_is() {
+        let t0 = Instant::now();
+        let mut t = Tween::settled(0.0);
+        assert_eq!(t.at(t0), (0.0, false));
+        t.retarget(1.0, 160, t0);
+        let (mid, moving) = t.at(t0 + Duration::from_millis(40));
+        assert!(moving && mid > 0.0 && mid < 1.0);
+        t.retarget(0.0, 160, t0 + Duration::from_millis(40));
+        let (v, _) = t.at(t0 + Duration::from_millis(40));
+        assert!((v - mid).abs() < 1e-4, "no jump on retarget");
+        assert_eq!(t.at(t0 + Duration::from_millis(400)), (0.0, false));
+        // Zero length (motion off) lands at once.
+        t.retarget(1.0, 0, t0);
+        assert_eq!(t.at(t0), (1.0, false));
+    }
+
+    #[test]
+    fn glide_slides_and_stretches_within_its_time() {
+        let a = Rect { x: 0.0, y: 0.0, w: 100.0, h: 40.0 };
+        let b = Rect { x: 0.0, y: 200.0, w: 100.0, h: 40.0 };
+        let t0 = Instant::now();
+        let mut g = Glide::settled(a);
+        g.retarget(b, 200, Path::Slide, t0);
+        assert_eq!(g.sample(0.0).0, a);
+        let (m, moving) = g.sample(100.0);
+        assert!(moving && m.y > 100.0 && m.y < 200.0 && m.h == 40.0);
+        assert_eq!(g.sample(200.0), (b, false));
+
+        g = Glide::settled(a);
+        g.retarget(b, 200, Path::Stretch, t0);
+        // At the end of the stretch phase the pill covers both items.
+        let (s, _) = g.sample(200.0 * STRETCH_SPLIT);
+        assert!((s.y - 0.0).abs() < 1e-3 && (s.h - 240.0).abs() < 1e-3, "{s:?}");
+        // Then it settles on the new one.
+        assert_eq!(g.sample(200.0), (b, false));
+        let (late, _) = g.sample(190.0);
+        assert!(late.y > 150.0 && late.h < 90.0, "{late:?}");
+    }
+
+    #[test]
+    fn glide_track_follows_layout_without_animating() {
+        let a = Rect { x: 0.0, y: 0.0, w: 100.0, h: 40.0 };
+        let moved = Rect { x: 10.0, ..a };
+        let now = Instant::now();
+        let mut g = Glide::settled(a);
+        g.track(moved, now);
+        assert_eq!(g.at(now), (moved, false));
+    }
+
+    #[test]
+    fn rect_union_covers_both() {
+        let u = Rect::union(Rect { x: 10.0, y: 5.0, w: 10.0, h: 10.0 }, Rect { x: 0.0, y: 30.0, w: 5.0, h: 5.0 });
+        assert_eq!(u, Rect { x: 0.0, y: 5.0, w: 20.0, h: 30.0 });
     }
 }

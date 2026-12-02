@@ -199,9 +199,10 @@ impl NoxxApp {
             self.state.update(cx, |s, cx| s.refresh_integrations(true, cx));
         }
         if matches!(self.route, Route::Settings(_)) {
-            // Switching tabs is not a history step.
+            // Switching tabs is not a history step, and only the pane fades
+            // (the tab pill slides; the page stays put).
             self.route = Route::Settings(tab);
-            self.view_gen += 1;
+            self.settings_gen += 1;
             self.page_scroll.set_offset(point(gpui_kit::px(0.0), gpui_kit::px(0.0)));
         } else {
             self.go(Route::Settings(tab), cx);
@@ -220,14 +221,22 @@ impl NoxxApp {
             cx.defer(move |cx| st.update(cx, |s, cx| s.refresh_integrations(true, cx)));
         }
         let narrow = lay.main_w < 700.0;
-        let mut nav = div().flex().gap(px(2.0)).when(!narrow, |d| d.flex_col().w(px(180.0)).flex_none());
+        // One selection pill slides between the tabs (like the side bar); the
+        // tabs themselves only fade their hover fill.
+        let sel = TABS.iter().find(|(t, _, _)| *t == tab).map(|(_, label, _)| format!("set-tab-{label}"));
+        let path = if narrow { motion::Path::Slide } else { motion::Path::Stretch };
+        let pill = self.group_pill("set-tabs", sel.as_deref(), c(RAISED), 10.0, path, 200);
+        let mut nav = div().relative().flex().gap(px(2.0)).when(!narrow, |d| d.flex_col().w(px(180.0)).flex_none()).child(pill);
         for (t, label, glyph) in TABS {
             let k = format!("set-tab-{label}");
             let on = t == tab;
             let hovered = self.is_hover(&k);
             let fg = if on || hovered { c(TEXT) } else { c(DIM) };
+            let probe = self.pill_probe(&k);
+            let clear = c(PANEL).opacity(0.0);
             let mut b = self
-                .surface(k, if on { c(RAISED) } else { c(PANEL).opacity(0.0) }, if on { c(RAISED) } else { c(HOVER) }, c(HIGHEST), 10.0, cx)
+                .surface(k, clear, if on { clear } else { c(HOVER) }, c(HIGHEST), 10.0, cx)
+                .child(probe)
                 .h(px(40.0))
                 .flex()
                 .items_center()
@@ -260,7 +269,7 @@ impl NoxxApp {
             SettingsTab::About => self.about_tab(window, cx),
             SettingsTab::CustomThemes => self.custom_themes_tab(cx),
         };
-        let epoch = self.view_gen;
+        let epoch = (self.view_gen << 20) ^ self.settings_gen;
         let pane = div()
             .flex_1()
             .min_w_0()
@@ -398,14 +407,30 @@ impl NoxxApp {
             ),
             self.toggle_row("mini-min", "Show when minimized", None, |p| p.mini_on_minimize, |p, v| p.mini_on_minimize = v, cx),
         ];
-        let perf = vec![self.toggle_row(
-            "perf",
-            "Performance mode",
-            Some("Fewer animations and no glow. Use it if noxx feels slow on your PC."),
-            |p| p.perf_mode,
-            |p, v| p.perf_mode = v,
-            cx,
-        )];
+        let perf = vec![
+            self.seg_row(
+                "frame-rate",
+                "Animation frame rate",
+                Some("How smoothly covers, visualizers, lyrics and transitions draw. Match display follows your monitor's refresh rate."),
+                &[
+                    (FrameRate::Fps30, "30"),
+                    (FrameRate::Fps60, "60"),
+                    (FrameRate::Fps120, "120"),
+                    (FrameRate::Display, "Match display"),
+                ],
+                |p| p.frame_rate,
+                |p, v| p.frame_rate = v,
+                cx,
+            ),
+            self.toggle_row(
+                "perf",
+                "Performance mode",
+                Some("Fewer animations and no glow. Use it if noxx feels slow on your PC."),
+                |p| p.perf_mode,
+                |p, v| p.perf_mode = v,
+                cx,
+            ),
+        ];
         vec![
             self.group("Layout", layout),
             self.group("Text and shape", text),

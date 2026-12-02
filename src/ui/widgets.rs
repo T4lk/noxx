@@ -339,7 +339,23 @@ impl NoxxApp {
             .child(icon(glyph, glyph_size, fg))
     }
 
-    /// A segmented control (noxx `.th-seg`).
+    /// The sliding selection pill of a group (see [`motion::pill`]): put it as
+    /// the first child of the group's `relative()` container, and give each item
+    /// `pill_probe(key)`.
+    pub fn group_pill(&mut self, group: &str, sel: Option<&str>, color: Hsla, radius: f32, path: motion::Path, ms: u64) -> AnyElement {
+        let slot = self.pills.get(group);
+        let sel = sel.map(|k| (SharedString::from(k.to_string()), self.cell(&format!("pc:{k}"))));
+        motion::pill(slot, sel, color, rx(radius), path, ms)
+    }
+
+    /// Records an item's bounds for its group's pill (the item must be `relative()`).
+    pub fn pill_probe(&mut self, key: &str) -> AnyElement {
+        let cell = self.cell(&format!("pc:{key}"));
+        probe(&cell).into_any_element()
+    }
+
+    /// A segmented control (noxx `.th-seg`, the switcher's `segmented`): the
+    /// accent thumb slides to the picked option, hovers fade.
     pub fn segmented<T: Copy + PartialEq + 'static>(
         &mut self,
         key: &str,
@@ -348,28 +364,35 @@ impl NoxxApp {
         on_pick: impl Fn(&mut Self, T, &mut Window, &mut Context<Self>) + Clone + 'static,
         cx: &mut Context<Self>,
     ) -> Div {
+        let sel = options.iter().position(|(v, _)| *v == current).map(|i| format!("{key}-{i}"));
+        let thumb = self.group_pill(key, sel.as_deref(), c(ACCENT), 7.0, motion::Path::Slide, motion::FADE_MS);
         let mut seg = div()
+            .relative()
             .p(px(3.0))
             .rounded(rx(10.0))
             .bg(c(HIGHEST))
             .flex()
             .flex_none()
-            .gap(px(2.0));
+            .gap(px(2.0))
+            .child(thumb);
         for (i, (val, label)) in options.iter().enumerate() {
             let on = *val == current;
             let k = format!("{key}-{i}");
             let hovered = self.is_hover(&k);
             let val = *val;
             let pick = on_pick.clone();
+            let clear = c(HIGHEST).opacity(0.0);
+            let probe = self.pill_probe(&k);
             seg = seg.child(
                 self.surface(
                     k,
-                    if on { c(ACCENT) } else { c(HIGHEST) },
-                    if on { c(ACCENT) } else { c(HOVER) },
-                    if on { c(ACCENT) } else { c(RAISED) },
+                    clear,
+                    if on { clear } else { c(HOVER) },
+                    if on { clear } else { c(RAISED) },
                     7.0,
                     cx,
                 )
+                .child(probe)
                 .h(px(26.0))
                 .px(px(10.0))
                 .flex()
@@ -395,14 +418,14 @@ impl NoxxApp {
         seg
     }
 
-    /// A noxx switch (38×22, thumb slides 16 px).
+    /// A noxx switch (38×22, the switcher's look): the knob slides 16 px and
+    /// its colour fades with the track's; nothing replays when it mounts.
     pub fn toggle(&mut self, key: &str, on: bool) -> AnyElement {
-        let k: SharedString = format!("{key}-thumb-{on}").into();
-        let from = if on { 0.0 } else { 16.0 };
-        let to = if on { 16.0 } else { 0.0 };
         let track = self
             .fades
             .layer(key, if on { c(ACCENT) } else { c(HIGHEST) }, 11.0);
+        let knob = self.tweens.get(&format!("{key}-knob"));
+        let (off_c, on_c) = (c(MUTE), c(GROUND));
         div()
             .w(px(38.0))
             .h(px(22.0))
@@ -410,15 +433,20 @@ impl NoxxApp {
             .relative()
             .child(track)
             .child(
-                div()
-                    .absolute()
-                    .top(px(3.0))
-                    .size(px(16.0))
-                    .rounded_full()
-                    .bg(if on { c(GROUND) } else { c(MUTE) })
-                    .with_animation(k, motion::anim(motion::FADE_MS), move |d, t| {
-                        d.left(px(3.0 + from + (to - from) * t))
-                    }),
+                canvas(
+                    |_, _, _| {},
+                    move |b, _, window, cx| {
+                        let t = motion::drive(&knob, if on { 1.0 } else { 0.0 }, motion::FADE_MS, window, cx);
+                        let k = crate::theme::scale();
+                        let d = gpui_kit::px(16.0 * k);
+                        let at = point(b.origin.x + gpui_kit::px((3.0 + 16.0 * t) * k), b.origin.y + gpui_kit::px(3.0 * k));
+                        window.paint_quad(fill(Bounds::new(at, size(d, d)), motion::mix(off_c, on_c, t)).corner_radii(d / 2.0));
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
             )
             .into_any_element()
     }
