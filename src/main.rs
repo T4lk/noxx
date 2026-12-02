@@ -2,10 +2,12 @@
 
 mod app_state;
 mod assets;
+mod core_backend;
 mod demo;
 mod lyrics;
 mod model;
 mod motion;
+mod os;
 mod palette;
 mod queue;
 mod theme;
@@ -14,6 +16,7 @@ mod ui;
 use gpui_kit::*;
 use std::borrow::Cow;
 use std::rc::Rc;
+use std::sync::Arc;
 
 #[allow(dead_code)]
 mod system;
@@ -27,6 +30,18 @@ const MIN_H: f32 = 600.0;
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+
+    // A second launch hands its arguments to the running noxx and exits.
+    let argv: Vec<String> = std::env::args().collect();
+    let instance = match system::single_instance::acquire(&argv, true) {
+        Ok(system::single_instance::Startup::Forwarded) => return,
+        Ok(system::single_instance::Startup::Primary(g)) => Some(g),
+        Ok(system::single_instance::Startup::Disabled) => None,
+        Err(e) => {
+            log::warn!("single instance: {e}");
+            None
+        }
+    };
 
     gpui_kit::application().with_assets(assets::AppAssets).run(move |cx| {
         if let Err(e) = cx
@@ -48,14 +63,44 @@ fn main() {
             t.selection = c(ACCENT).opacity(0.28);
         }
 
-        // The demo backend is the default until noxx-core is wired in.
-        let backend: Rc<dyn app_state::Backend> = Rc::new(demo::DemoBackend::new());
+        // The real backend unless NOXX_BACKEND=demo (or the core can't start).
+        let mut core: Option<Arc<noxx_core::Core>> = None;
+        let backend: Rc<dyn app_state::Backend> = if std::env::var("NOXX_BACKEND").as_deref() == Ok("demo") {
+            Rc::new(demo::DemoBackend::new())
+        } else {
+            match core_backend::CoreBackend::start() {
+                Ok(b) => {
+                    core = Some(b.core().clone());
+                    Rc::new(b)
+                }
+                Err(e) => {
+                    log::error!("noxx-core didn't start, using demo data: {e:#}");
+                    Rc::new(demo::DemoBackend::new())
+                }
+            }
+        };
         let state = cx.new(|cx| app_state::AppState::new(backend, cx));
+        let (sys, sys_events) = system::start(system::SystemConfig { instance, ..Default::default() });
 
-        // TODO(system): restore the saved bounds (visible on a current display).
-        let bounds = Bounds::centered(None, size(px(DEFAULT_W), px(DEFAULT_H)), cx);
+        // The saved window size and place, when it is still on a connected display.
+        let monitors: Vec<(f32, f32, f32, f32)> = cx
+            .displays()
+            .iter()
+            .map(|d| {
+                let b = d.bounds();
+                (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))
+            })
+            .collect();
+        let saver = system::window::GeometrySaver::main();
+        let saved = system::window::state_file()
+            .and_then(|f| system::window::load_geometry(&f, system::window::MAIN_LABEL))
+            .filter(|g| g.sane() && g.visible_on(&monitors));
+        let window_bounds = match saved {
+            Some(g) => g.window_bounds(),
+            None => WindowBounds::Windowed(Bounds::centered(None, size(px(DEFAULT_W), px(DEFAULT_H)), cx)),
+        };
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(window_bounds),
             titlebar: Some(TitlebarOptions {
                 title: Some("noxx".into()),
                 appears_transparent: true,
@@ -66,15 +111,48 @@ fn main() {
             app_id: Some("noxx".into()),
             ..Default::default()
         };
-        gpui_kit::open_window(options, cx, |window, cx| {
+        let (any_window, _root) = gpui_kit::open_window(options, cx, |window, cx| {
             let state = state.clone();
+            let saver = saver.clone();
             cx.new(|cx| {
+                if let Some(saver) = saver {
+                    cx.observe_window_bounds(window, move |_, window, _| {
+                        saver.save_soon(system::window::WindowGeometry::of_window(window));
+                    })
+                    .detach();
+                }
                 let mut app = ui::NoxxApp::new(state, window, cx);
                 app.apply_demo(window, cx);
                 app
             })
         })
         .expect("failed to open the window");
+        let _ = any_window.update(cx, |_, window, cx| {
+            sys.attach_window(system::window::hwnd_of(window));
+            // Close to the tray when there is one and the setting is on.
+            let (sys, state) = (sys.clone(), state.clone());
+            window.on_window_should_close(cx, move |window, cx| {
+                if sys.has_tray() && state.read(cx).prefs.tray_on_close {
+                    system::window::hide(window, cx);
+                    sys.set_window_visible(false);
+                    false
+                } else {
+                    true
+                }
+            });
+        });
+        os::wire(state.clone(), any_window, sys.clone(), sys_events, cx);
+        cx.on_app_quit(move |cx| {
+            if let Some(saver) = &saver {
+                let _ = any_window.update(cx, |_, window, _| saver.save_now(&system::window::WindowGeometry::of_window(window)));
+            }
+            sys.shutdown();
+            if let Some(core) = &core {
+                core.shutdown();
+            }
+            async {}
+        })
+        .detach();
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();

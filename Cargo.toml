@@ -26,6 +26,7 @@ noxx-audio = { path = "crates/noxx-audio" }
 gpui-kit = "0.12.0"
 anyhow.workspace = true
 flume.workspace = true
+tokio.workspace = true
 log.workspace = true
 env_logger = "0.11"
 serde.workspace = true
