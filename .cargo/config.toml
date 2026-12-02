@@ -1,0 +1,3 @@
+# Faster links on Windows: the lld that ships with Rust instead of MSVC link.exe.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"

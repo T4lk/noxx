@@ -1,4 +1,5 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// No console window, in test (debug) builds too; logs: RUST_LOG + a terminal run.
+#![windows_subsystem = "windows"]
 #![recursion_limit = "256"]
 
 mod app_state;
