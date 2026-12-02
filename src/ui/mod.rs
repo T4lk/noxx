@@ -5,6 +5,7 @@
 
 pub mod actions;
 mod artist_cat;
+mod ambient;
 mod chrome;
 mod cover_sprite;
 mod covers;
@@ -206,8 +207,6 @@ pub struct NoxxApp {
     lyrics_scroll: ScrollHandle,
     /// The full-screen lyrics scroll on their own (the page below renders too).
     tv_lyrics_scroll: ScrollHandle,
-    /// A karaoke repaint timer is pending.
-    lyrics_tick: bool,
     right: RightMode,
     tv: bool,
     tv_fullscreened: bool,
@@ -232,6 +231,8 @@ pub struct NoxxApp {
     wave_wheel_at: Instant,
     /// Shaped covers, visualizers and their frame clock (covers.rs).
     fx: covers::CoverFx,
+    /// Glow orbs, the karaoke visualizer and lyric line motion (ambient.rs).
+    amb: ambient::Ambient,
     _subs: Vec<Subscription>,
 }
 
@@ -241,6 +242,8 @@ impl NoxxApp {
         let modal_input = cx.new(|cx| InputState::new(window, cx));
         let subs = vec![
             cx.observe(&state, |_, _, cx| cx.notify()),
+            // The mesh float parks while the window is in the background (glow.rs).
+            cx.observe_window_activation(window, |_, _, cx| cx.notify()),
             cx.subscribe(&state, |this: &mut Self, _, ev: &AppEvent, cx| match ev {
                 AppEvent::Toast(t, k) => this.toast(t.clone(), *k, cx),
                 AppEvent::PrefsChanged => cx.notify(),
@@ -312,7 +315,6 @@ impl NoxxApp {
             right_scroll: ScrollHandle::new(),
             lyrics_scroll: ScrollHandle::new(),
             tv_lyrics_scroll: ScrollHandle::new(),
-            lyrics_tick: false,
             right: RightMode::NowPlaying,
             tv: false,
             tv_fullscreened: false,
@@ -328,6 +330,7 @@ impl NoxxApp {
             rebinding: None,
             last_frame: Instant::now(),
             fx: covers::CoverFx::default(),
+            amb: ambient::Ambient::default(),
             settings_tab: SettingsTab::Interface,
             settings_ui: Default::default(),
             wave_focus: 0,
@@ -1018,6 +1021,7 @@ impl Render for NoxxApp {
             let backend = st.backend();
             self.fx.begin(dt, st.player.playing && !st.player.loading, &st.prefs, || backend.spectrum());
         }
+        self.ambient_begin(window);
         let lay = self.layout(window, cx);
 
         let main: AnyElement = match self.route.clone() {
@@ -1064,7 +1068,7 @@ impl Render for NoxxApp {
                 .child(self.right_panel(lay, dt, window, cx));
         }
 
-        let backdrop = self.backdrop_layer(lay, cx);
+        let backdrop = self.backdrop_layer(lay, window, cx);
         let dragging = self.drag.is_some();
         let hand = !self.state.read(cx).prefs.no_hand_cursor;
         let _ = hand;

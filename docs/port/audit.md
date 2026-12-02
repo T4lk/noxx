@@ -868,6 +868,36 @@ The workstreams are ordered by user impact. File overlap is kept small, and the 
 - `discover.css:50-88` (My Wave)
 - `lyrics.js:32-51`, `:350-405`, `:710-790`, `lyrics.css:60-186` (lyrics and karaoke)
 
+**Status (branch `feat/w5-backdrop`):** done, with the compromises listed.
+- **Glow orbs:** done (`ui/ambient.rs`). They run in the now-playing page and in the right panel (Now playing and Lyrics views). The 48×H canvas follows the host aspect, and the orbs use the cover's two colours (`analyzePixels` port, `glow::cover_pair`) through `shade()`. The bass/mid easing is normalised to 30 fps. The orbs add like `lighter` and stretch over the host. The opacity is .85 (.7 on light themes), with a 200 ms fade on and off. They redraw at 30 fps or less, only while playing, with the pref on and not in Performance mode.
+- **Album glow:** done. It uses a 64×max(8, 64·H/W) cover-fit crop with `paint_art` padding, blur 3.5, `saturate(1.2) brightness(.8)`, the 130 % stretch, and a 200 ms crossfade only when the cover changes. It is re-baked when the window shape changes.
+- **Banners:** done. They are baked at the right panel's shape, with zoom 1.06, the banner blur, and the `rpFade` stops (alpha only). The panel banner covers the whole panel at the banner opacity, under the `::after` wash. *Compromise:* the banner is always cover-fit, so Banner fit no longer changes the panel banner.
+- **Mesh:** done.
+  - Brightness 0–100 (0 is off), the two points, Speed and Blur (prefs `meshBrightness`, `meshCfg`).
+  - `thMeshFloat` keyframes with per-segment ease-in-out, alternating. It runs at roughly half a pixel per frame and parks while the window is inactive or reduce motion is on. A colour change crossfades over 200 ms.
+  - *Compromise:* Configure is inline in Settings › Effects (`glow::mesh_rows`): a live preview with draggable dots, Speed, Blur and Reset. Tauri uses a modal.
+- **Background › Blur (`bg_blur`):** now also blurs the album glow (stacked on its 3.5 px) and the mesh (stacked on the mesh blur), as well as the image.
+- **Card frost:** now covers the album glow and the mesh as well as the image.
+  - Glow and image: pre-cut, rounded pieces per card, baked on a worker.
+  - Mesh: a frosted copy that floats with the mesh inside a rectangular clip at each card.
+  - Accessors for W1's single Background control: `glow::BgSource`, `bg_source(&Prefs)` and `set_bg_source(&mut Prefs, BgSource)`. Pref names are unchanged.
+- **Lyrics:**
+  - The "Lyrics animation" curve drives the line opacity, the scale and the autoscroll (`lyrics::lyric_ease`).
+  - The active line scales to 1.04 with no reflow: an invisible layout copy plus a scaled overlay, origin left (TV: centre).
+  - Autoscroll is timed and eased. It snaps on a new song or on a jump of more than two view heights.
+  - The sweep is the `fw = tight/100` gradient, sampled per letter.
+  - Words style: every word in full colour; the active word in the accent at weight 600 with a .15 s colour fade.
+  - TV: font `clamp(28.8, 3.2vw, 44.8)` at 700, line-height 1.5, white. The backdrop is a dedicated blur-40 / brightness .55 / saturate 1.1 bake at the window shape, scaled 1.2.
+  - *Compromise:* all lyric durations are scaled by 200/750 so the longest (the autoscroll ceiling) fits the 200 ms UI cap. For example, a line takes 120 ms at speed 1 (Tauri: 450 ms).
+  - *Not ported:* TV idle mode (controls fade, `cursor: none`).
+- **Karaoke visualizer:** done (`ambient::karaoke_viz`, `tvk_geom`). It uses Tauri's canvas-width gap, floored bw ≥ 4, centring, usable = h−6, radius min(bw/2, 3), and a 15 % per-frame settle toward 4 px when paused, at 30 fps or less. The old `covers.rs` `tv_viz`/`tv_heights` are now unused (W3 owns that file and can delete them).
+- **My Wave:** done.
+  - Card `clamp(26vh, 170, 290)`, centres `card+24` apart (no overlap), near cards .72 / .6, far .5 / 0.
+  - Radius 28, shadow 0 16 40 #0007. Play button 42 px, scale .85→1 plus opacity, shadow 0 4 12 #0006. Ambient .35.
+  - *Compromise:* the near-card `blur(4px)` is a cross-fade to a pre-blurred copy baked once per cover.
+- **Frames:** all W5 motion uses `motion::request_tick_in`, one pending tick per view, at the frame-rate setting or slower. Paused and idle, nothing is scheduled.
+  - *Structural (not W5):* each tick still re-renders the root view, because in GPUI a child's notify marks its ancestors dirty.
+
 ### W6: Integrations, Storage and Sound panel presentation
 
 **Files:**

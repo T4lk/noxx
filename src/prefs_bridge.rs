@@ -111,6 +111,14 @@ fn n(v: f32) -> u32 {
     v.max(0.0).round() as u32
 }
 
+/// themes.js `sanitize` for `meshCfg` (:88, :100-103): points 0–100, speed 0–100, blur 0–60.
+fn mesh_cfg_clamped(m: cp::MeshCfg) -> cp::MeshCfg {
+    let f = |v: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(0.0, hi) } else { d };
+    let d = cp::MeshCfg::default();
+    let pt = |p: cp::MeshPoint, d: cp::MeshPoint| cp::MeshPoint { x: f(p.x, 100.0, d.x), y: f(p.y, 100.0, d.y) };
+    cp::MeshCfg { p1: pt(m.p1, d.p1), p2: pt(m.p2, d.p2), speed: f(m.speed, 100.0, 0.0), blur: f(m.blur, 60.0, 0.0) }
+}
+
 /// `sc:123` <-> `123` (the core id of SoundCloud tracks has no prefix).
 fn key_of_id(id: &str) -> String {
     if id.contains(':') { id.to_string() } else { format!("sc:{id}") }
@@ -444,6 +452,8 @@ pub fn to_gpui(c: &cp::Prefs, settings: &Settings, only: &GpuiOnly) -> Prefs {
         mesh: l.mesh,
         mesh_follow: l.mesh_follow,
         mesh_cover: l.mesh_cover,
+        mesh_brightness: l.mesh_brightness.min(100) as f32,
+        mesh_cfg: mesh_cfg_clamped(l.mesh_cfg),
         banners: l.banners,
         track_banners: l.track_banners,
         banner_media: opt(&l.banner_media),
@@ -624,6 +634,8 @@ pub fn apply(p: &Prefs, c: &mut cp::Prefs) {
     l.mesh = p.mesh;
     l.mesh_follow = p.mesh_follow;
     l.mesh_cover = p.mesh_cover;
+    l.mesh_brightness = n(p.mesh_brightness).min(100);
+    l.mesh_cfg = mesh_cfg_clamped(p.mesh_cfg);
     l.banners = p.banners;
     l.track_banners = p.track_banners;
     l.banner_media = p.banner_media.clone().unwrap_or_default();

@@ -120,6 +120,11 @@ impl NoxxApp {
             );
             m.insert("bg-source", Ctl::under(seg));
         }
+        {
+            // W5's mesh controls (glow.rs `mesh_rows`), shown with the Mesh source.
+            let rows = self.mesh_rows(cx);
+            m.insert("mesh-config", Ctl::under(div().flex().flex_col().children(rows)));
+        }
         m.insert("nx-blur", self.slide("nx-blur", (0.0, 40.0, 1.0), 24.0, Some(("Off", "Strong")), |p| p.noxx_blur, |p, v| p.noxx_blur = v, px_, false, cx));
         m.insert("nx-glass", self.slide("nx-glass", (40.0, 100.0, 1.0), 84.0, Some(("See-through", "Solid")), |p| p.noxx_glass, |p, v| p.noxx_glass = v, pct, false, cx));
         m.insert("nx-glow", self.slide("nx-glow", (0.0, 100.0, 1.0), 60.0, Some(("Off", "Full")), |p| p.noxx_glow, |p, v| p.noxx_glow = v, pct, false, cx));

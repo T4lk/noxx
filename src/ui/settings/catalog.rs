@@ -201,6 +201,7 @@ pub const DEFS: &[Def] = &[
     Def { tab: Theme, group: "Background", id: "cover-bg-k", title: "Cover strength", desc: "How much of the blurred cover shows through the glow.", keys: "album glow cover background brightness", need: Need::Glow, ..D },
     Def { tab: Theme, group: "Background", id: "mesh-follow", title: "Mesh follows colour intensity", desc: "A low Colour intensity makes the gradient greyer.", keys: "mesh gradient", need: Need::Mesh, ..D },
     Def { tab: Theme, group: "Background", id: "mesh-cover", title: "Mesh colour from the cover", desc: "Off uses the accent colour.", keys: "mesh gradient album", need: Need::Mesh, ..D },
+    Def { tab: Theme, group: "Background", id: "mesh-config", title: "Mesh gradient", desc: "Brightness, the two colour points (drag them), speed and blur of the moving gradient.", keys: "mesh gradient brightness speed points configure", need: Need::Mesh, ..D },
     Def { tab: Theme, group: "Background", id: "bg-media", title: "Picture", desc: "The image behind the app.", keys: "wallpaper image file background media", need: Need::Image, ..D },
     Def { tab: Theme, group: "Background", id: "bg-op", title: "Picture opacity", desc: "Lower lets more of the dark ground show.", keys: "background image transparency", need: Need::Image, ..D },
     Def { tab: Theme, group: "Background", id: "bg-blur", title: "Blur", desc: "Softens the background.", keys: "background glow image", need: Need::AnyBg, ..D },

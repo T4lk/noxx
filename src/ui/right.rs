@@ -129,7 +129,7 @@ impl NoxxApp {
                 .flex()
                 .items_center()
                 .gap(px(12.0))
-                .child(cover(t.artwork.as_deref(), 52.0, 9.0))
+                .child(div().relative().child(cover(t.artwork.as_deref(), 52.0, 9.0)).child(super::widgets::probe(&self.cell("rp-cover"))))
                 .child(
                     div()
                         .min_w_0()
@@ -153,6 +153,8 @@ impl NoxxApp {
             .child(
                 div()
                     .id("rp-cover")
+                    .relative()
+                    .child(super::widgets::probe(&self.cell("rp-cover")))
                     .cursor_pointer()
                     .when(!shaped, |d| d.rounded(rx(12.0)).shadow(super::widgets::soft_shadow()))
                     .child(if shaped {
@@ -192,18 +194,18 @@ impl NoxxApp {
                 let p = &self.state.read(cx).prefs;
                 p.banners && p.track_banners && self.state.read(cx).player.current.is_some()
             });
+        // app.js:2685-2700 `#rp-banner`: the whole panel (inset 0), baked at the panel's
+        // shape with the fade (glow.rs), drawn at the banner opacity, under
+        // style.css:208-214's `::after` wash (surface 15 % → 55 % at 45 % → 75 %).
         let bg = banner.map(|b| {
             let p = &self.state.read(cx).prefs;
-            let fade = p.banner_fade / 100.0;
-            let (fit, alpha) = (super::glow::object_fit(p.banner_fit), 0.55 * (p.banner_opacity / 100.0).clamp(0.0, 1.0));
-            let h = (w * 1.6).max(200.0);
+            let alpha = (p.banner_opacity / 100.0).clamp(0.0, 1.0);
             div()
                 .absolute()
                 .top_0()
                 .left_0()
-                .w(px(w))
-                .h(px(h))
-                .child(img(b).size_full().object_fit(fit).opacity(alpha).rounded_t(rx(CARD_R)))
+                .size_full()
+                .child(img(b).size_full().object_fit(ObjectFit::Fill).opacity(alpha).rounded(rx(CARD_R)))
                 .child(
                     div()
                         .absolute()
@@ -214,10 +216,39 @@ impl NoxxApp {
                         .bg(linear_gradient(
                             180.0,
                             linear_color_stop(c(PANEL).opacity(0.15), 0.0),
-                            linear_color_stop(c(PANEL).opacity(0.0), (fade * 1.8).clamp(0.4, 1.0)),
+                            linear_color_stop(c(PANEL).opacity(0.55), 0.45),
+                        )),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(relative(0.45))
+                        .left_0()
+                        .w_full()
+                        .h(relative(0.55))
+                        .bg(linear_gradient(
+                            180.0,
+                            linear_color_stop(c(PANEL).opacity(0.55), 0.0),
+                            linear_color_stop(c(PANEL).opacity(0.75), 1.0),
                         )),
                 )
         });
+        // The now-playing glow orbs behind the cover (nowplaying.js:453-536), in the
+        // Now playing and Lyrics views.
+        let host = self.cell("rp-host");
+        let orbs = if matches!(mode, RightMode::NowPlaying | RightMode::Lyrics) {
+            let (hb, cb) = (host.get(), self.cell("rp-cover").get());
+            let (hw, hh) = (f32::from(hb.size.width), f32::from(hb.size.height));
+            let rect = (
+                f32::from(cb.origin.x - hb.origin.x),
+                f32::from(cb.origin.y - hb.origin.y),
+                f32::from(cb.size.width),
+                f32::from(cb.size.height),
+            );
+            if hw > 0.0 && rect.2 > 0.0 { self.orb_layer("rail", hw, hh, rect, window, cx) } else { None }
+        } else {
+            None
+        };
         let body: AnyElement = match mode {
             RightMode::NowPlaying => {
                 let tabs = self.rp_tabs(cx);
@@ -366,7 +397,9 @@ impl NoxxApp {
             .rounded(rx(CARD_R))
             .bg(c(PANEL))
             .overflow_hidden()
+            .child(super::widgets::probe(&host))
             .children(bg)
+            .children(orbs)
             .child(body)
             .into_any_element()
     }

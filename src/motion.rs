@@ -272,7 +272,8 @@ impl Fades {
 thread_local! {
     static FRAME: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::from_micros(16_667)) };
     static PERF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static TICKS: std::cell::RefCell<std::collections::HashSet<EntityId>> = std::cell::RefCell::new(Default::default());
+    /// The pending frame request of each view and when it is due.
+    static TICKS: std::cell::RefCell<HashMap<EntityId, Instant>> = std::cell::RefCell::new(Default::default());
 }
 
 /// The time between animation frames for `rate`. `display` is the monitor's
@@ -388,15 +389,54 @@ pub fn at_frame(window: &Window, cx: &mut App, at: Instant, f: impl FnOnce(&mut 
 /// tick per view, so idle views cost nothing and many running animations
 /// still repaint once per frame.
 pub fn request_tick(window: &mut Window, cx: &mut App) {
+    request_tick_in(frame(), window, cx);
+}
+
+/// [`request_tick`] for a slower animation: the next frame `dt` from now (never
+/// sooner than [`frame`]). A sooner request for the same view still wins, so a
+/// slow ambient loop never holds back a fast one; a later one rides along.
+pub fn request_tick_in(dt: Duration, window: &mut Window, cx: &mut App) {
     let view = window.current_view();
-    if !TICKS.with(|t| t.borrow_mut().insert(view)) {
+    let dt = dt.max(frame());
+    let due = Instant::now() + dt;
+    let sooner = TICKS.with(|t| {
+        let mut t = t.borrow_mut();
+        match t.get(&view) {
+            Some(pending) if *pending <= due => false,
+            _ => {
+                t.insert(view, due);
+                true
+            }
+        }
+    });
+    if !sooner {
         return;
     }
-    let at = next_slot(Instant::now(), loop_interval(window));
+    // Land on a vsync slot (W3) at least `dt` from now (W5's slower loops).
+    let iv = loop_interval(window);
+    let at = next_slot(Instant::now() + dt.saturating_sub(iv), iv);
     at_frame(window, cx, at, move |_, cx| {
-        TICKS.with(|t| t.borrow_mut().remove(&view));
-        cx.notify(view);
+        // A sooner request replaced this one and has already drawn the frame.
+        let mine = TICKS.with(|t| {
+            let mut t = t.borrow_mut();
+            if t.get(&view) == Some(&due) {
+                t.remove(&view);
+                true
+            } else {
+                false
+            }
+        });
+        if mine {
+            cx.notify(view);
+        }
     });
+}
+
+/// The frame interval for slow continuous motion that moves at most `px_per_s`:
+/// about half a pixel per frame, between [`frame`] and 10 fps.
+pub fn ambient_interval(px_per_s: f32) -> Duration {
+    let ms = if px_per_s > 0.0 { 500.0 / px_per_s } else { 100.0 };
+    Duration::from_secs_f32((ms / 1000.0).clamp(frame().as_secs_f32(), 0.1))
 }
 
 // ------------------------------------------------------------------ tweens
