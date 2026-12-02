@@ -25,6 +25,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// Wavy seek bar: wave phase speed (rad/s), app.js `phase += dt * 3.5`.
+pub const WAVY_SPEED: f32 = 3.5;
+
 /// Spectrum bins the engine hands over.
 pub const BINS: usize = 64;
 
@@ -35,6 +38,9 @@ pub struct CoverFx {
     rot: f32,
     /// Ripple phase of the audio wave.
     phase: f32,
+    /// Wavy seek bar phase (rad) and whether a wavy bar asked for it last frame.
+    pub wavy_phase: f32,
+    wavy_run: bool,
     /// Smoothed spectrum, 0..1 (playbar.js `prev`).
     pub levels: [f32; BINS],
     playing: bool,
@@ -72,6 +78,8 @@ impl Default for CoverFx {
             np: Morph::new(shapes::NP_HOLD_MS, shapes::NP_MORPH_MS, seed.rotate_left(17)),
             rot: 0.0,
             phase: 0.0,
+            wavy_phase: 0.0,
+            wavy_run: false,
             levels: [0.0; BINS],
             playing: false,
             audio_used: false,
@@ -169,6 +177,11 @@ impl CoverFx {
         if playing {
             self.phase = (self.phase + dt * 7.5) % (TAU * 8.0);
         }
+        // Wavy seek bar (app.js drawWave): 3.5 rad/s while playing, not while dragging.
+        if self.wavy_run && playing && motion {
+            self.wavy_phase = (self.wavy_phase + dt * WAVY_SPEED) % TAU;
+        }
+        self.wavy_run = false;
         // Hover: 160 ms, linear in, eased when drawn.
         let target = if self.bar_hover { 1.0 } else { 0.0 };
         let step = if dt > 0.05 { 1.0 / 60.0 } else { dt } / 0.16;
@@ -222,6 +235,15 @@ impl CoverFx {
                 self.want = true;
                 self.fast = true;
             }
+        }
+    }
+
+    /// A wavy seek bar is on screen: its phase moves, and frames keep coming, only
+    /// while playing and not being dragged.
+    pub fn use_wavy(&mut self, dragging: bool) {
+        if self.playing && !dragging {
+            self.wavy_run = true;
+            self.want = true;
         }
     }
 
@@ -319,7 +341,7 @@ fn fill_poly(window: &mut Window, poly: &[(f32, f32)], dx: f32, dy: f32, color: 
     }
 }
 
-fn stroke_line(window: &mut Window, pts: &[(f32, f32)], width: f32, closed: bool, color: Hsla) {
+pub(super) fn stroke_line(window: &mut Window, pts: &[(f32, f32)], width: f32, closed: bool, color: Hsla) {
     if pts.len() < 2 {
         return;
     }
