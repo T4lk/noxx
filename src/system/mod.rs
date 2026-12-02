@@ -100,6 +100,8 @@ struct Inner {
     tray: Mutex<Option<tray::Tray>>,
     media: Option<media::MediaService>,
     hotkeys: Option<hotkeys::HotkeyService>,
+    /// The shortcut map last applied, so single actions can be added or removed.
+    hotkey_map: Mutex<BTreeMap<String, String>>,
     keep_awake: keepawake::KeepAwake,
     hwnd: Mutex<Option<isize>>,
     _instance: Mutex<Option<single_instance::InstanceGuard>>,
@@ -141,6 +143,7 @@ pub fn start(cfg: SystemConfig) -> (SystemHandle, flume::Receiver<SystemEvent>) 
         tray: Mutex::new(tray),
         media,
         hotkeys,
+        hotkey_map: Mutex::new(BTreeMap::new()),
         keep_awake: keepawake::KeepAwake::default(),
         hwnd: Mutex::new(None),
         _instance: Mutex::new(instance),
@@ -206,6 +209,31 @@ impl SystemHandle {
     /// Returns the ones that could not be registered, with the reason (the Tauri
     /// `system.global_keys` result `failed`).
     pub fn set_hotkeys(&self, map: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+        let mut current = self.inner.hotkey_map.lock().unwrap_or_else(|e| e.into_inner());
+        *current = map.clone();
+        self.apply_hotkeys(&current)
+    }
+
+    /// Adds or rebinds one shortcut, keeping the others. `Err` carries the reason it could
+    /// not be registered (bad accelerator, taken by another app or action, service off).
+    pub fn register_hotkey(&self, action: &str, accelerator: &str) -> Result<(), String> {
+        let mut current = self.inner.hotkey_map.lock().unwrap_or_else(|e| e.into_inner());
+        current.insert(action.to_string(), accelerator.to_string());
+        match self.apply_hotkeys(&current).remove(action) {
+            Some(reason) => Err(reason),
+            None => Ok(()),
+        }
+    }
+
+    /// Removes one shortcut, keeping the others.
+    pub fn unregister_hotkey(&self, action: &str) {
+        let mut current = self.inner.hotkey_map.lock().unwrap_or_else(|e| e.into_inner());
+        if current.remove(action).is_some() {
+            self.apply_hotkeys(&current);
+        }
+    }
+
+    fn apply_hotkeys(&self, map: &BTreeMap<String, String>) -> BTreeMap<String, String> {
         match &self.inner.hotkeys {
             Some(h) => h.set(map),
             None => map
@@ -248,9 +276,35 @@ impl SystemHandle {
             m.shutdown();
         }
         if let Some(h) = &self.inner.hotkeys {
+            self.inner.hotkey_map.lock().unwrap_or_else(|e| e.into_inner()).clear();
             h.set(&BTreeMap::new());
         }
         self.inner.keep_awake.set(false);
         self.inner._instance.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn off() -> SystemConfig {
+        SystemConfig { instance: None, tray: false, media_controls: false, hotkeys: false }
+    }
+
+    #[test]
+    fn handle_without_services_is_inert() {
+        let (sys, rx) = start(off());
+        assert!(!sys.has_tray());
+        assert_eq!(sys.hwnd(), None);
+        sys.set_playback(PlaybackState::Playing { position: None });
+        sys.set_now_playing(NowPlaying::default());
+        sys.set_window_visible(false);
+        assert_eq!(sys.register_hotkey("playPause", "Ctrl+Alt+P"), Err("system-wide shortcuts are off".into()));
+        sys.unregister_hotkey("playPause");
+        let map = BTreeMap::from([("next".to_string(), "Ctrl+Alt+N".to_string()), ("prev".to_string(), String::new())]);
+        assert_eq!(sys.set_hotkeys(&map).into_keys().collect::<Vec<_>>(), ["next"]);
+        sys.shutdown();
+        assert!(rx.try_recv().is_err());
     }
 }
