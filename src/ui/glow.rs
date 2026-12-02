@@ -87,6 +87,10 @@ pub struct Glow {
     mesh_key: Option<MeshKey>,
     pub seq: u64,
     old: Vec<Arc<RenderImage>>,
+    /// The frost cut to each card (GPUI clips to rectangles only, so a rounded card
+    /// gets its own rounded image): which frost/window it was cut for, and the pieces.
+    frost_cut_key: Option<(usize, i32, i32)>,
+    frost_cut: Vec<([i32; 4], Arc<RenderImage>)>,
 }
 
 /// Pixels baked on a worker (BGRA, ready for a RenderImage).
@@ -208,6 +212,34 @@ pub fn bake_bg(path: &str, radius: f32) -> Option<(Px, Arc<image::RgbaImage>)> {
     let half = Arc::new(small.thumbnail(640, 640).to_rgba8());
     let out = if radius > 0.0 { small.fast_blur(radius) } else { small };
     Some((to_bgra(&out.to_rgba8(), 1.0, 1.0), half))
+}
+
+/// The part of `src` (cover-fitted to a `vw`×`vh` window) under the window rect
+/// `[x, y, w, h]`, as BGRA pixels.
+fn frost_piece(src: &RenderImage, vw: f32, vh: f32, [x, y, w, h]: [f32; 4]) -> Option<Px> {
+    let sz = src.size(0);
+    let (iw, ih) = (sz.width.0 as u32, sz.height.0 as u32);
+    let bytes = src.as_bytes(0)?;
+    crop_cover(bytes, iw, ih, vw, vh, [x, y, w, h])
+}
+
+/// Pure part of [`frost_piece`].
+fn crop_cover(bytes: &[u8], iw: u32, ih: u32, vw: f32, vh: f32, [x, y, w, h]: [f32; 4]) -> Option<Px> {
+    if iw == 0 || ih == 0 || w < 1.0 || h < 1.0 || bytes.len() < (iw * ih * 4) as usize {
+        return None;
+    }
+    let s = (vw / iw as f32).max(vh / ih as f32);
+    let (ox, oy) = ((vw - iw as f32 * s) / 2.0, (vh - ih as f32 * s) / 2.0);
+    let to = |v: f32, o: f32, max: u32| (((v - o) / s).round().max(0.0) as u32).min(max);
+    let (x0, y0) = (to(x, ox, iw - 1), to(y, oy, ih - 1));
+    let (x1, y1) = (to(x + w, ox, iw).max(x0 + 1), to(y + h, oy, ih).max(y0 + 1));
+    let (cw, ch) = (x1 - x0, y1 - y0);
+    let mut out = Vec::with_capacity((cw * ch * 4) as usize);
+    for row in y0..y1 {
+        let a = ((row * iw + x0) * 4) as usize;
+        out.extend_from_slice(&bytes[a..a + (cw * 4) as usize]);
+    }
+    Some((cw, ch, out))
 }
 
 /// The frost: the half-size background blurred by `sigma` (full-size pixels)
@@ -621,29 +653,46 @@ impl NoxxApp {
         if let Some(fr) = self.glow.frost.clone().filter(|_| b.frost) {
             // Each card's backdrop: the same image, blurred, cut to the card. Cover-fit
             // at window size, so it lines up with the sharp one around the cards.
+            let key = (Arc::as_ptr(&fr) as usize, lay.vw.round() as i32, lay.vh.round() as i32);
+            if self.glow.frost_cut_key != Some(key) {
+                self.glow.frost_cut_key = Some(key);
+                let old: Vec<_> = self.glow.frost_cut.drain(..).map(|(_, i)| i).collect();
+                self.glow.old.extend(old);
+            }
             for [x, y, w, h] in card_rects(&lay, rail_card) {
+                let r = [x.round() as i32, y.round() as i32, w.round() as i32, h.round() as i32];
+                let piece = match self.glow.frost_cut.iter().find(|(k, _)| *k == r) {
+                    Some((_, i)) => Some(i.clone()),
+                    None => {
+                        let i = frost_piece(&fr, lay.vw, lay.vh, [x, y, w, h]).and_then(render_image);
+                        if let Some(i) = &i {
+                            self.glow.frost_cut.push((r, i.clone()));
+                        }
+                        i
+                    }
+                };
+                let Some(piece) = piece else { continue };
                 out.push(
-                    div()
+                    img(piece)
                         .absolute()
                         .left(px(x))
                         .top(px(y))
                         .w(px(w))
                         .h(px(h))
                         .rounded(rx(CARD_R))
-                        .overflow_hidden()
-                        .child(
-                            img(fr.clone())
-                                .absolute()
-                                .left(px(-x))
-                                .top(px(-y))
-                                .w(px(lay.vw))
-                                .h(px(lay.vh))
-                                .object_fit(ObjectFit::Cover)
-                                .opacity(b.bg),
-                        )
+                        .object_fit(ObjectFit::Fill)
+                        .opacity(b.bg)
                         .into_any_element(),
                 );
             }
+            // Pieces for card sizes no longer on screen (a resize) go back to the atlas.
+            let live: Vec<[i32; 4]> = card_rects(&lay, rail_card)
+                .iter()
+                .map(|[x, y, w, h]| [x.round() as i32, y.round() as i32, w.round() as i32, h.round() as i32])
+                .collect();
+            let (keep, drop): (Vec<_>, Vec<_>) = self.glow.frost_cut.drain(..).partition(|(k, _)| live.contains(k));
+            self.glow.frost_cut = keep;
+            self.glow.old.extend(drop.into_iter().map(|(_, i)| i));
         }
         if b.dim > 0.0 {
             out.push(full(div().size_full().bg(ca(0x000000FF).opacity(b.dim)).into_any_element()));
@@ -662,6 +711,15 @@ mod tests {
     use crate::model::Fit;
     use crate::theme::{NOW_H, RIGHT_W, TOPBAR_H};
     use gpui_kit::ObjectFit;
+
+    #[test]
+    fn crop_cover_cuts_the_card() {
+        // 4x2 image shown in an 8x4 window (scale 2): the right half of the window.
+        let bytes: Vec<u8> = (0..8u8).flat_map(|i| [i, 0, 0, 255]).collect();
+        let (w, h, px) = super::crop_cover(&bytes, 4, 2, 8.0, 4.0, [4.0, 0.0, 4.0, 4.0]).unwrap();
+        assert_eq!((w, h), (2, 2));
+        assert_eq!([px[0], px[4], px[8], px[12]], [2, 3, 6, 7]);
+    }
 
     #[test]
     fn banner_fades_out_at_the_bottom() {

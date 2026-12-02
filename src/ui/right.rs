@@ -422,9 +422,15 @@ impl NoxxApp {
             .child(
                 div()
                     .px(px(6.0))
-                    .text_size(tx(18.0))
-                    .font_weight(FontWeight::EXTRA_BOLD)
-                    .child("Queue"),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_size(tx(18.0)).font_weight(FontWeight::EXTRA_BOLD).child("Queue"))
+                    .child(
+                        self.icon_btn("queue-close", IconName::X, 30.0, 15.0, false, cx)
+                            .tooltip(super::widgets::tip("Back to now playing"))
+                            .on_click(cx.listener(|this, _, _, cx| this.set_right(RightMode::Queue, cx))),
+                    ),
             )
             .child(
                 div()
