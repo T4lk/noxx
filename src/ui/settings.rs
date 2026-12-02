@@ -314,7 +314,7 @@ impl NoxxApp {
     // ------------------------------------------------------------ tabs
 
     fn interface_tab(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let layout = vec![
+        let mut layout = vec![
             self.slider_row(
                 "ui-scale",
                 "UI scale",
@@ -347,7 +347,26 @@ impl NoxxApp {
             ),
             self.toggle_row("no-hand", "No-hand cursor", Some("Keep the arrow cursor over buttons."), |p| p.no_hand_cursor, |p, v| p.no_hand_cursor = v, cx),
             self.toggle_row("m3-cover", "Shaped cover in the bottom bar", None, |p| p.m3_cover, |p, v| p.m3_cover = v, cx),
+            self.toggle_row(
+                "cover-morph",
+                "Morph shaped cover",
+                Some("Shaped covers change shape every few seconds. Off keeps one shape."),
+                |p| p.cover_morph,
+                |p, v| p.cover_morph = v,
+                cx,
+            ),
         ];
+        if !self.state.read(cx).prefs.cover_morph {
+            let cur = self.state.read(cx).prefs.cover_shape;
+            let name = cur.and_then(|i| super::shapes::NAMES.get(i as usize)).copied().unwrap_or("The current one").to_string();
+            let mut choices = vec![("The current one".to_string(), Cmd::Prefs(Rc::new(|p: &mut Prefs| p.cover_shape = None)))];
+            choices.extend(super::shapes::NAMES.iter().enumerate().map(|(i, n)| {
+                let i = i as u8;
+                (n.to_string(), Cmd::Prefs(Rc::new(move |p: &mut Prefs| p.cover_shape = Some(i))))
+            }));
+            let dd = self.dropdown("cover-shape", name, choices, 170.0, cx);
+            layout.push(self.row("Shape to keep", Some("Used by the bottom bar and now playing shaped covers."), dd));
+        }
         let text = vec![
             self.slider_row("font-scale", "Font scale", None, Some(("80%", "130%")), (80.0, 130.0, 5.0), 100.0, |p| p.font_scale, |p, v| p.font_scale = v, pct, cx),
             self.slider_row("radius", "Corner radius", None, Some(("Square", "Round")), (0.0, 32.0, 4.0), 16.0, |p| p.radius, |p, v| p.radius = v, |v| format!("{v:.0}px"), cx),

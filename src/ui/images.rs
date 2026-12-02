@@ -118,13 +118,27 @@ impl ImageCache for Images {
 
 // ---------------------------------------------------------------- size variants
 
+thread_local! {
+    /// Device pixels per layout px (UI scale × display scale), set each render.
+    static DEVICE_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.5) };
+}
+
+/// Records the window's device pixels per layout px (UI scale × display scale), so
+/// [`sized`] picks variants like Tauri's `art()` (app.js:100-106, `devicePixelRatio`
+/// × zoom). Before the first render it assumes 1.5.
+pub fn set_device_scale(k: f32) {
+    if k.is_finite() && k > 0.0 {
+        DEVICE_SCALE.with(|d| d.set(k));
+    }
+}
+
 /// The variant of a cover URL that is at least `px` device pixels wide (for a cover
-/// drawn at `px` logical pixels; the 1.5 covers common display scales).
+/// drawn at `px` layout pixels at the window's device scale, see [`set_device_scale`]).
 /// SoundCloud (`-large`, `-t300x300`…), YouTube Music / Google (`=w544-h544…`) and
 /// YouTube video thumbnails (`hq720`, `mqdefault`…) are resized; anything else (local
 /// files, unknown hosts) is returned as is.
 pub fn sized(url: &str, px: f32) -> String {
-    let want = (px * 1.5).ceil() as u32;
+    let want = (px * DEVICE_SCALE.with(|d| d.get())).ceil() as u32;
     if url.contains("sndcdn.com") {
         let v = match want {
             0..=67 => "t67x67",

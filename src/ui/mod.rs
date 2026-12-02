@@ -5,6 +5,7 @@
 
 pub mod actions;
 mod chrome;
+mod cover_sprite;
 mod covers;
 mod detail;
 mod discover;
@@ -978,6 +979,7 @@ impl Render for NoxxApp {
             motion::set_perf(p.perf_mode);
             motion::set_frame_rate(p.frame_rate, window.refresh_interval(cx));
         }
+        images::set_device_scale(scale() * window.scale_factor());
         {
             let st = self.state.read(cx);
             let backend = st.backend();

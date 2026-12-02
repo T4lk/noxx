@@ -38,6 +38,8 @@ serde_json.workspace = true
 # ui
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
 smallvec = "1"
+# shaped covers: anti-aliased clip, pattern fill, dashes (already in the tree via resvg)
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 # /ui
 
 [target.'cfg(windows)'.dependencies]

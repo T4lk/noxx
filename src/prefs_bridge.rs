@@ -39,11 +39,15 @@ pub struct GpuiOnly {
     pub output_device: Option<String>,
     /// Animation frame rate.
     pub frame_rate: FrameRate,
+    /// Shaped covers keep one shape instead of morphing (Prefs `cover_morph` off).
+    pub cover_keep: bool,
+    /// The shape kept, None = the one showing.
+    pub cover_shape: Option<u8>,
 }
 
 impl GpuiOnly {
     fn of(p: &Prefs) -> GpuiOnly {
-        GpuiOnly { output_device: p.output_device.clone(), frame_rate: p.frame_rate }
+        GpuiOnly { output_device: p.output_device.clone(), frame_rate: p.frame_rate, cover_keep: !p.cover_morph, cover_shape: p.cover_shape }
     }
 }
 
@@ -505,6 +509,8 @@ pub fn to_gpui(c: &cp::Prefs, settings: &Settings, only: &GpuiOnly) -> Prefs {
         global_keys,
         output_device: only.output_device.clone(),
         frame_rate: only.frame_rate,
+        cover_morph: !only.cover_keep,
+        cover_shape: only.cover_shape,
     }
 }
 
@@ -1522,6 +1528,8 @@ mod tests {
         p.multi_instance = true;
         p.output_device = Some("Headphones".into());
         p.frame_rate = FrameRate::Fps120;
+        p.cover_morph = false;
+        p.cover_shape = Some(7);
         p.reduce_motion = true;
         p.cache_limit_gb = 5.0;
         saver.save(&core, None, &tx, &p);
@@ -1530,6 +1538,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(read_gpui_only(&dir).output_device.as_deref(), Some("Headphones"));
         assert_eq!(read_gpui_only(&dir).frame_rate, FrameRate::Fps120);
+        assert_eq!((read_gpui_only(&dir).cover_keep, read_gpui_only(&dir).cover_shape), (true, Some(7)));
         let s = noxx_core::settings::read_settings(&dir);
         assert_eq!((s.tray_on_close, s.multi_instance), (p.tray_on_close, true));
         let file: Value = serde_json::from_slice(&std::fs::read(dir.join("prefs.json")).unwrap()).unwrap();
