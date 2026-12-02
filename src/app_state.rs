@@ -88,6 +88,30 @@ pub trait Backend: 'static {
     fn set_sound(&self, sound: &SoundPrefs);
     /// The song after the current one, for crossfade and preloading.
     fn preload(&self, next: Option<&TrackRow>, crossfade_secs: f32);
+
+    // ---- saved state, storage and tools (crate::prefs_bridge)
+    /// Volume, shuffle, repeat, recent searches and the session of the last run.
+    fn restore_player(&self) -> Option<crate::prefs_bridge::SavedPlayer> {
+        None
+    }
+    /// Output device names for the device picker.
+    fn output_devices(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Song cache numbers; `clear` empties the caches first.
+    fn cache_info(&self, _clear: bool) -> Fut<crate::prefs_bridge::CacheInfo> {
+        Box::pin(async { Err(anyhow::anyhow!("Not available")) })
+    }
+    /// yt-dlp status; `install` downloads it.
+    fn ytdlp(&self, _install: bool) -> Fut<crate::prefs_bridge::ToolsInfo> {
+        Box::pin(async { Err(anyhow::anyhow!("Not available")) })
+    }
+    fn rescan_local(&self) -> Fut<()> {
+        Box::pin(async { Ok(()) })
+    }
+    fn check_update(&self) -> Fut<crate::prefs_bridge::UpdateCheck> {
+        Box::pin(async { Err(anyhow::anyhow!("Not available")) })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -150,6 +174,10 @@ pub struct AppState {
     /// Keys of liked songs (the truth for every heart in every list).
     pub liked: HashSet<String>,
     pub sleep: Option<Sleep>,
+    /// Cache, yt-dlp, update and output device info for Settings.
+    pub sys: crate::prefs_bridge::SysInfo,
+    /// The restored session's song is shown but not loaded: the first play loads it.
+    session_pending: bool,
     search_seq: u64,
     refilling: bool,
     error_streak: u32,
@@ -161,6 +189,12 @@ impl AppState {
     pub fn new(backend: Rc<dyn Backend>, cx: &mut Context<Self>) -> Self {
         let prefs = backend.load_prefs();
         let mut player = PlayerState::default();
+        let mut recent_searches = Vec::new();
+        let mut session_pending = false;
+        if let Some(saved) = backend.restore_player() {
+            session_pending = saved.apply(&mut player);
+            recent_searches = saved.recent_searches;
+        }
         backend.set_volume(player.volume);
         backend.set_sound(&prefs.sound);
         player.rng ^= Instant::now().elapsed().as_nanos() as u64 | 1;
@@ -174,12 +208,14 @@ impl AppState {
             library: Load::Loading,
             search: None,
             search_source: Source::SoundCloud,
-            recent_searches: Vec::new(),
+            recent_searches,
             pages: HashMap::new(),
             artists: HashMap::new(),
             lyrics: HashMap::new(),
             liked: HashSet::new(),
             sleep: None,
+            sys: Default::default(),
+            session_pending,
             search_seq: 0,
             refilling: false,
             error_streak: 0,
@@ -257,6 +293,10 @@ impl AppState {
             let _ = this.update(cx, |s, cx| apply(s, r, cx));
         })
         .detach();
+    }
+
+    pub(crate) fn backend(&self) -> Rc<dyn Backend> {
+        self.backend.clone()
     }
 
     pub fn toast(&self, text: impl Into<String>, cx: &mut Context<Self>) {
@@ -698,6 +738,7 @@ impl AppState {
     // ------------------------------------------------------------ playback
 
     fn start_track(&mut self, t: TrackRow, start_ms: u64, cx: &mut Context<Self>) {
+        self.session_pending = false;
         let p = &mut self.player;
         p.current = Some(t.clone());
         p.position_ms = start_ms;
@@ -774,6 +815,14 @@ impl AppState {
 
     pub fn resume(&mut self, cx: &mut Context<Self>) {
         if self.player.current.is_none() {
+            return;
+        }
+        if self.session_pending {
+            // Restored at startup: load the song now, where it stopped.
+            if let Some(t) = self.player.current.clone() {
+                let at = self.player.position_ms;
+                self.start_track(t, at, cx);
+            }
             return;
         }
         self.player.position_at = Instant::now();
@@ -878,7 +927,9 @@ impl AppState {
         };
         p.position_ms = ms;
         p.position_at = Instant::now();
-        self.backend.seek(ms);
+        if !self.session_pending {
+            self.backend.seek(ms);
+        }
         cx.notify();
     }
 

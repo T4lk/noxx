@@ -20,8 +20,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// Where the GPUI app keeps its own view prefs (the core's `prefs.json` has the Tauri shape).
-const PREFS_FILE: &str = "gpui-prefs.json";
 /// Position ticks while playing.
 const TICK: Duration = Duration::from_millis(250);
 
@@ -33,6 +31,8 @@ pub struct CoreBackend {
     /// key -> the core track it came from, so rows map back losslessly.
     tracks: Tracks,
     play: Arc<Mutex<Play>>,
+    /// Writes settings to the shared files and applies what changed.
+    saver: crate::prefs_bridge::Saver,
 }
 
 type Tracks = Arc<Mutex<HashMap<String, Track>>>;
@@ -150,13 +150,13 @@ fn track_from_row(r: &TrackRow) -> Track {
 
 /// Converts and remembers core tracks.
 #[derive(Clone)]
-struct Conv {
+pub(crate) struct Conv {
     tracks: Tracks,
     core: Arc<Core>,
 }
 
 impl Conv {
-    fn rows(&self, list: &[Track]) -> Vec<TrackRow> {
+    pub(crate) fn rows(&self, list: &[Track]) -> Vec<TrackRow> {
         let lib = self.core.library();
         let mut map = self.tracks.lock().unwrap();
         list.iter()
@@ -181,7 +181,7 @@ impl Conv {
         self.rows(&list)
     }
 
-    fn track(&self, r: &TrackRow) -> Track {
+    pub(crate) fn track(&self, r: &TrackRow) -> Track {
         self.tracks
             .lock()
             .unwrap()
@@ -347,6 +347,7 @@ impl CoreBackend {
             rx,
             tracks: Arc::default(),
             play: Arc::default(),
+            saver: Default::default(),
         };
         me.forward_core_events();
         if let Some((_, events)) = engine {
@@ -360,7 +361,7 @@ impl CoreBackend {
         &self.core
     }
 
-    fn conv(&self) -> Conv {
+    pub(crate) fn conv(&self) -> Conv {
         Conv {
             tracks: self.tracks.clone(),
             core: self.core.clone(),
@@ -652,10 +653,6 @@ fn preload_task(
     });
 }
 
-fn prefs_path(core: &Core) -> PathBuf {
-    core.data_dir().join(PREFS_FILE)
-}
-
 impl Backend for CoreBackend {
     fn events(&self) -> flume::Receiver<BackendEvent> {
         self.rx.clone()
@@ -664,23 +661,44 @@ impl Backend for CoreBackend {
     // ---- settings and account
 
     fn load_prefs(&self) -> Prefs {
-        std::fs::read(prefs_path(&self.core))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        let p = crate::prefs_bridge::load(&self.core);
+        if let Some(e) = &self.engine {
+            if p.output_device.is_some() {
+                e.set_output_device(p.output_device.clone());
+            }
+            e.set_crossfade(p.crossfade);
+        }
+        self.saver.started(&p);
+        p
     }
 
     fn save_prefs(&self, prefs: &Prefs) {
-        let path = prefs_path(&self.core);
-        match serde_json::to_vec_pretty(prefs) {
-            Ok(b) => {
-                let tmp = path.with_extension("json.tmp");
-                if let Err(e) = std::fs::write(&tmp, b).and_then(|_| std::fs::rename(&tmp, &path)) {
-                    log::warn!("save prefs: {e}");
-                }
-            }
-            Err(e) => log::warn!("prefs json: {e}"),
-        }
+        self.saver.save(&self.core, self.engine.as_deref(), &self.tx, prefs);
+    }
+
+    fn restore_player(&self) -> Option<crate::prefs_bridge::SavedPlayer> {
+        let conv = self.conv();
+        Some(crate::prefs_bridge::restore(&self.core.prefs().get(), |l| conv.rows(l)))
+    }
+
+    fn output_devices(&self) -> Vec<String> {
+        Engine::output_devices()
+    }
+
+    fn cache_info(&self, clear: bool) -> Fut<crate::prefs_bridge::CacheInfo> {
+        crate::prefs_bridge::cache_info(&self.core, clear)
+    }
+
+    fn ytdlp(&self, install: bool) -> Fut<crate::prefs_bridge::ToolsInfo> {
+        crate::prefs_bridge::ytdlp(&self.core, install)
+    }
+
+    fn rescan_local(&self) -> Fut<()> {
+        crate::prefs_bridge::rescan_local(&self.core)
+    }
+
+    fn check_update(&self) -> Fut<crate::prefs_bridge::UpdateCheck> {
+        crate::prefs_bridge::check_update(&self.core)
     }
 
     fn account(&self) -> Fut<AccountInfo> {

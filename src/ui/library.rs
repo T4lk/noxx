@@ -364,7 +364,12 @@ impl NoxxApp {
             let _ = this.update(cx, |this, cx| {
                 this.state.update(cx, |s, cx| {
                     s.update_prefs(cx, |prefs| match which {
-                        FolderPref::Music => prefs.music_folder = Some(p.clone()),
+                        FolderPref::Music => {
+                            if !prefs.local_folders.contains(&p) {
+                                prefs.local_folders.push(p.clone());
+                            }
+                            prefs.music_folder = prefs.local_folders.first().cloned();
+                        }
                         FolderPref::Downloads => prefs.download_folder = Some(p.clone()),
                     })
                 });

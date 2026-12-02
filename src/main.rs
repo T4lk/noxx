@@ -10,6 +10,7 @@ mod model;
 mod motion;
 mod os;
 mod palette;
+mod prefs_bridge;
 mod queue;
 mod theme;
 mod ui;
@@ -67,12 +68,15 @@ fn main() {
 
         // The real backend unless NOXX_BACKEND=demo (or the core can't start).
         let mut core: Option<Arc<noxx_core::Core>> = None;
+        let mut track_of: Option<prefs_bridge::TrackOf> = None;
         let backend: Rc<dyn app_state::Backend> = if std::env::var("NOXX_BACKEND").as_deref() == Ok("demo") {
             Rc::new(demo::DemoBackend::new())
         } else {
             match core_backend::CoreBackend::start() {
                 Ok(b) => {
                     core = Some(b.core().clone());
+                    let conv = b.conv();
+                    track_of = Some(Arc::new(move |r| conv.track(r)));
                     Rc::new(b)
                 }
                 Err(e) => {
@@ -144,6 +148,10 @@ fn main() {
             });
         });
         os::wire(state.clone(), any_window, sys.clone(), sys_events, cx);
+        // Saved player state (volume, queue, position...) and the Discord status.
+        if let (Some(core), Some(track_of)) = (&core, track_of) {
+            prefs_bridge::wire(state.clone(), core.clone(), track_of, cx);
+        }
         cx.on_app_quit(move |cx| {
             if let Some(saver) = &saver {
                 let _ = any_window.update(cx, |_, window, _| saver.save_now(&system::window::WindowGeometry::of_window(window)));

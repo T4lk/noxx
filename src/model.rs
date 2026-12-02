@@ -763,6 +763,9 @@ pub struct Prefs {
     pub auto_likes_max: u32,
     pub music_folder: Option<String>,
     pub download_folder: Option<String>,
+    /// "My files" folders (noxx-core `localfiles`).
+    #[serde(default)]
+    pub local_folders: Vec<String>,
     // Advanced
     pub albums_in_search: bool,
     pub home_ambient: bool,
@@ -779,6 +782,9 @@ pub struct Prefs {
     // Keys: action → in-app combos (GPUI keystroke syntax) and system-wide.
     pub keys: HashMap<Shortcut, Vec<String>>,
     pub global_keys: HashMap<Shortcut, String>,
+    /// Output device name, None = the system default.
+    #[serde(default)]
+    pub output_device: Option<String>,
 }
 
 impl Default for Prefs {
@@ -874,6 +880,7 @@ impl Default for Prefs {
             auto_likes_max: 250,
             music_folder: None,
             download_folder: None,
+            local_folders: Vec::new(),
             albums_in_search: true,
             home_ambient: true,
             my_wave: true,
@@ -890,6 +897,7 @@ impl Default for Prefs {
                 .map(|s| (*s, s.default_keys().iter().map(|k| k.to_string()).collect()))
                 .collect(),
             global_keys: HashMap::new(),
+            output_device: None,
         }
     }
 }
