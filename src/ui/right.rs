@@ -131,6 +131,7 @@ impl NoxxApp {
                 )
                 .into_any_element();
         }
+        let shaped = st.prefs.np_cover == crate::model::NpCover::Shaped;
         let info = [t.genre.clone(), Some(t.source.label().to_string())]
             .into_iter()
             .flatten()
@@ -145,9 +146,12 @@ impl NoxxApp {
                 div()
                     .id("rp-cover")
                     .cursor_pointer()
-                    .rounded(rx(12.0))
-                    .shadow(super::widgets::soft_shadow())
-                    .child(cover(t.artwork.as_deref(), inner_w, 12.0))
+                    .when(!shaped, |d| d.rounded(rx(12.0)).shadow(super::widgets::soft_shadow()))
+                    .child(if shaped {
+                        self.shaped_cover(super::covers::Which::Np, t.artwork.as_deref(), inner_w * 0.84, inner_w, Some(super::covers::Ring::Wave))
+                    } else {
+                        cover(t.artwork.as_deref(), inner_w, 12.0)
+                    })
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_now_playing(cx))),
             )
             .child(

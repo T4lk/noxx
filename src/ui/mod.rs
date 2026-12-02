@@ -5,6 +5,7 @@
 
 pub mod actions;
 mod chrome;
+mod covers;
 mod detail;
 mod discover;
 pub mod glow;
@@ -17,6 +18,7 @@ mod overlay;
 mod playbar;
 mod right;
 mod search;
+mod shapes;
 pub mod settings;
 mod sound;
 mod tracks;
@@ -193,6 +195,8 @@ pub struct NoxxApp {
     /// My Wave coverflow: the card in the middle.
     pub(crate) wave_focus: usize,
     wave_wheel_at: Instant,
+    /// Shaped covers, visualizers and their frame clock (covers.rs).
+    fx: covers::CoverFx,
     _subs: Vec<Subscription>,
 }
 
@@ -281,6 +285,7 @@ impl NoxxApp {
             lyrics_seen: None,
             rebinding: None,
             last_frame: Instant::now(),
+            fx: covers::CoverFx::default(),
             settings_tab: SettingsTab::Interface,
             wave_focus: 0,
             wave_wheel_at: Instant::now(),
@@ -933,6 +938,11 @@ impl Render for NoxxApp {
         self.images.update(cx, |c, cx| c.begin_frame(window, cx));
         self.sync_glow(window, cx);
         self.sync_look(cx);
+        {
+            let st = self.state.read(cx);
+            let backend = st.backend();
+            self.fx.begin(dt, st.player.playing && !st.player.loading, &st.prefs, || backend.spectrum());
+        }
         let lay = self.layout(window, cx);
 
         let main: AnyElement = match self.route.clone() {
@@ -983,7 +993,7 @@ impl Render for NoxxApp {
         let hand = !self.state.read(cx).prefs.no_hand_cursor;
         let _ = hand;
 
-        div()
+        let root = div()
             .image_cache(self.images.clone())
             .id("root")
             .track_focus(&self.focus)
@@ -1034,7 +1044,9 @@ impl Render for NoxxApp {
             .children(self.tv_layer(lay, dt, window, cx))
             .children(self.menu_layer(window, cx))
             .children(self.modal_layer(window, cx))
-            .map(|d| actions::on_actions(d, cx))
+            .map(|d| actions::on_actions(d, cx));
+        self.schedule_fx(window, cx);
+        root
     }
 }
 

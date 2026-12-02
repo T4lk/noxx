@@ -419,6 +419,7 @@ impl NoxxApp {
             .rounded_full()
             .bg(c(0xFFFFFF).opacity(0.15))
             .on_click(cx.listener(|this, _, window, cx| this.set_tv(false, window, cx)));
+        let viz = self.tv_viz(lay.vw, lay.vh, cx);
         let mut row = div().size_full().px(px(60.0)).py(px(40.0)).flex().gap(px(60.0)).items_center();
         row = if narrow { row.flex_col() } else { row };
         Some(
@@ -445,6 +446,7 @@ impl NoxxApp {
                         )),
                 )
                 .child(row.child(side).child(div().flex_1().min_w_0().h_full().max_w(px(900.0)).child(lyrics)))
+                .children(viz)
                 .child(div().absolute().top(px(28.0)).right(px(28.0)).child(close))
                 .with_animation(("tv-in", epoch), motion::anim(200), |d, t| d.opacity(t))
                 .into_any_element(),

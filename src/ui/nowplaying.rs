@@ -29,6 +29,7 @@ impl NoxxApp {
         let pos = st.player.position_now();
         let dur = st.player.duration_ms;
         let radio = st.player.radio.clone();
+        let shaped = p.np_cover == crate::model::NpCover::Shaped;
 
         // Two columns: cover + song + controls | lyrics or up next.
         let col_w = ((lay.main_w - 56.0 - 32.0) * 0.44).clamp(260.0, 460.0);
@@ -96,9 +97,12 @@ impl NoxxApp {
                             .absolute()
                             .top_0()
                             .left_0()
-                            .rounded(rx(16.0))
-                            .shadow(soft_shadow())
-                            .child(cover(t.artwork.as_deref(), art, 16.0)),
+                            .when(!shaped, |d| d.rounded(rx(16.0)).shadow(soft_shadow()))
+                            .child(if shaped {
+                                self.shaped_cover(super::covers::Which::Np, t.artwork.as_deref(), art * 0.84, art, Some(super::covers::Ring::Wave))
+                            } else {
+                                cover(t.artwork.as_deref(), art, 16.0)
+                            }),
                     ),
             )
             .child(
