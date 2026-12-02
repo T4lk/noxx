@@ -580,7 +580,7 @@ impl NoxxApp {
         let version = env!("CARGO_PKG_VERSION");
         let diag = format!("noxx {version} · {} {} · {}", std::env::consts::OS, std::env::consts::ARCH, self.state.read(cx).prefs.sound.summary());
         let mut m = Ctls::new();
-        m.insert("app", Ctl::text().desc(format!("Music player · version {version}")).lead(icon(IconName::Music2, 22.0, c(TEXT))));
+        m.insert("app", Ctl::text().desc(format!("Music player · version {version}")).lead(crate::assets::mark(22.0, c(TEXT)).flex_none()));
         m.insert("keys", self.btn("keys", "Keyboard shortcuts", |this, w, cx| this.run(Cmd::ShowShortcuts, w, cx), cx));
         m.insert(
             "diag",
