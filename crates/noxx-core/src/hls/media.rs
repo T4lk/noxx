@@ -12,6 +12,8 @@ pub struct Playlist {
     /// EXT-X-MAP init segment (fMP4).
     pub init: Option<String>,
     pub segments: Vec<String>,
+    /// `#EXTINF` length of each segment in seconds (0 when missing), same order as `segments`.
+    pub durations: Vec<f64>,
     /// METHOD other than NONE: we can't decrypt.
     pub encrypted: bool,
 }
@@ -34,6 +36,7 @@ pub fn parse_playlist(text: &str, base: &Url) -> Playlist {
     let mut p = Playlist::default();
     let mut variants: Vec<(u64, String)> = Vec::new();
     let mut pending_bw: Option<u64> = None;
+    let mut extinf = 0.0;
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() {
@@ -47,6 +50,8 @@ pub fn parse_playlist(text: &str, base: &Url) -> Playlist {
             if attr(rest, "METHOD").is_some_and(|m| !m.eq_ignore_ascii_case("NONE")) {
                 p.encrypted = true;
             }
+        } else if let Some(rest) = line.strip_prefix("#EXTINF:") {
+            extinf = rest.split(',').next().and_then(|d| d.trim().parse().ok()).unwrap_or(0.0);
         } else if line.starts_with('#') {
             continue;
         } else if let Some(bw) = pending_bw.take() {
@@ -55,6 +60,7 @@ pub fn parse_playlist(text: &str, base: &Url) -> Playlist {
             }
         } else if let Some(u) = join(base, line) {
             p.segments.push(u);
+            p.durations.push(std::mem::take(&mut extinf));
         }
     }
     variants.sort_by_key(|v| std::cmp::Reverse(v.0));
@@ -228,6 +234,7 @@ mod tests {
         assert_eq!(p.init.as_deref(), Some("https://cf-hls-media.sndcdn.com/playlist/abc/aac_160k/x/init.mp4?x=1"));
         assert_eq!(p.segments.len(), 2);
         assert_eq!(p.segments[1], "https://other.example/seg1.m4s");
+        assert_eq!(p.durations, vec![9.9, 9.9]);
         assert!(!p.encrypted && p.variants.is_empty());
 
         let master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=64000,CODECS=\"mp4a\"\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=160000\nhigh.m3u8\n";

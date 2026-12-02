@@ -59,6 +59,22 @@ fn http() -> reqwest::Client {
         .unwrap_or_default()
 }
 
+/// The segment holding `start` seconds and where it starts: (index, seconds). Index 0 when
+/// the playlist has no lengths.
+fn skip_to(durations: &[f64], start: f64) -> (usize, f64) {
+    if start <= 0.0 || durations.is_empty() || durations.iter().any(|d| *d <= 0.0) {
+        return (0, 0.0);
+    }
+    let mut at = 0.0;
+    for (i, d) in durations.iter().enumerate() {
+        if at + d > start || i + 1 == durations.len() {
+            return (i, at);
+        }
+        at += d;
+    }
+    (0, 0.0)
+}
+
 pub struct HlsReader {
     kind: Kind,
     ext: Option<&'static str>,
@@ -75,8 +91,15 @@ impl HlsReader {
     /// Reads the playlist (following a master playlist to its best variant) and the first
     /// segment, so the container is known; the rest streams in the background.
     pub fn open(core: Arc<Core>, url: &str, headers: Vec<(String, String)>) -> Result<HlsReader> {
+        Ok(Self::open_at(core, url, headers, 0.0)?.0)
+    }
+
+    /// `open`, starting with the segment that holds `start` seconds (seeking by reopening:
+    /// the segments before it are never downloaded). Also returns where that segment starts;
+    /// the stream's own timestamps begin at 0 there.
+    pub fn open_at(core: Arc<Core>, url: &str, headers: Vec<(String, String)>, start: f64) -> Result<(HlsReader, f64)> {
         let http = http();
-        let (list, first) = {
+        let (list, first, skip, offset) = {
             let (http, url, headers) = (http.clone(), url.to_string(), headers.clone());
             block_on(&core, async move {
                 let mut base = Url::parse(&url)?;
@@ -95,11 +118,20 @@ impl HlsReader {
                 if list.segments.is_empty() {
                     bail!("The stream playlist is empty.");
                 }
+                let (skip, offset) = skip_to(&list.durations, start);
+                let seg = &list.segments[skip];
                 let first = match &list.init {
-                    Some(u) => get(&http, u, &headers).await.map_err(|e| anyhow!(e))?,
-                    None => get(&http, &list.segments[0], &headers).await.map_err(|e| anyhow!(e))?,
+                    // fMP4: the init segment and the first media segment together (the probe
+                    // needs both before the first sound), handed out back to back.
+                    Some(u) => {
+                        let (init, media) = tokio::join!(get(&http, u, &headers), get(&http, seg, &headers));
+                        let mut b = init.map_err(|e| anyhow!(e))?;
+                        b.extend_from_slice(&media.map_err(|e| anyhow!(e))?);
+                        b
+                    }
+                    None => get(&http, seg, &headers).await.map_err(|e| anyhow!(e))?,
                 };
-                Ok::<_, anyhow::Error>((list, first))
+                Ok::<_, anyhow::Error>((list, first, skip, offset))
             })?
         };
         let kind = if list.init.is_some() {
@@ -117,8 +149,8 @@ impl HlsReader {
         if matches!(ext, Some("opus" | "ogg")) {
             bail!("Opus streams aren't supported yet");
         }
-        // The first segment we already have; the init segment goes out as is.
-        let rest: Vec<String> = if kind == Kind::Fmp4 { list.segments.clone() } else { list.segments[1..].to_vec() };
+        // The segment at `skip` came with `first`.
+        let rest: Vec<String> = list.segments[skip + 1..].to_vec();
         let (tx, rx) = tokio::sync::mpsc::channel(QUEUE);
         let task = core.rt.spawn(async move {
             let s = futures::stream::iter(rest)
@@ -143,7 +175,7 @@ impl HlsReader {
                 bail!("Unsupported audio codec in the stream.");
             }
         }
-        Ok(r)
+        Ok((r, offset))
     }
 
     pub fn ext_hint(&self) -> Option<&'static str> {
@@ -267,6 +299,17 @@ mod tests {
         pes.extend_from_slice(es);
         out.extend(packet(0x101, true, &pes));
         out
+    }
+
+    #[test]
+    fn seeking_skips_whole_segments() {
+        let d = [10.0, 10.0, 10.0, 5.0];
+        assert_eq!(skip_to(&d, 0.0), (0, 0.0));
+        assert_eq!(skip_to(&d, 9.99), (0, 0.0));
+        assert_eq!(skip_to(&d, 10.0), (1, 10.0));
+        assert_eq!(skip_to(&d, 31.0), (3, 30.0));
+        assert_eq!(skip_to(&d, 99.0), (3, 30.0));
+        assert_eq!(skip_to(&[10.0, 0.0], 15.0), (0, 0.0));
     }
 
     #[test]

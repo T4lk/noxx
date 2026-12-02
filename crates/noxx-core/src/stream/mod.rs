@@ -73,6 +73,9 @@ pub struct CoreStream {
     pub len: Option<u64>,
     pub ext_hint: Option<String>,
     pub seekable: bool,
+    /// Where the stream starts in the song, in seconds (an HLS stream opened at a position
+    /// starts with the segment holding it). Its timestamps begin at 0 there.
+    pub starts_at: f64,
 }
 
 impl std::fmt::Debug for CoreStream {
@@ -156,21 +159,27 @@ impl Core {
 
     /// Opens a resolved stream as a blocking reader. Call from the audio thread.
     pub fn open_stream(&self, s: &ResolvedStream) -> Result<CoreStream> {
+        self.open_stream_at(s, 0.0)
+    }
+
+    /// `open_stream` for playing from `start` seconds: a stream that can't seek (HLS) starts
+    /// from the segment holding it (see `CoreStream::starts_at`); others start at 0.
+    pub fn open_stream_at(&self, s: &ResolvedStream, start: f64) -> Result<CoreStream> {
         match s {
             ResolvedStream::File(p) => {
                 let f = std::fs::File::open(p).with_context(|| format!("open {}", p.display()))?;
                 let len = f.metadata().ok().map(|m| m.len());
-                Ok(CoreStream { reader: Box::new(f), len, ext_hint: s.ext_hint(), seekable: true })
+                Ok(CoreStream { reader: Box::new(f), len, ext_hint: s.ext_hint(), seekable: true, starts_at: 0.0 })
             }
             ResolvedStream::Http { url, headers, ext_hint, len, refresh } => {
                 let r = HttpReader::open(self.arc(), url.clone(), headers.clone(), *len, refresh.clone())?;
                 let len = r.len();
-                Ok(CoreStream { seekable: len.is_some(), len, ext_hint: ext_hint.clone(), reader: Box::new(r) })
+                Ok(CoreStream { seekable: len.is_some(), len, ext_hint: ext_hint.clone(), reader: Box::new(r), starts_at: 0.0 })
             }
             ResolvedStream::Hls { url, headers, .. } => {
-                let r = HlsReader::open(self.arc(), url, headers.clone())?;
+                let (r, starts_at) = HlsReader::open_at(self.arc(), url, headers.clone(), start)?;
                 let ext = r.ext_hint().map(String::from).or_else(|| s.ext_hint());
-                Ok(CoreStream { reader: Box::new(r), len: None, ext_hint: ext, seekable: false })
+                Ok(CoreStream { reader: Box::new(r), len: None, ext_hint: ext, seekable: false, starts_at })
             }
         }
     }
@@ -220,6 +229,15 @@ async fn resolve_inner(core: &Arc<Core>, track: &TrackInfo, fresh: bool) -> Resu
     }
     if fresh {
         core.sc.forget_stream(id);
+        fallbacks().lock().unwrap().remove(id);
+    }
+    // SoundCloud refused this one a moment ago: straight to its YouTube stand-in (skipping
+    // the track lookup and the YouTube search; the stand-in's link is cached too).
+    let known = fallbacks().lock().unwrap().get(id).filter(|(at, _)| at.elapsed() < FALLBACK_TTL).map(|(_, alt)| alt.clone());
+    if let Some(info) = known {
+        if let Some(vid) = info.youtube_id().map(str::to_string) {
+            return youtube(core, &vid, fresh, Via::YouTubeFallback, Some(info)).await;
+        }
     }
     match core.sc.stream(id).await {
         Ok(info) => {
@@ -241,9 +259,26 @@ async fn resolve_inner(core: &Arc<Core>, track: &TrackInfo, fresh: bool) -> Resu
             let Some(alt) = alt else { bail!("{msg} (no YouTube match either)") };
             let info = TrackInfo::from(&alt);
             let vid = info.youtube_id().map(str::to_string).ok_or_else(|| anyhow!("{msg}"))?;
+            {
+                let mut f = fallbacks().lock().unwrap();
+                if f.len() > 500 {
+                    f.retain(|_, (at, _)| at.elapsed() < FALLBACK_TTL);
+                }
+                f.insert(id.to_string(), (std::time::Instant::now(), info.clone()));
+            }
             youtube(core, &vid, fresh, Via::YouTubeFallback, Some(info)).await
         }
     }
+}
+
+/// SoundCloud ids SoundCloud refused, with the YouTube track that plays instead.
+type Fallbacks = std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, TrackInfo)>>;
+// Short: signing in to Go+ makes the SoundCloud stream playable again.
+const FALLBACK_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+fn fallbacks() -> &'static Fallbacks {
+    static F: std::sync::OnceLock<Fallbacks> = std::sync::OnceLock::new();
+    F.get_or_init(Default::default)
 }
 
 async fn youtube(core: &Arc<Core>, vid: &str, fresh: bool, via: Via, alt: Option<TrackInfo>) -> Result<Resolution> {
