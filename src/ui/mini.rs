@@ -195,6 +195,11 @@ fn open(state: Entity<AppState>, auto: bool, cx: &mut App) {
     };
     match cx.open_window(options, |window, cx| cx.new(|cx| MiniPlayer::new(state.clone(), pos, window, cx))) {
         Ok(h) => {
+            let _ = h.update(cx, |_, window, _| {
+                if let Some(hwnd) = crate::system::window::hwnd_of(window) {
+                    crate::system::window::make_bare(hwnd);
+                }
+            });
             let g = global(cx);
             g.window = Some(h);
             g.auto = auto;

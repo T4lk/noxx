@@ -30,6 +30,26 @@ pub fn hwnd_of(window: &gpui_kit::Window) -> Option<isize> {
     }
 }
 
+/// A borderless see-through window on Windows 11: no rounded frame, no 1 px DWM
+/// border, no system backdrop and no shadow, so only what the view draws shows.
+#[cfg(windows)]
+pub fn make_bare(hwnd: isize) {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_NCRENDERING_POLICY,
+        DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    };
+    let set = |attr: i32, v: u32| unsafe {
+        DwmSetWindowAttribute(hwnd as _, attr as _, &v as *const u32 as _, 4);
+    };
+    set(DWMWA_WINDOW_CORNER_PREFERENCE as i32, 1); // DWMWCP_DONOTROUND
+    set(DWMWA_BORDER_COLOR as i32, 0xFFFF_FFFE); // DWMWA_COLOR_NONE
+    set(DWMWA_SYSTEMBACKDROP_TYPE as i32, 1); // DWMSBT_NONE
+    set(DWMWA_NCRENDERING_POLICY as i32, DWMNCRP_DISABLED as u32); // no frame shadow
+}
+
+#[cfg(not(windows))]
+pub fn make_bare(_hwnd: isize) {}
+
 /// Runs `f` on the UI thread ~1 ms later, outside the current update.
 pub fn defer(cx: &gpui_kit::App, f: impl FnOnce() + 'static) {
     cx.spawn(async move |cx| {
