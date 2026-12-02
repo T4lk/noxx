@@ -726,9 +726,13 @@ impl AppState {
     /// Change settings; saves them and tells the engine and the shell.
     pub fn update_prefs(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Prefs)) {
         let before = self.prefs.sound.clone();
+        let crossfade = self.prefs.crossfade;
         f(&mut self.prefs);
         if self.prefs.sound != before {
             self.backend.set_sound(&self.prefs.sound);
+        }
+        if self.prefs.crossfade != crossfade {
+            self.repreload();
         }
         self.backend.save_prefs(&self.prefs);
         cx.emit(AppEvent::PrefsChanged);
@@ -747,7 +751,7 @@ impl AppState {
         p.playing = true;
         p.loading = true;
         self.backend.play(&t, start_ms);
-        let next = self.player.peek_next();
+        let next = self.preload_next();
         self.backend.preload(next.as_ref(), self.prefs.crossfade);
         if let Load::Ready(lib) = &mut self.library {
             lib.history.retain(|h| h.key != t.key);
@@ -892,7 +896,7 @@ impl AppState {
                     if play {
                         s.next(cx);
                     } else {
-                        let next = s.player.peek_next();
+                        let next = s.preload_next();
                         s.backend.preload(next.as_ref(), s.prefs.crossfade);
                     }
                 }
@@ -962,14 +966,32 @@ impl AppState {
     pub fn toggle_shuffle(&mut self, cx: &mut Context<Self>) {
         let on = !self.player.shuffle;
         self.player.set_shuffle(on);
-        let next = self.player.peek_next();
+        let next = self.preload_next();
         self.backend.preload(next.as_ref(), self.prefs.crossfade);
         self.toast(if on { "Shuffle on" } else { "Shuffle off" }, cx);
         cx.notify();
     }
 
+    /// The song the engine may crossfade into: none with Repeat one (the song starts over).
+    fn preload_next(&self) -> Option<TrackRow> {
+        if self.player.repeat == Repeat::One || self.sleep == Some(Sleep::EndOfTrack) {
+            return None;
+        }
+        self.player.peek_next()
+    }
+
+    /// The queue changed: the engine must not crossfade into a song that is no longer next.
+    fn repreload(&self) {
+        if self.player.current.is_some() {
+            let next = self.preload_next();
+            self.backend.preload(next.as_ref(), self.prefs.crossfade);
+        }
+    }
+
     pub fn cycle_repeat(&mut self, cx: &mut Context<Self>) {
         self.player.repeat = self.player.repeat.cycle();
+        let next = self.preload_next();
+        self.backend.preload(next.as_ref(), self.prefs.crossfade);
         self.toast(
             match self.player.repeat {
                 Repeat::Off => "Repeat off",
@@ -994,7 +1016,7 @@ impl AppState {
         }
         self.player.add_to_queue(t, next);
         self.toast(if next { "Playing next" } else { "Added to queue" }, cx);
-        let n = self.player.peek_next();
+        let n = self.preload_next();
         self.backend.preload(n.as_ref(), self.prefs.crossfade);
         cx.notify();
     }
@@ -1009,16 +1031,19 @@ impl AppState {
 
     pub fn remove_upcoming(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.player.remove_upcoming(ix);
+        self.repreload();
         cx.notify();
     }
 
     pub fn move_upcoming(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
         self.player.move_upcoming(from, to);
+        self.repreload();
         cx.notify();
     }
 
     pub fn clear_user_queue(&mut self, cx: &mut Context<Self>) {
         self.player.user_queue.clear();
+        self.repreload();
         cx.notify();
     }
 
@@ -1058,6 +1083,7 @@ impl AppState {
 
     pub fn set_sleep(&mut self, s: Option<Sleep>, cx: &mut Context<Self>) {
         self.sleep = s;
+        self.repreload();
         self.toast(
             match s {
                 None => "Sleep timer off".to_string(),
@@ -1078,6 +1104,10 @@ impl AppState {
         match ev {
             BackendEvent::Position { ms, duration_ms } => {
                 let p = &mut self.player;
+                // Moving while playing: not loading, whatever a missed State said.
+                if p.playing && p.loading && ms > p.position_ms {
+                    p.loading = false;
+                }
                 p.position_ms = ms;
                 p.position_at = Instant::now();
                 if duration_ms > 0 {
@@ -1108,11 +1138,17 @@ impl AppState {
                         cx.background_executor()
                             .timer(Duration::from_millis(900))
                             .await;
-                        let _ = this.update(cx, |s, cx| s.next(cx));
+                        // Not if the user moved on meanwhile.
+                        let _ = this.update(cx, |s, cx| {
+                            if s.player.current.as_ref().is_some_and(|t| t.key == key) {
+                                s.next(cx)
+                            }
+                        });
                     })
                     .detach();
                 } else {
                     self.player.playing = false;
+                    self.player.loading = false;
                     cx.notify();
                 }
             }

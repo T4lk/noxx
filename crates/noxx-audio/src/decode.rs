@@ -63,24 +63,26 @@ pub enum DecMsg {
 }
 
 struct StreamSource {
-    inner: Box<dyn ReadSeek>,
+    inner: Arc<parking_lot::Mutex<Box<dyn ReadSeek>>>,
     len: Option<u64>,
     seekable: bool,
+    /// Reported as unseekable while the container is probed (see `open`).
+    probing: Arc<AtomicBool>,
 }
 
 impl Read for StreamSource {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.inner.read(buf)
+        self.inner.lock().read(buf)
     }
 }
 impl Seek for StreamSource {
     fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
-        self.inner.seek(pos)
+        self.inner.lock().seek(pos)
     }
 }
 impl MediaSource for StreamSource {
     fn is_seekable(&self) -> bool {
-        self.seekable
+        self.seekable && !self.probing.load(Ordering::Relaxed)
     }
     fn byte_len(&self) -> Option<u64> {
         self.len
@@ -152,26 +154,52 @@ pub struct Opened {
 
 pub fn open(input: Input) -> Result<Opened, String> {
     let mut hint = Hint::new();
-    let (source, seekable): (Box<dyn MediaSource>, bool) = match input {
+    let probe = |hint: &Hint, source: Box<dyn MediaSource>| {
+        let mss = MediaSourceStream::new(source, MediaSourceStreamOptions { buffer_len: 256 * 1024 });
+        let fmt_opts = FormatOptions { enable_gapless: true, ..Default::default() };
+        symphonia::default::get_probe()
+            .format(hint, mss, &fmt_opts, &MetadataOptions::default())
+            .map_err(|e| format!("unsupported or unreadable audio: {e}"))
+    };
+    let (probed, seekable) = match input {
         Input::File(path) => {
             if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
                 hint.with_extension(ext);
             }
             let f = std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            (Box::new(f), true)
+            (probe(&hint, Box::new(f))?, true)
         }
         Input::Stream { reader, len, ext_hint, seekable } => {
-            if let Some(ext) = ext_hint.as_deref() {
-                hint.with_extension(ext.trim_start_matches('.'));
+            let ext = ext_hint.as_deref().map(|e| e.trim_start_matches('.').to_ascii_lowercase());
+            if let Some(ext) = ext.as_deref() {
+                hint.with_extension(ext);
             }
-            (Box::new(StreamSource { inner: reader, len, seekable }), seekable)
+            // A seekable MP4 is probed by walking every top-level atom to the end of the file,
+            // which over HTTP is a ranged request per fragment before the first sound (a
+            // fragmented YouTube m4a: the whole file). Probed as a stream it stops at the
+            // first fragment; seeking works as usual afterwards. MP4s with the index at the
+            // end only open the slow way, so those are probed again.
+            let inner = Arc::new(parking_lot::Mutex::new(reader));
+            // NOXX_PROBE_SEEKABLE=1: the old, slow way (for comparing in tests/playback_timing.rs).
+            let mp4 = seekable
+                && matches!(ext.as_deref(), Some("m4a" | "mp4" | "aac" | "m4b"))
+                && std::env::var_os("NOXX_PROBE_SEEKABLE").is_none();
+            let probing = Arc::new(AtomicBool::new(mp4));
+            let src = StreamSource { inner: inner.clone(), len, seekable, probing: probing.clone() };
+            let probed = match probe(&hint, Box::new(src)) {
+                Err(e) if mp4 => {
+                    log::debug!("mp4 stream probe failed ({e}), probing it seekable");
+                    probing.store(false, Ordering::Relaxed);
+                    inner.lock().seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+                    let src = StreamSource { inner, len, seekable, probing: probing.clone() };
+                    probe(&hint, Box::new(src))?
+                }
+                r => r?,
+            };
+            probing.store(false, Ordering::Relaxed);
+            (probed, seekable)
         }
     };
-    let mss = MediaSourceStream::new(source, MediaSourceStreamOptions { buffer_len: 256 * 1024 });
-    let fmt_opts = FormatOptions { enable_gapless: true, ..Default::default() };
-    let probed = symphonia::default::get_probe()
-        .format(&hint, mss, &fmt_opts, &MetadataOptions::default())
-        .map_err(|e| format!("unsupported or unreadable audio: {e}"))?;
     let format = probed.format;
     let track = format
         .tracks()
@@ -319,6 +347,8 @@ impl Run {
 pub fn run(
     input: Input,
     start_at: f64,
+    // where a non-seekable stream starts in the song (its timestamps are 0 there)
+    stream_start: f64,
     cmds: flume::Receiver<DecCmd>,
     shared: Arc<VoiceShared>,
     report: impl Fn(DecMsg) + Send + 'static,
@@ -355,7 +385,7 @@ pub fn run(
             }
         } else {
             // not seekable: decode and drop up to the start
-            r.skip_until = ts_of(tb, start_at);
+            r.skip_until = ts_of(tb, (start_at - stream_start).max(0.0));
         }
     }
     let mut ended = false;
@@ -461,11 +491,15 @@ mod wav_tests {
     }
 
     fn start(input: Input, start_at: f64) -> Result<Dec, String> {
+        start_from(input, start_at, 0.0)
+    }
+
+    fn start_from(input: Input, start_at: f64, stream_start: f64) -> Result<Dec, String> {
         let shared = VoiceShared::new();
         let (cmd, crx) = flume::unbounded();
         let (tx, rx) = flume::unbounded();
         let sh = shared.clone();
-        std::thread::spawn(move || run(input, start_at, crx, sh, move |m| drop(tx.send(m))));
+        std::thread::spawn(move || run(input, start_at, stream_start, crx, sh, move |m| drop(tx.send(m))));
         match rx.recv_timeout(Duration::from_secs(5)).expect("decoder reports") {
             DecMsg::Ready { cons, src_rate, seekable } => Ok(Dec { cons, shared, cmd, src_rate, seekable }),
             DecMsg::Error(e) => Err(e),
@@ -544,6 +578,30 @@ mod wav_tests {
     }
 
     #[test]
+    fn reopened_stream_skips_only_from_where_it_starts() {
+        // An HLS stream reopened at 1.0 s (a segment boundary) to play from 1.25 s: the stream's
+        // own audio begins at 1.0 s, so only 0.25 s of it is dropped.
+        let bytes = wav(8000, 2, 8000);
+        let input = Input::Stream { reader: Box::new(Cursor::new(bytes)), len: None, ext_hint: Some("wav".into()), seekable: false };
+        let mut d = start_from(input, 1.25, 1.0).unwrap();
+        let out = drain(&mut d.cons, &d.shared, 0);
+        assert_eq!(out.len(), 6000 * 2);
+        assert!((out[0] - expect(2000, 0, 2)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn wrong_mp4_hint_still_opens_seekable() {
+        // Hinted as MP4 (probed as a stream first), but it is a WAV: still opens, and the
+        // source is seekable again once the probe is done.
+        let bytes = wav(8000, 2, 800);
+        let len = bytes.len() as u64;
+        let input = Input::Stream { reader: Box::new(Cursor::new(bytes)), len: Some(len), ext_hint: Some("m4a".into()), seekable: true };
+        let d = start(input, 0.0).unwrap();
+        assert_eq!(d.src_rate, 8000);
+        assert!(d.seekable);
+    }
+
+    #[test]
     fn seek_refills_a_fresh_ring_from_the_target() {
         let bytes = wav(8000, 2, 8000 * 4);
         let input = Input::Stream { reader: Box::new(Cursor::new(bytes)), len: None, ext_hint: Some("wav".into()), seekable: true };
@@ -617,4 +675,83 @@ mod opus_tests {
         let e = open(input).err().expect("opus must not open");
         assert!(e.to_lowercase().contains("opus"), "{e}");
     }
+}
+
+/// What [`first_audio`] measured.
+#[derive(Clone, Debug)]
+pub struct FirstAudio {
+    /// Container probe + decoder setup.
+    pub probe: Duration,
+    /// Bytes the probe read from the source.
+    pub probe_bytes: u64,
+    /// Until `secs` of audio were decoded (from the start, so it includes `probe`).
+    pub decoded: Duration,
+    pub decoded_bytes: u64,
+    pub src_rate: u32,
+    pub duration: Option<f64>,
+}
+
+struct Counting {
+    inner: Box<dyn ReadSeek>,
+    n: Arc<AtomicU64>,
+}
+impl Read for Counting {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let k = self.inner.read(buf)?;
+        self.n.fetch_add(k as u64, Ordering::Relaxed);
+        Ok(k)
+    }
+}
+impl Seek for Counting {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
+/// Opens `input` and decodes its first `secs` of audio without any output (diagnostics and
+/// tests: how long from "stream open" to audio the engine could play).
+pub fn first_audio(input: Input, secs: f64) -> Result<FirstAudio, String> {
+    let n = Arc::new(AtomicU64::new(0));
+    let input = match input {
+        Input::Stream { reader, len, ext_hint, seekable } => {
+            Input::Stream { reader: Box::new(Counting { inner: reader, n: n.clone() }), len, ext_hint, seekable }
+        }
+        f => f,
+    };
+    let t = std::time::Instant::now();
+    let mut o = open(input)?;
+    let probe = t.elapsed();
+    let probe_bytes = n.load(Ordering::Relaxed);
+    let want = (secs * o.src_rate as f64) as usize;
+    let mut got = 0usize;
+    while got < want {
+        let packet = match o.format.next_packet() {
+            Ok(p) => p,
+            Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(SymError::ResetRequired) => {
+                o.decoder.reset();
+                continue;
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+        if packet.track_id() != o.track_id {
+            continue;
+        }
+        match o.decoder.decode(&packet) {
+            Ok(d) => got += d.frames(),
+            Err(SymError::DecodeError(_)) => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    if got == 0 {
+        return Err("no audio decoded".into());
+    }
+    Ok(FirstAudio {
+        probe,
+        probe_bytes,
+        decoded: t.elapsed(),
+        decoded_bytes: n.load(Ordering::Relaxed),
+        src_rate: o.src_rate,
+        duration: o.duration,
+    })
 }
