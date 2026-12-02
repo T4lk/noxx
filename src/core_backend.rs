@@ -4,26 +4,25 @@
 //!
 //! Every query runs on the core's tokio runtime and comes back through a `JoinHandle`,
 //! so the GPUI executor never has to be inside tokio. Engine commands go straight to the
-//! engine; a small state machine (`Play`) tracks which engine track id belongs to which
-//! song, resolves streams off the UI thread and preloads the next song when the engine
-//! asks for it (`NeedNext`), so crossfade and gapless work.
+//! engine through `player` (`core_player.rs`): which engine track id is which song,
+//! opening streams off the UI thread, preloading for crossfade / gapless, retries.
 
 use crate::app_state::{Backend, BackendEvent, Fut};
 use crate::model::*;
 use anyhow::{Context as _, anyhow};
-use noxx_audio::{DspSettings, Engine, EngineConfig, EngineEvent, Input, PlayState, TrackId};
+use noxx_audio::{DspSettings, Engine, EngineConfig};
 use noxx_core::{Core, CoreEvent, Paths, Track, YtSource};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+
+#[path = "core_player.rs"]
+mod player;
 
 /// Where the GPUI app keeps its own view prefs (the core's `prefs.json` has the Tauri shape).
 const PREFS_FILE: &str = "gpui-prefs.json";
-/// Position ticks while playing.
-const TICK: Duration = Duration::from_millis(250);
 
 pub struct CoreBackend {
     core: Arc<Core>,
@@ -32,40 +31,10 @@ pub struct CoreBackend {
     rx: flume::Receiver<BackendEvent>,
     /// key -> the core track it came from, so rows map back losslessly.
     tracks: Tracks,
-    play: Arc<Mutex<Play>>,
+    player: player::Player,
 }
 
 type Tracks = Arc<Mutex<HashMap<String, Track>>>;
-
-/// Which song the engine is on, and what comes next.
-#[derive(Default)]
-struct Play {
-    /// Bumped on every `play`; stale stream opens are dropped.
-    generation: u64,
-    next_id: TrackId,
-    cur: Option<Cur>,
-    /// The song the UI says is next (sent on `NeedNext`).
-    want_next: Option<Track>,
-    /// Loaded into the engine with `preload`, not started yet.
-    pre: Option<(TrackId, Track)>,
-}
-
-struct Cur {
-    id: TrackId,
-    track: Track,
-    key: String,
-    seekable: bool,
-    /// Started by the engine itself (crossfade / gapless into the preloaded song). The UI's
-    /// `play` for this song only confirms it.
-    auto: bool,
-}
-
-impl Play {
-    fn new_id(&mut self) -> TrackId {
-        self.next_id += 1;
-        self.next_id
-    }
-}
 
 // ------------------------------------------------------------------ conversions
 
@@ -159,6 +128,10 @@ impl Conv {
     fn rows(&self, list: &[Track]) -> Vec<TrackRow> {
         let lib = self.core.library();
         let mut map = self.tracks.lock().unwrap();
+        // Bounded: rows not in the map fall back to `track_from_row`.
+        if map.len() > 20_000 {
+            map.clear();
+        }
         list.iter()
             .map(|t| {
                 let r = row(t, lib.is_favorite(&t.id));
@@ -341,18 +314,14 @@ impl CoreBackend {
             }
         };
         let me = CoreBackend {
-            core,
             engine: engine.as_ref().map(|(e, _)| e.clone()),
+            player: player::Player::new(core.clone(), engine, tx.clone()),
+            core,
             tx,
             rx,
             tracks: Arc::default(),
-            play: Arc::default(),
         };
         me.forward_core_events();
-        if let Some((_, events)) = engine {
-            me.forward_engine_events(events);
-            me.tick_position();
-        }
         Ok(me)
     }
 
@@ -425,231 +394,6 @@ impl CoreBackend {
             }
         });
     }
-
-    fn forward_engine_events(&self, events: flume::Receiver<EngineEvent>) {
-        let tx = self.tx.clone();
-        let play = self.play.clone();
-        let core = self.core.clone();
-        let engine = self.engine.clone().expect("engine");
-        let _ = std::thread::Builder::new()
-            .name("noxx-engine-events".into())
-            .spawn(move || {
-                while let Ok(ev) = events.recv() {
-                    let mut p = play.lock().unwrap();
-                    let is_cur = |p: &Play, id: TrackId| p.cur.as_ref().is_some_and(|c| c.id == id);
-                    match ev {
-                        EngineEvent::State(st) => {
-                            let (playing, loading) = match st {
-                                PlayState::Playing => (true, false),
-                                PlayState::Buffering => (true, true),
-                                PlayState::Paused | PlayState::Stopped => (false, false),
-                            };
-                            let _ = tx.send(BackendEvent::State { playing, loading });
-                        }
-                        EngineEvent::TrackStarted(id) => {
-                            if p.pre.as_ref().is_some_and(|(pid, _)| *pid == id) {
-                                // The engine moved on to the preloaded song by itself: tell the
-                                // UI the old one ended; its `play` for the next one is a no-op.
-                                let (_, track) = p.pre.take().unwrap();
-                                p.cur = Some(Cur {
-                                    id,
-                                    key: key_of(&track),
-                                    track,
-                                    seekable: true,
-                                    auto: true,
-                                });
-                                let _ = tx.send(BackendEvent::Ended);
-                            }
-                        }
-                        EngineEvent::Duration(id, d) => {
-                            if is_cur(&p, id) {
-                                let _ = tx.send(BackendEvent::Position {
-                                    ms: engine.position().as_millis() as u64,
-                                    duration_ms: d.as_millis() as u64,
-                                });
-                            }
-                        }
-                        EngineEvent::Ended(id) => {
-                            // With a preloaded song the engine starts it next (gapless sends
-                            // Ended then TrackStarted); `TrackStarted` reports the end then.
-                            if is_cur(&p, id) && p.pre.is_none() {
-                                let _ = tx.send(BackendEvent::Ended);
-                            }
-                        }
-                        EngineEvent::NeedNext(id) => {
-                            if is_cur(&p, id) && p.pre.is_none() {
-                                if let Some(next) = p.want_next.clone() {
-                                    let nid = p.new_id();
-                                    let generation = p.generation;
-                                    drop(p);
-                                    preload_task(&core, &engine, &play, nid, next, generation);
-                                    continue;
-                                }
-                            }
-                        }
-                        EngineEvent::Error(id, msg) => {
-                            if let Some(c) = p.cur.as_ref().filter(|c| c.id == id) {
-                                let _ = tx.send(BackendEvent::Error {
-                                    key: c.key.clone(),
-                                    message: msg,
-                                });
-                            } else if p.pre.as_ref().is_some_and(|(pid, _)| *pid == id) {
-                                p.pre = None;
-                            }
-                        }
-                        EngineEvent::DeviceChanged => {}
-                    }
-                }
-            });
-    }
-
-    fn tick_position(&self) {
-        let tx = self.tx.clone();
-        let engine = self.engine.clone().expect("engine");
-        let _ = std::thread::Builder::new()
-            .name("noxx-position".into())
-            .spawn(move || {
-                loop {
-                    std::thread::sleep(TICK);
-                    if engine.state() == PlayState::Playing {
-                        let ms = engine.position().as_millis() as u64;
-                        let duration_ms =
-                            engine.duration().map(|d| d.as_millis() as u64).unwrap_or(0);
-                        if tx.send(BackendEvent::Position { ms, duration_ms }).is_err() {
-                            break;
-                        }
-                    }
-                }
-            });
-    }
-
-    /// Resolves and loads `track` into the engine as the current song.
-    fn load(&self, track: Track, start_ms: u64) {
-        let Some(engine) = self.engine.clone() else {
-            let _ = self.tx.send(BackendEvent::Error {
-                key: key_of(&track),
-                message: "no audio output".into(),
-            });
-            return;
-        };
-        let (id, generation) = {
-            let mut p = self.play.lock().unwrap();
-            p.generation += 1;
-            p.pre = None;
-            let id = p.new_id();
-            p.cur = Some(Cur {
-                id,
-                key: key_of(&track),
-                track: track.clone(),
-                seekable: true,
-                auto: false,
-            });
-            (id, p.generation)
-        };
-        let _ = self.tx.send(BackendEvent::State {
-            playing: true,
-            loading: true,
-        });
-        let core = self.core.clone();
-        let tx = self.tx.clone();
-        let play = self.play.clone();
-        let history_track = track.clone();
-        self.core.rt.spawn(async move {
-            let key = key_of(&track);
-            match open(&core, &track, &tx).await {
-                Ok((input, seekable)) => {
-                    let mut p = play.lock().unwrap();
-                    if p.generation != generation {
-                        return;
-                    }
-                    if let Some(c) = p.cur.as_mut() {
-                        c.seekable = seekable;
-                    }
-                    drop(p);
-                    if track.duration > 0 {
-                        engine.set_duration_hint(id, Duration::from_secs(track.duration));
-                    }
-                    engine.load(id, input, Duration::from_millis(start_ms), true);
-                }
-                Err(e) => {
-                    if play.lock().unwrap().generation == generation {
-                        let _ = tx.send(BackendEvent::Error {
-                            key,
-                            message: format!("{e:#}"),
-                        });
-                    }
-                }
-            }
-        });
-        // History (most played, My Wave, mixes); the UI keeps its own list for the view.
-        let core = self.core.clone();
-        self.core.rt.spawn(async move {
-            let _ = core.history().add(&history_track).await;
-        });
-    }
-}
-
-/// Resolve (downloads, cache, local file, SoundCloud, YouTube fallback) and open the stream.
-async fn open(
-    core: &Arc<Core>,
-    track: &Track,
-    tx: &flume::Sender<BackendEvent>,
-) -> anyhow::Result<(Input, bool)> {
-    let info: noxx_core::TrackInfo = track.into();
-    let res = core.resolve(&info, false).await?;
-    if res.via == noxx_core::stream::Via::YouTubeFallback {
-        let _ = tx.send(BackendEvent::Toast(
-            "Not playable on SoundCloud, playing it from YouTube instead".into(),
-        ));
-    }
-    if let noxx_core::ResolvedStream::File(p) = &res.stream {
-        return Ok((Input::File(PathBuf::from(p)), true));
-    }
-    let c = core.clone();
-    let stream = res.stream.clone();
-    let s = tokio::task::spawn_blocking(move || c.open_stream(&stream)).await??;
-    Ok((
-        Input::Stream {
-            reader: Box::new(s.reader),
-            len: s.len,
-            ext_hint: s.ext_hint,
-            seekable: s.seekable,
-        },
-        s.seekable,
-    ))
-}
-
-fn preload_task(
-    core: &Arc<Core>,
-    engine: &Arc<Engine>,
-    play: &Arc<Mutex<Play>>,
-    id: TrackId,
-    track: Track,
-    generation: u64,
-) {
-    let (core2, engine, play, tx) = (
-        core.clone(),
-        engine.clone(),
-        play.clone(),
-        flume::unbounded().0,
-    );
-    core.rt.spawn(async move {
-        match open(&core2, &track, &tx).await {
-            Ok((input, _)) => {
-                let mut p = play.lock().unwrap();
-                if p.generation != generation || p.pre.is_some() {
-                    return;
-                }
-                p.pre = Some((id, track.clone()));
-                drop(p);
-                if track.duration > 0 {
-                    engine.set_duration_hint(id, Duration::from_secs(track.duration));
-                }
-                engine.preload(id, input);
-            }
-            Err(e) => log::warn!("preload {}: {e:#}", track.id),
-        }
-    });
 }
 
 fn prefs_path(core: &Core) -> PathBuf {
@@ -1187,71 +931,23 @@ impl Backend for CoreBackend {
     // ---- engine
 
     fn play(&self, track: &TrackRow, start_ms: u64) {
-        let t = self.conv().track(track);
-        {
-            let mut p = self.play.lock().unwrap();
-            if let Some(cur) = p
-                .cur
-                .as_mut()
-                .filter(|c| c.auto && c.key == track.key && start_ms == 0)
-            {
-                // Already playing: the engine crossfaded / went gapless into it.
-                cur.auto = false;
-                drop(p);
-                if let Some(e) = &self.engine {
-                    e.play();
-                }
-                let c = self.core.clone();
-                self.core.rt.spawn(async move {
-                    let _ = c.history().add(&t).await;
-                });
-                return;
-            }
-        }
-        self.load(t, start_ms);
+        self.player.play(self.conv().track(track), start_ms);
     }
 
     fn pause(&self) {
-        if let Some(e) = &self.engine {
-            e.pause();
-        }
+        self.player.pause();
     }
 
     fn resume(&self) {
-        if let Some(e) = &self.engine {
-            e.play();
-        }
+        self.player.resume();
     }
 
     fn seek(&self, ms: u64) {
-        let reload = {
-            let p = self.play.lock().unwrap();
-            p.cur
-                .as_ref()
-                .filter(|c| !c.seekable)
-                .map(|c| c.track.clone())
-        };
-        match reload {
-            // Live HLS can't seek: open it again from there.
-            Some(t) => self.load(t, ms),
-            None => {
-                if let Some(e) = &self.engine {
-                    e.seek(Duration::from_millis(ms));
-                }
-            }
-        }
+        self.player.seek(ms);
     }
 
     fn stop(&self) {
-        {
-            let mut p = self.play.lock().unwrap();
-            p.generation += 1;
-            p.cur = None;
-            p.pre = None;
-        }
-        if let Some(e) = &self.engine {
-            e.stop();
-        }
+        self.player.stop();
     }
 
     fn set_volume(&self, volume: f32) {
@@ -1267,19 +963,8 @@ impl Backend for CoreBackend {
     }
 
     fn preload(&self, next: Option<&TrackRow>, crossfade_secs: f32) {
-        if let Some(e) = &self.engine {
-            e.set_crossfade(crossfade_secs);
-        }
-        let next = next.map(|r| self.conv().track(r));
-        let mut p = self.play.lock().unwrap();
-        // A different next song than the one already preloaded: drop that one.
-        if p.pre
-            .as_ref()
-            .is_some_and(|(_, t)| Some(&t.id) != next.as_ref().map(|n| &n.id))
-        {
-            p.pre = None;
-        }
-        p.want_next = next;
+        self.player.set_crossfade(crossfade_secs);
+        self.player.preload(next.map(|r| self.conv().track(r)));
     }
 }
 
@@ -1451,10 +1136,11 @@ mod tests {
         );
         for r in [&page.tracks[0], &yt.tracks[0]] {
             let t = b.conv().track(r);
-            let (input, seekable) = rt
-                .block_on(open(&b.core, &t, &flume::unbounded().0))
-                .expect("stream");
-            println!("{} -> {input:?} seekable={seekable}", r.key);
+            let (input, opened) = rt
+                .block_on(player::open(&b.core, &t, false, 0, &|| false))
+                .expect("stream")
+                .expect("not stale");
+            println!("{} -> {input:?} seekable={}", r.key, opened.seekable);
         }
         let lib = rt.block_on(b.library()).expect("library");
         println!(
