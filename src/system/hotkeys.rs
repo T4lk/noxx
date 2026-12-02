@@ -25,22 +25,26 @@ pub fn parse_accelerator(combo: &str) -> Result<HotKey, String> {
     if combo.is_empty() {
         return Err("empty shortcut".into());
     }
-    // "Ctrl++" style: a trailing "+" is the key itself.
-    let (mods_part, key) = match combo.strip_suffix("++") {
-        Some(rest) => (rest, "+"),
-        None if combo == "+" => ("", "+"),
-        None => match combo.rsplit_once('+') {
+    // The GPUI keystroke spelling the in-app shortcuts use ("ctrl-alt-m", "ctrl--") is
+    // accepted too: no "+" but a "-" between parts.
+    let sep = if !combo.contains('+') && combo.len() > 1 && combo.contains('-') { '-' } else { '+' };
+    let double = if sep == '-' { "--" } else { "++" };
+    // "Ctrl++" / "ctrl--" style: a trailing separator is the key itself.
+    let (mods_part, key) = match combo.strip_suffix(double) {
+        Some(rest) => (rest, &double[1..]),
+        None if combo.len() == 1 => ("", combo),
+        None => match combo.rsplit_once(sep) {
             Some((m, k)) => (m, k),
             None => ("", combo),
         },
     };
     let mut mods = Modifiers::empty();
-    for m in mods_part.split('+').filter(|m| !m.is_empty()) {
+    for m in mods_part.split(sep).filter(|m| !m.is_empty()) {
         mods |= match m.trim().to_ascii_lowercase().as_str() {
             "ctrl" | "control" => Modifiers::CONTROL,
             "alt" | "option" => Modifiers::ALT,
             "shift" => Modifiers::SHIFT,
-            "super" | "meta" | "win" | "cmd" | "command" => Modifiers::META,
+            "super" | "meta" | "win" | "cmd" | "command" | "platform" => Modifiers::META,
             _ => return Err(format!("{combo}: unknown modifier \"{m}\"")),
         };
     }
@@ -77,21 +81,30 @@ fn key_code(k: &str) -> Option<Code> {
     if let Some(n) = k.strip_prefix("Num").filter(|n| n.len() == 1 && n.chars().all(|c| c.is_ascii_digit())) {
         return format!("Numpad{n}").parse().ok();
     }
-    if let Some(n) = k.strip_prefix('F').and_then(|n| n.parse::<u8>().ok()) {
+    if let Some(n) = k.strip_prefix(['F', 'f']).and_then(|n| n.parse::<u8>().ok()) {
         return (1..=24).contains(&n).then(|| format!("F{n}").parse().ok()).flatten();
     }
-    let named = match k {
-        "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Space" | "Home" | "End" | "PageUp" | "PageDown" | "Insert"
-        | "Delete" | "Backspace" | "Enter" | "Tab" | "Escape" => k,
-        "Up" => "ArrowUp",
-        "Down" => "ArrowDown",
-        "Left" => "ArrowLeft",
-        "Right" => "ArrowRight",
-        "Esc" => "Escape",
-        "Return" => "Enter",
-        "Del" => "Delete",
-        // "MediaPlayPause", "MediaTrackNext", "MediaTrackPrevious", "MediaStop"...
-        m if m.starts_with("Media") || m.starts_with("AudioVolume") => m,
+    // "MediaPlayPause", "MediaTrackNext", "MediaTrackPrevious", "MediaStop"...
+    if k.starts_with("Media") || k.starts_with("AudioVolume") {
+        return k.parse().ok();
+    }
+    // Named keys in the UI's spelling ("ArrowLeft", "PageUp") or GPUI's ("left", "pageup").
+    let named = match k.to_ascii_lowercase().as_str() {
+        "arrowleft" | "left" => "ArrowLeft",
+        "arrowright" | "right" => "ArrowRight",
+        "arrowup" | "up" => "ArrowUp",
+        "arrowdown" | "down" => "ArrowDown",
+        "space" => "Space",
+        "home" => "Home",
+        "end" => "End",
+        "pageup" => "PageUp",
+        "pagedown" => "PageDown",
+        "insert" => "Insert",
+        "delete" | "del" => "Delete",
+        "backspace" => "Backspace",
+        "enter" | "return" => "Enter",
+        "tab" => "Tab",
+        "escape" | "esc" => "Escape",
         _ => return None,
     };
     named.parse().ok()
@@ -304,6 +317,30 @@ mod tests {
         assert_eq!(parse_accelerator("Ctrl++").unwrap(), hk(Some(Modifiers::CONTROL), Code::Equal));
         // Same ids as global-hotkey's own string format, which the Tauri plugin used.
         assert_eq!(parse_accelerator("Ctrl+Alt+M").unwrap().id(), "control+alt+KeyM".parse::<HotKey>().unwrap().id());
+    }
+
+    #[test]
+    fn gpui_spelling_parses_the_same() {
+        for (ui, gpui) in [
+            ("Ctrl+Alt+M", "ctrl-alt-m"),
+            ("Ctrl+Shift+ArrowRight", "ctrl-shift-right"),
+            ("Super+1", "super-1"),
+            ("Alt+Space", "alt-space"),
+            ("Ctrl+PageDown", "ctrl-pagedown"),
+            ("Ctrl+Shift+F5", "ctrl-shift-f5"),
+            ("Ctrl+-", "ctrl--"),
+            ("Ctrl+/", "ctrl-/"),
+        ] {
+            assert_eq!(parse_accelerator(ui).unwrap(), parse_accelerator(gpui).unwrap(), "{ui} / {gpui}");
+        }
+        assert_eq!(parse_accelerator("-").unwrap(), hk(None, Code::Minus));
+        assert_eq!(parse_accelerator("Ctrl+-").unwrap(), hk(Some(Modifiers::CONTROL), Code::Minus));
+        // Every in-app default works as a system-wide one too.
+        for sc in crate::model::Shortcut::ALL {
+            for k in sc.default_keys() {
+                assert!(parse_accelerator(k).is_ok(), "{k}");
+            }
+        }
     }
 
     #[test]
