@@ -21,8 +21,11 @@ use std::time::{Duration, Instant};
 
 /// The orb canvas is 48 px wide (nowplaying.js:142, :455).
 pub const ORB_W: u32 = 48;
-/// The glow is redrawn at most this often (nowplaying.js:524 `R.FPS_PLAYING` = 30).
-pub const ORB_FRAME: Duration = Duration::from_micros(33_333);
+/// The glow is redrawn at the "Animation frame rate" setting (Tauri used a fixed
+/// 30 fps, nowplaying.js:524 `R.FPS_PLAYING`; the user wants the setting to rule).
+fn orb_frame() -> Duration {
+    motion::frame()
+}
 
 /// Orb canvas height for a host `w`×`h`: `clamp(round(48·h/w), 24, 160)` (nowplaying.js:462).
 pub fn orb_canvas(w: f32, h: f32) -> (u32, u32) {
@@ -344,7 +347,7 @@ impl NoxxApp {
         let centre = ((cover.0 + cover.2 / 2.0) * sx, (cover.1 + cover.3 / 2.0) * sy, cover.2 * sx);
         let st = self.amb.orb;
         let canvas = self.amb.canvases.entry(key).or_default();
-        let redraw = wanted && canvas.at.is_none_or(|t| now.duration_since(t) >= ORB_FRAME - Duration::from_millis(2));
+        let redraw = wanted && canvas.at.is_none_or(|t| now.duration_since(t) >= orb_frame().saturating_sub(Duration::from_millis(2)));
         if redraw || canvas.img.is_none() {
             let px = orb_pixels(w, h, &orbs(&st, k, centre, a, b));
             if let Some(img) = super::glow::render_image(px) {
@@ -356,7 +359,7 @@ impl NoxxApp {
         }
         let orb_img = self.amb.canvases.get(key).and_then(|c| c.img.clone())?;
         if wanted {
-            motion::request_tick_in(ORB_FRAME, window, cx);
+            motion::request_tick_in(orb_frame(), window, cx);
         } else if fading {
             motion::request_tick(window, cx);
         }
@@ -402,9 +405,9 @@ impl NoxxApp {
             for i in 0..TVK_BARS {
                 self.amb.tvk[i] = tvk_height(&self.fx.levels, i, g.usable);
             }
-            motion::request_tick_in(ORB_FRAME, window, cx);
+            motion::request_tick_in(orb_frame(), window, cx);
         } else if tvk_settle(&mut self.amb.tvk, dt) {
-            motion::request_tick_in(ORB_FRAME, window, cx);
+            motion::request_tick_in(orb_frame(), window, cx);
         }
         let heights = self.amb.tvk;
         let color = c(0xFFFFFF).opacity(opacity);
