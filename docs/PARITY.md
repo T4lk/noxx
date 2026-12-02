@@ -22,28 +22,28 @@ Research notes the port is based on: `docs/port/backend.md`, `docs/port/ui.md`, 
 
 | Feature | Status |
 |---|---|
-| Paths: data dir, portable `data/` folder, audio/download dirs | ⬜ |
-| Event bus (`CoreEvent`) + tokio runtime | ⬜ |
-| SoundCloud client: client_id scrape, search, trending, track/playlist, stream resolution (progressive + HLS) | ⬜ |
-| SoundCloud account: OAuth token, likes sync (30 min), playlists, like/unlike | ⬜ |
-| SoundCloud loopback/bookmarklet login (`browser_login.rs`) | ⬜ |
-| SoundCloud webview login + silent token renewal | ⏸ |
-| Library (likes, playlists, local playlists) | ⬜ |
-| YouTube / YouTube Music: InnerTube search, albums, related, stream URLs, yt-dlp fallback | ⬜ |
-| YouTube stream source (Read + Seek, chunked ranges, dead-link swap; replaces the localhost proxy) | ⬜ |
-| HLS: playlist, TS demux, fMP4 (moved out of downloads) | ⬜ |
-| Audio cache (3 GB LRU, `audio-cache.json`) | ⬜ |
-| Downloads (2 parallel, tags via lofty) | ⬜ |
-| Local files (scan, rescan, tags) | ⬜ |
-| History | ⬜ |
-| Lyrics (LRCLIB, translation) | ⬜ |
-| Discover, mixes, radio / My Wave sources | ⬜ |
-| Imports: Spotify (guest, web, PKCE), Apple Music, SoundCloud/YouTube links, matcher | ⬜ |
-| Spotify Liked songs via `sp_dc` webview sign-in | ⏸ |
-| Discord Rich Presence | ⬜ |
-| Settings (backend flags + former localStorage prefs) | ⬜ |
-| Updater (minisign `latest.json`) | ⬜ |
-| Existing tests (144, 28 live/ignored) pass in the new crate | ⬜ |
+| Paths: data dir, portable `data/` folder, audio/download dirs, `NOXX_DATA_DIR` | ✅ |
+| Event bus (`CoreEvent`) + tokio runtime | ✅ |
+| SoundCloud client: client_id scrape, search, trending, track/playlist, stream resolution (progressive + HLS) | ✅ |
+| SoundCloud account: OAuth token, likes sync (30 min), playlists, like/unlike | ✅ |
+| SoundCloud loopback/bookmarklet login (`browser_login.rs`) | ✅ |
+| SoundCloud webview login + silent token renewal (core stub: "not available yet"; expiry emits `ScStatus`) | ⏸ |
+| Library (likes, playlists, local playlists) | ✅ |
+| YouTube / YouTube Music: InnerTube search, albums, related, stream URLs, yt-dlp fallback | ✅ |
+| YouTube stream source (Read + Seek, chunked ranges, dead-link swap; replaces the localhost proxy) | ✅ (`stream/http.rs`) |
+| HLS: playlist, TS demux, fMP4 (moved out of downloads); live `HlsReader` (not seekable) | ✅ |
+| Audio cache (3 GB LRU, `audio-cache.json`) | ✅ |
+| Downloads (2 parallel, tags via lofty) | ✅ |
+| Local files (scan, rescan, tags) | ✅ |
+| History | ✅ |
+| Lyrics (LRCLIB, translation) | ✅ |
+| Discover, mixes, radio / My Wave sources (APIs still return `serde_json::Value` for the big page shapes) | 🟡 |
+| Imports: Spotify (guest, web, PKCE), Apple Music, SoundCloud/YouTube links, matcher | ✅ |
+| Spotify Liked songs via `sp_dc` webview sign-in (pasting `sp_dc` works; in-app sign-in stub) | ⏸ |
+| Discord Rich Presence (one IPC worker per process, kept process-wide on purpose) | ✅ |
+| Settings (backend flags + `prefs.json` for former localStorage prefs, debounced save, session 20 back / 500 ahead) | ✅ |
+| Updater (minisign `latest.json`; check + download returns the verified file path; installing is the app's job) | ✅ |
+| Existing tests pass in the new crate: 118 offline pass, 28 live `#[ignore]`. App-side tests (themes, global-shortcut combos, plugins, thumbbar glyphs) are not in core; `youtube_proxy_ranges` became `reads_and_seeks_in_chunks` | ✅ |
 
 ## Audio engine (`crates/noxx-audio`)
 
