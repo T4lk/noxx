@@ -26,7 +26,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// Wavy seek bar: wave phase speed (rad/s), app.js `phase += dt * 3.5`.
 pub const WAVY_SPEED: f32 = 3.5;
@@ -125,7 +125,7 @@ impl Default for CoverFx {
             active: false,
             wake: None,
             pending: None,
-            dt: 1.0 / FPS_PLAYING as f32,
+            dt: 1.0 / 30.0,
             bar_hover: false,
             bar_hover_t: crate::motion::Tween::settled(0.0),
             seek: HashMap::new(),
@@ -193,7 +193,7 @@ impl CoverFx {
     /// Start of a frame: move the clocks, read the spectrum.
     pub fn begin(&mut self, dt: f32, playing: bool, prefs: &Prefs, spectrum: impl FnOnce() -> Vec<f32>) {
         // app.js:2609: dt capped at 0.1 s, one 30 fps frame after an idle spell.
-        self.dt = if dt > 0.1 { 1.0 / FPS_PLAYING as f32 } else { dt.max(0.0) };
+        self.dt = if dt > 0.1 { 1.0 / 30.0 } else { dt.max(0.0) };
         let dt = self.dt;
         self.playing = playing;
         // Player-bar cover (app.js:2516-2520): the clock, turn and morph run while
@@ -735,7 +735,7 @@ impl NoxxApp {
                 let interval = crate::motion::loop_interval(window);
                 Some(crate::motion::next_slot(now, interval))
             }
-            None => self.fx.wake,
+            false => self.fx.wake,
         };
         let Some(at) = at else { return };
         if self.fx.pending.is_some_and(|p| p <= at) {

@@ -324,20 +324,14 @@ pub fn ui_ms(ms: u64) -> u64 {
 
 /// Tauri caps every drawing loop at 30 fps in performance mode and at 15 fps
 /// while another window has focus (app.js:144-151 `FPS_UNFOCUSED`, `slotMs`).
-pub const PERF_FRAME: Duration = Duration::from_micros(33_333);
-pub const UNFOCUSED_FRAME: Duration = Duration::from_micros(66_667);
 
 /// The frame interval a drawing loop of `window` runs at: the "Animation
 /// frame rate" setting, capped like Tauri's `slotMs` (app.js:149-151).
-pub fn loop_interval(window: &Window) -> Duration {
-    let mut d = frame();
-    if PERF.with(|p| p.get()) {
-        d = d.max(PERF_FRAME);
-    }
-    if !window.is_window_active() {
-        d = d.max(UNFOCUSED_FRAME);
-    }
-    d
+pub fn loop_interval(_window: &Window) -> Duration {
+    // The "Animation frame rate" setting alone: the user watches noxx while another
+    // app has focus, and performance mode turns effects off rather than slowing them.
+    // A minimised or hidden window gets no frames at all.
+    frame()
 }
 
 /// The clock frame slots are counted on (Tauri counts on `performance.now()`).
