@@ -418,9 +418,9 @@ impl NoxxApp {
             RightMode::NowPlaying => Some("rp-tab-next"),
             RightMode::Queue => None,
         };
-        let thumb = self.group_pill("rp-tabs", sel, c(ACCENT), 15.0, crate::motion::Path::Slide, crate::motion::FADE_MS);
+        let (thumb, grp) = self.group_pill("rp-tabs", sel, c(ACCENT), 15.0, crate::motion::Path::Slide, crate::motion::FADE_MS);
         let ly = self
-            .seg_icon("rp-tab-ly", IconName::MicVocal, mode == RightMode::Lyrics, cx)
+            .seg_icon(&grp, "rp-tab-ly", IconName::MicVocal, mode == RightMode::Lyrics, cx)
             .tooltip(super::widgets::tip("Lyrics"))
             .on_click(cx.listener(|this, _, _, cx| {
                 if this.right != RightMode::Lyrics {
@@ -428,7 +428,7 @@ impl NoxxApp {
                 }
             }));
         let next = self
-            .seg_icon("rp-tab-next", IconName::ListMusic, mode == RightMode::NowPlaying, cx)
+            .seg_icon(&grp, "rp-tab-next", IconName::ListMusic, mode == RightMode::NowPlaying, cx)
             .tooltip(super::widgets::tip("Up next"))
             .on_click(cx.listener(|this, _, _, cx| {
                 if this.right != RightMode::NowPlaying {
@@ -470,7 +470,7 @@ impl NoxxApp {
 
     /// One option of an icon segmented control: clear when picked (the
     /// group's sliding thumb shows through), a fading hover otherwise.
-    fn seg_icon(&mut self, key: &str, glyph: IconName, on: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn seg_icon(&mut self, grp: &str, key: &str, glyph: IconName, on: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let hovered = self.is_hover(key);
         let clear = c(PANEL).opacity(0.0);
         let fg = if on {
@@ -480,7 +480,7 @@ impl NoxxApp {
         } else {
             c(DIM)
         };
-        let probe = self.pill_probe(key);
+        let probe = self.pill_probe(grp, key);
         self.surface(key.to_string(), clear, if on { clear } else { c(HOVER) }, if on { clear } else { c(HIGHEST) }, 15.0, cx)
             .child(probe)
             .size(px(30.0))

@@ -461,10 +461,6 @@ impl NoxxApp {
             col = col.child(self.rail_item(key, label, glyph, route, active == key, icons, cx));
         }
         let rail_cell = self.cell("rail-box");
-        // The selection pill slides between items (Tauri / riff nav indicator:
-        // stretch over both, then settle), under every item including Settings.
-        let sel = (!active.is_empty()).then(|| format!("rail-{active}"));
-        let pill = self.group_pill("rail", sel.as_deref(), c(RAISED), 10.0, crate::motion::Path::Stretch, 200);
         let rail = div()
             .w(px(lay.rail_w))
             .flex_none()
@@ -476,7 +472,6 @@ impl NoxxApp {
             // `:not(.nx-min) body.docked .rail`); Minimal: it sits on the ground.
             .when(full, |d| d.bg(c(PANEL)).rounded(rx(CARD_R)).px(px(8.0)).pb(px(8.0)))
             .child(probe(&rail_cell))
-            .child(pill)
             .child(col);
         // Resize edge (Tauri `sidebar-resize-edge`): 10 px over the rail's right edge and the
         // gap, a 2 px accent line on hover; drag to resize, double-click for Your Library.
@@ -596,22 +591,22 @@ impl NoxxApp {
         let k = format!("rail-{key}");
         let hovered = self.is_hover(&k);
         let fg = if active || hovered { c(TEXT) } else { c(DIM) };
-        let probe = self.pill_probe(&k);
-        // The active fill is the rail's sliding pill; the item stays clear.
-        let clear = c(GROUND).opacity(0.0);
+        // The noxx switcher's rail: each item cross-fades its own fill (the
+        // active one rests on the hover fill), nothing slides.
         let mut b = self
             .surface(
                 k,
-                clear,
-                if active { clear } else { c(HOVER) },
+                if active { c(HOVER) } else { c(PANEL).opacity(0.0) },
+                c(HOVER),
                 c(HIGHEST),
                 10.0,
                 cx,
             )
-            .child(probe)
+            .flex_none()
             .h(px(42.0))
             .flex()
             .items_center()
+            .overflow_hidden()
             .gap(px(12.0))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -628,11 +623,14 @@ impl NoxxApp {
         } else {
             b = b.w_full().px(px(12.0));
         }
-        b = b.child(icon(glyph, 18.0, fg));
+        b = b.child(icon(glyph, 19.0, if active { c(ACCENT) } else { fg }));
         if !icons {
             b = b.child(
                 div()
-                    .text_size(tx(15.0))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(tx(14.0))
                     .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                     .text_color(fg)
                     .child(label),

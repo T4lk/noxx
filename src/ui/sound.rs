@@ -807,7 +807,7 @@ impl NoxxApp {
 
         // ---- rail: six tabs with one sliding pill
         let sel = format!("sr-{}", TABS.iter().position(|t| t.0 == tab).unwrap_or(1));
-        let pill_el = self.group_pill("sound-rail", Some(&sel), c(HIGHEST), 10.0, motion::Path::Slide, motion::FADE_MS);
+        let (pill_el, grp) = self.group_pill("sound-rail", Some(&sel), c(HIGHEST), 10.0, motion::Path::Slide, motion::FADE_MS);
         let mut rail = div()
             .relative()
             .flex()
@@ -824,7 +824,7 @@ impl NoxxApp {
             let on = t == tab;
             let hovered = self.is_hover(&key);
             let fg = if on || hovered { c(TEXT) } else { c(DIM) };
-            let probe_el = self.pill_probe(&key);
+            let probe_el = self.pill_probe(&grp, &key);
             let clear = c(PANEL).opacity(0.0);
             let mut b = self
                 .surface(key, clear, if on { clear } else { c(HOVER) }, c(HIGHEST), 10.0, cx)

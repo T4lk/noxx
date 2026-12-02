@@ -333,7 +333,7 @@ impl NoxxApp {
         }
         if matches!(self.route, Route::Settings(_)) {
             // Switching tabs is not a history step, and only the pane fades
-            // (the tab pill slides; the page stays put).
+            // (the tab fills cross-fade; the page stays put).
             self.route = Route::Settings(tab);
             self.settings_gen += 1;
             self.page_scroll.set_offset(point(gpui_kit::px(0.0), gpui_kit::px(0.0)));
@@ -487,42 +487,36 @@ impl NoxxApp {
 
         // ---- the left column: title, search, tabs
         let search = self.settings_search_field(window, cx);
-        // One selection pill slides between the tabs (like the side bar); it
-        // fades out while searching, when no tab is open.
-        let sel = (!searching).then(|| format!("set-tab-{}", tab_id(tab)));
-        let path = if narrow { motion::Path::Slide } else { motion::Path::Stretch };
-        let pill = self.group_pill("set-tabs", sel.as_deref(), c(RAISED), 10.0, path, 200);
-        let mut nav = div().relative().flex().gap(px(2.0)).when(!narrow, |d| d.flex_col()).when(narrow, |d| d.flex_wrap()).child(pill);
+        // The noxx switcher's settings nav: each tab cross-fades its own fill
+        // (the open one rests on RAISED); no tab is open while searching.
+        let mut nav = div().flex().gap(px(2.0)).when(!narrow, |d| d.flex_col()).when(narrow, |d| d.flex_wrap());
         for (i, (t, label, glyph)) in TABS.into_iter().enumerate() {
             let k = format!("set-tab-{}", tab_id(t));
             let on = t == tab && !searching;
             let hit = searching && hits.contains(&t);
             let hovered = self.is_hover(&k);
             let fg = if on || hovered { c(TEXT) } else { c(DIM) };
-            let probe = self.pill_probe(&k);
-            let clear = c(PANEL).opacity(0.0);
             // Sound is not a Tauri tab (it is the Audio panel): set it apart.
             if t == SettingsTab::Sound && !narrow && i > 0 {
                 nav = nav.child(div().h(px(1.0)).mx(px(12.0)).my(px(6.0)).bg(ca(SEP)));
             }
             let mut b = self
-                .surface(k, clear, if on { clear } else { c(HOVER) }, c(HIGHEST), 10.0, cx)
-                .child(probe)
-                .h(px(38.0))
+                .surface(k, if on { c(RAISED) } else { c(PANEL).opacity(0.0) }, c(HOVER), c(HIGHEST), 9.0, cx)
+                .h(px(36.0))
                 .flex()
                 .items_center()
-                .gap(px(12.0))
+                .gap(px(10.0))
                 .cursor_pointer()
                 .opacity(if searching && !hit { 0.4 } else { 1.0 })
-                .child(icon(glyph, 17.0, if on { c(TEXT) } else { fg }))
+                .child(icon(glyph, 16.0, if on { c(ACCENT) } else { fg }))
                 .on_click(cx.listener(move |this, _, w, cx| this.open_setting(t, None, w, cx)));
             if narrow {
-                b = b.w(px(38.0)).justify_center().tooltip(tip(label));
+                b = b.w(px(36.0)).justify_center().tooltip(tip(label));
             } else {
-                b = b.px(px(12.0)).child(
+                b = b.px(px(10.0)).child(
                     div()
                         .flex_1()
-                        .text_size(tx(14.0))
+                        .text_size(tx(13.0))
                         .font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                         .text_color(fg)
                         .child(label),

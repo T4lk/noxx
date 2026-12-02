@@ -210,7 +210,7 @@ impl NoxxApp {
     /// slides to the picked one (≤ 200 ms).
     fn likes_chips(&mut self, options: &[(LikesFilter, String)], current: LikesFilter, cx: &mut Context<Self>) -> AnyElement {
         let sel = options.iter().position(|(f, _)| *f == current).map(|i| format!("likes-src-{i}"));
-        let thumb = self.group_pill("likes-src", sel.as_deref(), c(ACCENT), 8.0, crate::motion::Path::Slide, crate::motion::FADE_MS);
+        let (thumb, grp) = self.group_pill("likes-src", sel.as_deref(), c(ACCENT), 8.0, crate::motion::Path::Slide, crate::motion::FADE_MS);
         let mut row = div()
             .relative()
             .flex()
@@ -222,7 +222,7 @@ impl NoxxApp {
             let on = *f == current;
             let k = format!("likes-src-{i}");
             let hovered = self.is_hover(&k);
-            let probe = self.pill_probe(&k);
+            let probe = self.pill_probe(&grp, &k);
             let clear = c(RAISED).opacity(0.0);
             let f = *f;
             row = row.child(

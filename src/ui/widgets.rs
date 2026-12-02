@@ -90,6 +90,11 @@ pub fn probe(cell: &BoundsCell) -> impl IntoElement {
         .size_full()
 }
 
+/// The bounds cell of item `key` in pill group `group`.
+fn pill_cell(group: &str, key: &str) -> String {
+    format!("pc:{group}/{key}")
+}
+
 /// noxx's thin scrollbar (6 px thumb, shown on hover).
 pub fn scrollbar<H: gpui_kit::component::scroll::ScrollbarHandle + Clone>(h: &H) -> AnyElement {
     use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
@@ -109,7 +114,7 @@ pub fn spinner(id: impl Into<ElementId>, size: f32, color: Hsla) -> AnyElement {
     icon(IconName::LoaderCircle, size, color)
         .with_animation(
             id,
-            Animation::new(Duration::from_millis(900)).repeat(),
+            Animation::new(Duration::from_millis(900)).repeat().with_max_fps(1.0 / crate::motion::frame().as_secs_f32().max(1.0 / 480.0)),
             |s, t| s.with_transformation(Transformation::rotate(percentage(t))),
         )
         .into_any_element()
@@ -341,16 +346,17 @@ impl NoxxApp {
 
     /// The sliding selection pill of a group (see [`motion::pill`]): put it as
     /// the first child of the group's `relative()` container, and give each item
-    /// `pill_probe(key)`.
-    pub fn group_pill(&mut self, group: &str, sel: Option<&str>, color: Hsla, radius: f32, path: motion::Path, ms: u64) -> AnyElement {
-        let slot = self.pills.get(group);
-        let sel = sel.map(|k| (SharedString::from(k.to_string()), self.cell(&format!("pc:{k}"))));
-        motion::pill(slot, sel, color, rx(radius), path, ms)
+    /// `pill_probe(&group, key)` with the group key returned here (unique in the
+    /// frame, so two groups can never measure or drive each other's pill).
+    pub fn group_pill(&mut self, group: &str, sel: Option<&str>, color: Hsla, radius: f32, path: motion::Path, ms: u64) -> (AnyElement, SharedString) {
+        let (group, slot) = self.pills.claim(group);
+        let sel = sel.map(|k| (SharedString::from(k.to_string()), self.cell(&pill_cell(&group, k))));
+        (motion::pill(slot, sel, color, rx(radius), path, ms), group)
     }
 
     /// Records an item's bounds for its group's pill (the item must be `relative()`).
-    pub fn pill_probe(&mut self, key: &str) -> AnyElement {
-        let cell = self.cell(&format!("pc:{key}"));
+    pub fn pill_probe(&mut self, group: &str, key: &str) -> AnyElement {
+        let cell = self.cell(&pill_cell(group, key));
         probe(&cell).into_any_element()
     }
 
@@ -365,7 +371,7 @@ impl NoxxApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let sel = options.iter().position(|(v, _)| *v == current).map(|i| format!("{key}-{i}"));
-        let thumb = self.group_pill(key, sel.as_deref(), c(ACCENT), 7.0, motion::Path::Slide, motion::FADE_MS);
+        let (thumb, grp) = self.group_pill(&format!("seg:{key}"), sel.as_deref(), c(ACCENT), 7.0, motion::Path::Slide, motion::FADE_MS);
         let mut seg = div()
             .relative()
             .p(px(3.0))
@@ -382,7 +388,7 @@ impl NoxxApp {
             let val = *val;
             let pick = on_pick.clone();
             let clear = c(HIGHEST).opacity(0.0);
-            let probe = self.pill_probe(&k);
+            let probe = self.pill_probe(&grp, &k);
             seg = seg.child(
                 self.surface(
                     k,

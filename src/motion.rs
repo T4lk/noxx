@@ -120,12 +120,15 @@ pub fn style() -> Style {
 /// A transition of `ms` (≤200) in the current animation style.
 pub fn anim(ms: u64) -> Animation {
     let ms = ms.min(200);
-    match style() {
+    // Every element animation runs at the "Animation frame rate" setting, not the display's.
+    let fps = 1.0 / frame().as_secs_f32().max(1.0 / 480.0);
+    let a = match style() {
         Style::Off => Animation::new(Duration::from_millis(1)),
         Style::Subtle => Animation::new(Duration::from_millis(ms * 3 / 4)).with_easing(ease),
         Style::Smooth => Animation::new(Duration::from_millis(ms)).with_easing(ease),
         Style::Snappy => Animation::new(Duration::from_millis(ms)).with_easing(ease_spring),
-    }
+    };
+    a.with_max_fps(fps)
 }
 
 /// The rail sliding open or shut (width and the gap beside it).
@@ -503,19 +506,8 @@ impl Rect {
 /// How a [`Glide`] moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Path {
-    /// Straight to the target on the noxx curve (segmented thumbs, tab pills).
+    /// Straight to the target on the noxx curve (segmented thumbs, chips).
     Slide,
-    /// riff's / the Tauri sidebar pill: stretch over old and new item (ease-in,
-    /// 45 % of the time), then settle onto the new one.
-    Stretch,
-}
-
-/// The Tauri nav pill's stretch phase share (90 of 200 ms).
-const STRETCH_SPLIT: f32 = 0.45;
-
-/// CSS `cubic-bezier(.3, 0, .8, .15)` (the stretch phase).
-fn ease_in_stretch(t: f32) -> f32 {
-    cubic_bezier(0.3, 0.0, 0.8, 0.15, t)
 }
 
 /// A retargetable rectangle transition: a sliding selection pill.
@@ -541,14 +533,6 @@ impl Glide {
         let p = (el_ms / self.ms as f32).clamp(0.0, 1.0);
         let r = match self.path {
             Path::Slide => Rect::lerp(self.from, self.to, ease(p)),
-            Path::Stretch => {
-                let mid = Rect::union(self.from, self.to);
-                if p < STRETCH_SPLIT {
-                    Rect::lerp(self.from, mid, ease_in_stretch(p / STRETCH_SPLIT))
-                } else {
-                    Rect::lerp(mid, self.to, ease((p - STRETCH_SPLIT) / (1.0 - STRETCH_SPLIT)))
-                }
-            }
         };
         (r, true)
     }
@@ -593,14 +577,42 @@ impl Default for PillSlot {
 pub type Pill = std::rc::Rc<std::cell::RefCell<PillSlot>>;
 
 /// Pill slots by group key (owned by the view).
+///
+/// A slot holds one glide measured against one container, so it must be
+/// driven by exactly one pill per frame. Two groups that asked for the same
+/// key (the side bar's "rail" and the Settings "Side bar" segmented control
+/// once did) would share it: each canvas re-targeted the glide to its own
+/// items and painted the other's rectangle at its own origin, so the side bar
+/// showed the segment's thumb at its top-left, above Home. Every claim is
+/// therefore unique within a frame: a second claim of a key gets its own slot.
 #[derive(Default)]
 pub struct Pills {
     map: HashMap<SharedString, Pill>,
+    claimed: std::collections::HashSet<SharedString>,
 }
 
 impl Pills {
-    pub fn get(&mut self, group: &str) -> Pill {
-        self.map.entry(SharedString::from(group.to_string())).or_default().clone()
+    /// Call once at the start of each render.
+    pub fn new_frame(&mut self) {
+        self.claimed.clear();
+    }
+
+    /// The slot for `group` and the key it was filed under (use that key for
+    /// the items' probes too). A key already claimed this frame gets a
+    /// distinct, stable slot (`group#2`, `group#3`… in claim order).
+    pub fn claim(&mut self, group: &str) -> (SharedString, Pill) {
+        let mut key = SharedString::from(group.to_string());
+        let mut n = 1;
+        while self.claimed.contains(&key) {
+            n += 1;
+            key = SharedString::from(format!("{group}#{n}"));
+        }
+        if n > 1 {
+            log::warn!("pill group {group:?} claimed {n} times in one frame");
+        }
+        self.claimed.insert(key.clone());
+        let pill = self.map.entry(key.clone()).or_default().clone();
+        (key, pill)
     }
 }
 
@@ -714,7 +726,7 @@ pub fn drive(cell: &std::rc::Rc<std::cell::Cell<Option<Tween>>>, target: f32, ms
 
 #[cfg(test)]
 mod tests {
-    use super::{Glide, Path, Rect, STRETCH_SPLIT, Tween, ease, frame_interval, next_slot};
+    use super::{Glide, Path, Rect, Tween, ease, frame_interval, next_slot};
     use std::time::{Duration, Instant};
     use crate::model::FrameRate;
 
@@ -731,6 +743,23 @@ mod tests {
         assert_eq!(b - a, ms);
         let c = next_slot(b + Duration::from_millis(1), ms);
         assert_eq!(c - b, ms);
+    }
+
+    #[test]
+    fn pill_groups_never_share_a_slot_in_one_frame() {
+        let mut p = super::Pills::default();
+        p.new_frame();
+        let (ka, a) = p.claim("rail");
+        let (kb, b) = p.claim("rail");
+        assert_eq!(ka.as_ref(), "rail");
+        assert_eq!(kb.as_ref(), "rail#2");
+        assert!(!std::rc::Rc::ptr_eq(&a, &b));
+        // Next frame: the same claims land on the same slots again.
+        p.new_frame();
+        let (ka2, a2) = p.claim("rail");
+        let (kb2, b2) = p.claim("rail");
+        assert_eq!((ka2, kb2), (ka, kb));
+        assert!(std::rc::Rc::ptr_eq(&a, &a2) && std::rc::Rc::ptr_eq(&b, &b2));
     }
 
     #[test]
@@ -786,16 +815,6 @@ mod tests {
         let (m, moving) = g.sample(100.0);
         assert!(moving && m.y > 100.0 && m.y < 200.0 && m.h == 40.0);
         assert_eq!(g.sample(200.0), (b, false));
-
-        g = Glide::settled(a);
-        g.retarget(b, 200, Path::Stretch, t0);
-        // At the end of the stretch phase the pill covers both items.
-        let (s, _) = g.sample(200.0 * STRETCH_SPLIT);
-        assert!((s.y - 0.0).abs() < 1e-3 && (s.h - 240.0).abs() < 1e-3, "{s:?}");
-        // Then it settles on the new one.
-        assert_eq!(g.sample(200.0), (b, false));
-        let (late, _) = g.sample(190.0);
-        assert!(late.y > 150.0 && late.h < 90.0, "{late:?}");
     }
 
     #[test]

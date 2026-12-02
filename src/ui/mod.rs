@@ -187,7 +187,7 @@ pub struct NoxxApp {
     hover: Option<SharedString>,
     pressed: Option<SharedString>,
     fades: Fades,
-    /// Sliding selection pills (side bar, settings tabs, segmented controls).
+    /// Sliding selection pills (segmented controls, chips, panel tabs).
     pills: motion::Pills,
     /// Switch knobs and other scalar transitions.
     tweens: motion::Tweens,
@@ -1053,6 +1053,8 @@ impl Render for NoxxApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dt = self.last_frame.elapsed().as_secs_f32();
         self.last_frame = Instant::now();
+        // Pill groups are claimed afresh each frame (see `motion::Pills`).
+        self.pills.new_frame();
         self.images.update(cx, |c, cx| c.begin_frame(window, cx));
         self.sync_glow(window, cx);
         self.sync_look(cx);
