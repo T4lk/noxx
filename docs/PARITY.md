@@ -1,0 +1,100 @@
+# GPUI port: feature parity with the Tauri app
+
+Branch `gpui`. The Tauri app (`src-tauri/`, `ui/`) stays in the tree as the reference until parity; `main` keeps shipping it.
+Status: ✅ ported + tested · 🟡 partly / backend only · ⬜ not started · ✖ dropped on purpose · ⏸ later.
+
+Research notes the port is based on: `docs/port/backend.md`, `docs/port/ui.md`, `docs/port/gpui-guide.md`.
+
+## Decisions
+
+- **Target:** Windows desktop first. Everything must also build and run on Linux (dev machine). Android stays on the Tauri app (⏸).
+- **Toolchain:** Rust 1.100.1 (`rust-toolchain.toml`), `gpui-kit` 0.12 like noxx-switcher. Never depend on `gpui`/`gpui-pre` directly.
+- **Layout:** `crates/noxx-core` (backend, no Tauri), `crates/noxx-audio` (symphonia + cpal engine and DSP), root package `noxx` (GPUI app, `src/`).
+- **Core runtime:** `noxx-core` owns a multi-thread tokio runtime; typed async APIs replace the JSON `feature("module.cmd")` dispatch; a `broadcast<CoreEvent>` bus replaces `emit()`, a `watch` carries playback position.
+- **Audio:** symphonia (mp3, aac, isomp4 incl. fragmented, flac, ogg, vorbis, wav, pcm, mkv) + cpal, our own DSP. YouTube prefers itag 140 (AAC). Opus has no pure-Rust symphonia decoder: Opus formats are skipped for now.
+- **Settings:** the former webview `localStorage` prefs move into `noxx-core` settings (same names and defaults as `docs/port/ui.md` §5).
+- **Look:** the default is the "noxx" minimal black-and-white look (`themes.js` + `look-noxx.css`), not the raw `style.css` numbers. Colours/motion copied from noxx-switcher's `theme.rs`/`motion.rs`.
+- **Not portable:** JS plugins and the custom CSS editor (✖). Custom themes keep colour-token overrides only.
+- **Webview sign-ins:** SoundCloud in-app login + silent renewal and Spotify `sp_dc` login used webview windows. Loopback/bookmarklet SoundCloud login and Spotify PKCE port as-is; the webview flows are ⏸ (possible small `wry` helper process later).
+- Same data folder and file formats as the Tauri app, so an existing library, login and cache keep working.
+
+## Backend (`crates/noxx-core`)
+
+| Feature | Status |
+|---|---|
+| Paths: data dir, portable `data/` folder, audio/download dirs | ⬜ |
+| Event bus (`CoreEvent`) + tokio runtime | ⬜ |
+| SoundCloud client: client_id scrape, search, trending, track/playlist, stream resolution (progressive + HLS) | ⬜ |
+| SoundCloud account: OAuth token, likes sync (30 min), playlists, like/unlike | ⬜ |
+| SoundCloud loopback/bookmarklet login (`browser_login.rs`) | ⬜ |
+| SoundCloud webview login + silent token renewal | ⏸ |
+| Library (likes, playlists, local playlists) | ⬜ |
+| YouTube / YouTube Music: InnerTube search, albums, related, stream URLs, yt-dlp fallback | ⬜ |
+| YouTube stream source (Read + Seek, chunked ranges, dead-link swap; replaces the localhost proxy) | ⬜ |
+| HLS: playlist, TS demux, fMP4 (moved out of downloads) | ⬜ |
+| Audio cache (3 GB LRU, `audio-cache.json`) | ⬜ |
+| Downloads (2 parallel, tags via lofty) | ⬜ |
+| Local files (scan, rescan, tags) | ⬜ |
+| History | ⬜ |
+| Lyrics (LRCLIB, translation) | ⬜ |
+| Discover, mixes, radio / My Wave sources | ⬜ |
+| Imports: Spotify (guest, web, PKCE), Apple Music, SoundCloud/YouTube links, matcher | ⬜ |
+| Spotify Liked songs via `sp_dc` webview sign-in | ⏸ |
+| Discord Rich Presence | ⬜ |
+| Settings (backend flags + former localStorage prefs) | ⬜ |
+| Updater (minisign `latest.json`) | ⬜ |
+| Existing tests (144, 28 live/ignored) pass in the new crate | ⬜ |
+
+## Audio engine (`crates/noxx-audio`)
+
+| Feature | Status |
+|---|---|
+| cpal output, device selection, device change | ⬜ |
+| Decode: file, HTTP range source, HLS source | ⬜ |
+| Play / pause / seek / stop / volume (cubic curve) | ⬜ |
+| Position + state + end-of-track events | ⬜ |
+| Crossfade (default 4 s) and preloading the next track | ⬜ |
+| EQ: 3-band tone (200/1k/4k) + 10 peaking bands Q 1.1 (32 Hz–16 kHz) | ⬜ |
+| Enhancer (compressor, shelves 80/2500/9000, saturation, limiter) | ⬜ |
+| Effects: distortion, echo (0.3 s / 0.35), reverb (0.6 s) | ⬜ |
+| Normalizer (−17 dBFS, ±9 dB), output limiter −2 dB | ⬜ |
+| Speed (keeps pitch), speed+pitch (tape), pitch | ⬜ |
+| Visualizer FFT (size 128) | ⬜ |
+| Opus decoding | ⏸ |
+
+## App (`src/`)
+
+| Feature | Status |
+|---|---|
+| Theme tokens, fonts (Inter static weights), Lucide icons | ⬜ |
+| Window: custom title bar, size/position restore, min size | ⬜ |
+| Shell: sidebar, top bar with search + source switch, main view, queue panel, playbar | ⬜ |
+| Player service: queue model (context/order/pos/userQueue), shuffle, repeat, resolvers chain, retries, session restore | ⬜ |
+| Home (trending) | ⬜ |
+| Search: SoundCloud, YouTube, YouTube Music (albums), recent searches | ⬜ |
+| Library: likes, playlists, local playlists, history | ⬜ |
+| Discover: mixes, My Wave, radio, artist pages | ⬜ |
+| Album / playlist / artist pages | ⬜ |
+| Now playing (full) + album glow | ⬜ |
+| Lyrics: synced, karaoke highlight, fullscreen, translate, offset nudge | ⬜ |
+| Queue panel: reorder, remove, play next | ⬜ |
+| Context menus, toasts, modals | ⬜ |
+| Settings: all tabs from `docs/port/ui.md` §5 | ⬜ |
+| Sound settings UI: EQ, effects, tempo/pitch, presets, crossfade, sleep timer | ⬜ |
+| Looks: accent colour (HSL), album auto-colour, card opacity, glow, darken, banner/background image | ⬜ |
+| Background video | ⏸ |
+| Imports UI | ⬜ |
+| Downloads + offline mode UI | ⬜ |
+| Local files (drag and drop onto the window) | ⬜ |
+| Keyboard shortcuts (15 rebindable) | ⬜ |
+| System-wide hotkeys | ⬜ |
+| Media keys / SMTC (souvlaki) | ⬜ |
+| Tray, minimize to tray | ⬜ |
+| Single instance | ⬜ |
+| Taskbar thumbnail buttons (Windows) | ⬜ |
+| Mini player window (record / wavy cover, progress ring, visualizer) | ⬜ |
+| Keep screen awake, pause on headphone disconnect | ⬜ |
+| Discord status in UI | ⬜ |
+| Updater UI | ⬜ |
+| JS plugins, CSS editor | ✖ |
+| Android | ⏸ |

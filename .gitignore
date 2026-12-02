@@ -6,3 +6,4 @@
 /target-*/
 /src-tauri/node_modules/
 /src-tauri/package-lock.json
+/target/

@@ -1,0 +1,9 @@
+[package]
+name = "noxx-audio"
+version = "0.2.0"
+edition = "2024"
+
+[dependencies]
+anyhow.workspace = true
+log.workspace = true
+thiserror.workspace = true
