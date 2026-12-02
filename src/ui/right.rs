@@ -211,12 +211,15 @@ impl NoxxApp {
                         .absolute()
                         .top_0()
                         .left_0()
-                        .size_full()
+                        .w_full()
+                        // Only the top 45 %: the second wash takes over from there, so
+                        // the two never stack (that stacking drew a hard line at 45 %).
+                        .h(relative(0.45))
                         .rounded_t(rx(CARD_R))
                         .bg(linear_gradient(
                             180.0,
                             linear_color_stop(c(PANEL).opacity(0.15), 0.0),
-                            linear_color_stop(c(PANEL).opacity(0.55), 0.45),
+                            linear_color_stop(c(PANEL).opacity(0.55), 1.0),
                         )),
                 )
                 .child(
@@ -226,6 +229,7 @@ impl NoxxApp {
                         .left_0()
                         .w_full()
                         .h(relative(0.55))
+                        .rounded_b(rx(CARD_R))
                         .bg(linear_gradient(
                             180.0,
                             linear_color_stop(c(PANEL).opacity(0.55), 0.0),
