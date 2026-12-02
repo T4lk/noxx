@@ -1,0 +1,1041 @@
+//! The app's model entity: everything the views show, plus the [`Backend`]
+//! that fetches it and plays music. Views read `AppState` and call its
+//! methods; only the backend does I/O. The demo backend (`crate::demo`) is
+//! the default until `noxx-core` / `noxx-audio` are wired in.
+
+use crate::model::*;
+use gpui_kit::*;
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+/// A backend answer. Runtime-agnostic: the real backend can run the work on
+/// its own tokio runtime and hand back a oneshot receiver.
+pub type Fut<T> = Pin<Box<dyn Future<Output = anyhow::Result<T>> + Send + 'static>>;
+
+/// Pushed by the backend (engine and sync), drained on the UI thread.
+#[derive(Clone, Debug)]
+pub enum BackendEvent {
+    /// Playback position, a few times a second while playing.
+    Position { ms: u64, duration_ms: u64 },
+    /// Playing / paused / buffering changed.
+    State { playing: bool, loading: bool },
+    /// The current song finished by itself.
+    Ended,
+    /// The current song could not be played.
+    Error { key: String, message: String },
+    /// Likes or playlists changed (sync, another window): reload the library.
+    LibraryChanged,
+    /// A download moved on.
+    Download(DownloadRow),
+    /// Sign-in state changed.
+    Account(AccountInfo),
+    /// Something to tell the user.
+    Toast(String),
+}
+
+/// What the views need from the rest of noxx. Queries return futures;
+/// engine commands return at once and report through [`BackendEvent`]s.
+pub trait Backend: 'static {
+    /// The event stream (called once at startup).
+    fn events(&self) -> flume::Receiver<BackendEvent>;
+
+    // ---- settings and account
+    fn load_prefs(&self) -> Prefs;
+    fn save_prefs(&self, prefs: &Prefs);
+    fn account(&self) -> Fut<AccountInfo>;
+    fn sign_in(&self) -> Fut<AccountInfo>;
+    fn sign_out(&self) -> Fut<AccountInfo>;
+
+    // ---- browsing
+    fn home(&self) -> Fut<HomeFeed>;
+    fn refresh_mixes(&self) -> Fut<HomeFeed>;
+    fn search(&self, source: Source, query: String, offset: usize) -> Fut<SearchPage>;
+    fn discover(&self) -> Fut<DiscoverFeed>;
+    fn library(&self) -> Fut<LibrarySnapshot>;
+    fn playlist(&self, id: String) -> Fut<PlaylistPage>;
+    fn album(&self, id: String) -> Fut<PlaylistPage>;
+    fn mix(&self, id: String) -> Fut<PlaylistPage>;
+    fn artist(&self, id: String) -> Fut<ArtistPage>;
+    fn lyrics(&self, track: TrackRow) -> Fut<Lyrics>;
+    /// Songs like `seed`, none of `avoid` (keys).
+    fn radio(&self, seed: TrackRow, avoid: Vec<String>) -> Fut<Vec<TrackRow>>;
+    /// My Wave.
+    fn wave(&self, refresh: bool) -> Fut<Vec<TrackRow>>;
+
+    // ---- library changes
+    fn set_liked(&self, track: TrackRow, liked: bool) -> Fut<bool>;
+    fn create_playlist(&self, name: String) -> Fut<PlaylistCard>;
+    fn add_to_playlist(&self, playlist_id: String, track: TrackRow) -> Fut<bool>;
+    fn import_playlist(&self, url: String) -> Fut<PlaylistCard>;
+    fn download(&self, tracks: Vec<TrackRow>) -> Fut<()>;
+    fn follow(&self, artist_id: String, on: bool) -> Fut<bool>;
+    fn clear_history(&self) -> Fut<()>;
+
+    // ---- engine
+    fn play(&self, track: &TrackRow, start_ms: u64);
+    fn pause(&self);
+    fn resume(&self);
+    fn seek(&self, ms: u64);
+    fn stop(&self);
+    /// 0..=100 (the engine applies the cubic curve).
+    fn set_volume(&self, volume: f32);
+    fn set_sound(&self, sound: &SoundPrefs);
+    /// The song after the current one, for crossfade and preloading.
+    fn preload(&self, next: Option<&TrackRow>, crossfade_secs: f32);
+}
+
+#[derive(Clone, Debug)]
+pub enum Load<T> {
+    Loading,
+    Ready(T),
+    Failed(String),
+}
+
+impl<T> Load<T> {
+    pub fn ready(&self) -> Option<&T> {
+        match self {
+            Load::Ready(v) => Some(v),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum PageKey {
+    Playlist(String),
+    Album(String),
+    Mix(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToastKind {
+    Info,
+    Error,
+}
+
+/// Things the shell reacts to (toasts, theme).
+#[derive(Clone, Debug)]
+pub enum AppEvent {
+    Toast(String, ToastKind),
+    PrefsChanged,
+    TrackChanged,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sleep {
+    At(Instant),
+    EndOfTrack,
+}
+
+pub struct AppState {
+    backend: Rc<dyn Backend>,
+    pub prefs: Prefs,
+    pub player: PlayerState,
+    pub account: AccountInfo,
+    pub home: Load<HomeFeed>,
+    pub discover: Load<DiscoverFeed>,
+    pub library: Load<LibrarySnapshot>,
+    pub search: Option<Load<SearchPage>>,
+    pub search_source: Source,
+    pub recent_searches: Vec<String>,
+    pub pages: HashMap<PageKey, Load<PlaylistPage>>,
+    pub artists: HashMap<String, Load<ArtistPage>>,
+    pub lyrics: HashMap<String, Load<Lyrics>>,
+    /// Keys of liked songs (the truth for every heart in every list).
+    pub liked: HashSet<String>,
+    pub sleep: Option<Sleep>,
+    search_seq: u64,
+    refilling: bool,
+    error_streak: u32,
+}
+
+impl EventEmitter<AppEvent> for AppState {}
+
+impl AppState {
+    pub fn new(backend: Rc<dyn Backend>, cx: &mut Context<Self>) -> Self {
+        let prefs = backend.load_prefs();
+        let mut player = PlayerState::default();
+        backend.set_volume(player.volume);
+        backend.set_sound(&prefs.sound);
+        player.rng ^= Instant::now().elapsed().as_nanos() as u64 | 1;
+        let mut me = AppState {
+            backend,
+            prefs,
+            player,
+            account: AccountInfo::default(),
+            home: Load::Loading,
+            discover: Load::Loading,
+            library: Load::Loading,
+            search: None,
+            search_source: Source::SoundCloud,
+            recent_searches: Vec::new(),
+            pages: HashMap::new(),
+            artists: HashMap::new(),
+            lyrics: HashMap::new(),
+            liked: HashSet::new(),
+            sleep: None,
+            search_seq: 0,
+            refilling: false,
+            error_streak: 0,
+        };
+        me.start(cx);
+        me
+    }
+
+    fn start(&mut self, cx: &mut Context<Self>) {
+        let rx = self.backend.events();
+        cx.spawn(async move |this, cx| {
+            while let Ok(ev) = rx.recv_async().await {
+                if this.update(cx, |s, cx| s.on_backend(ev, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        self.reload_library(cx);
+        self.load_home(cx);
+        self.load_discover(cx);
+        let f = self.backend.account();
+        self.run(f, cx, |s, a, cx| {
+            s.account = a;
+            cx.notify();
+        });
+        // Sleep timer ticker.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let alive = this.update(cx, |s, cx| {
+                    if let Some(Sleep::At(at)) = s.sleep {
+                        if Instant::now() >= at {
+                            s.sleep = None;
+                            s.pause(cx);
+                            s.toast("Sleep timer: paused", cx);
+                        }
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Await `fut` and apply its result on the UI thread (errors → toast).
+    fn run<T: Send + 'static>(
+        &self,
+        fut: Fut<T>,
+        cx: &mut Context<Self>,
+        apply: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let r = fut.await;
+            let _ = this.update(cx, |s, cx| match r {
+                Ok(v) => apply(s, v, cx),
+                Err(e) => s.toast_err(format!("{e:#}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Like [`run`](Self::run) but the error is handled by `fail`.
+    fn run_or<T: Send + 'static>(
+        &self,
+        fut: Fut<T>,
+        cx: &mut Context<Self>,
+        apply: impl FnOnce(&mut Self, anyhow::Result<T>, &mut Context<Self>) + 'static,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let r = fut.await;
+            let _ = this.update(cx, |s, cx| apply(s, r, cx));
+        })
+        .detach();
+    }
+
+    pub fn toast(&self, text: impl Into<String>, cx: &mut Context<Self>) {
+        cx.emit(AppEvent::Toast(text.into(), ToastKind::Info));
+    }
+
+    pub fn toast_err(&self, text: impl Into<String>, cx: &mut Context<Self>) {
+        cx.emit(AppEvent::Toast(text.into(), ToastKind::Error));
+    }
+
+    // ------------------------------------------------------------ loading
+
+    pub fn reload_library(&mut self, cx: &mut Context<Self>) {
+        let f = self.backend.library();
+        self.run_or(f, cx, |s, r, cx| {
+            match r {
+                Ok(lib) => {
+                    s.liked = lib.likes.iter().map(|t| t.key.clone()).collect();
+                    s.library = Load::Ready(lib);
+                }
+                Err(e) => s.library = Load::Failed(format!("{e:#}")),
+            }
+            cx.notify();
+        });
+    }
+
+    pub fn load_home(&mut self, cx: &mut Context<Self>) {
+        let f = self.backend.home();
+        self.run_or(f, cx, |s, r, cx| {
+            s.home = match r {
+                Ok(h) => Load::Ready(h),
+                Err(e) => Load::Failed(format!("{e:#}")),
+            };
+            cx.notify();
+        });
+    }
+
+    pub fn refresh_mixes(&mut self, cx: &mut Context<Self>) {
+        let f = self.backend.refresh_mixes();
+        self.run(f, cx, |s, h, cx| {
+            s.home = Load::Ready(h);
+            s.toast("Your mixes are ready", cx);
+            cx.notify();
+        });
+    }
+
+    pub fn load_discover(&mut self, cx: &mut Context<Self>) {
+        let f = self.backend.discover();
+        self.run_or(f, cx, |s, r, cx| {
+            s.discover = match r {
+                Ok(d) => Load::Ready(d),
+                Err(e) => Load::Failed(format!("{e:#}")),
+            };
+            cx.notify();
+        });
+    }
+
+    pub fn refresh_wave(&mut self, cx: &mut Context<Self>) {
+        let f = self.backend.wave(true);
+        self.run(f, cx, |s, wave, cx| {
+            if let Load::Ready(d) = &mut s.discover {
+                d.wave = wave;
+            }
+            cx.notify();
+        });
+    }
+
+    /// Search `query` on the current source (results replace the last search).
+    pub fn search(&mut self, query: &str, cx: &mut Context<Self>) {
+        let q = query.trim().to_string();
+        if q.is_empty() {
+            return;
+        }
+        if self.prefs.search_history {
+            self.recent_searches.retain(|r| !r.eq_ignore_ascii_case(&q));
+            self.recent_searches.insert(0, q.clone());
+            self.recent_searches.truncate(12);
+        }
+        self.search_seq += 1;
+        let seq = self.search_seq;
+        self.search = Some(Load::Loading);
+        cx.notify();
+        let f = self.backend.search(self.search_source, q, 0);
+        self.run_or(f, cx, move |s, r, cx| {
+            if s.search_seq != seq {
+                return;
+            }
+            s.search = Some(match r {
+                Ok(p) => Load::Ready(p),
+                Err(e) => Load::Failed(format!("{e:#}")),
+            });
+            cx.notify();
+        });
+    }
+
+    /// Next page of the current search (infinite scroll).
+    pub fn search_more(&mut self, cx: &mut Context<Self>) {
+        let Some(Load::Ready(p)) = &self.search else {
+            return;
+        };
+        if !p.has_more {
+            return;
+        }
+        let (q, src, off) = (p.query.clone(), p.source, p.tracks.len());
+        let seq = self.search_seq;
+        if let Some(Load::Ready(p)) = &mut self.search {
+            p.has_more = false;
+        }
+        let f = self.backend.search(src, q, off);
+        self.run(f, cx, move |s, more, cx| {
+            if s.search_seq != seq {
+                return;
+            }
+            if let Some(Load::Ready(p)) = &mut s.search {
+                p.tracks.extend(more.tracks);
+                p.has_more = more.has_more;
+            }
+            cx.notify();
+        });
+    }
+
+    pub fn set_search_source(&mut self, src: Source, cx: &mut Context<Self>) {
+        self.search_source = src;
+        let q = match &self.search {
+            Some(Load::Ready(p)) => Some(p.query.clone()),
+            _ => None,
+        };
+        if let Some(q) = q {
+            self.search(&q, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn clear_recent_searches(&mut self, cx: &mut Context<Self>) {
+        self.recent_searches.clear();
+        cx.notify();
+    }
+
+    /// Load a playlist / album / mix page once (cached).
+    pub fn ensure_page(&mut self, key: &PageKey, cx: &mut Context<Self>) {
+        if self.pages.contains_key(key) {
+            return;
+        }
+        self.pages.insert(key.clone(), Load::Loading);
+        let f = match key {
+            PageKey::Playlist(id) => self.backend.playlist(id.clone()),
+            PageKey::Album(id) => self.backend.album(id.clone()),
+            PageKey::Mix(id) => self.backend.mix(id.clone()),
+        };
+        let k = key.clone();
+        self.run_or(f, cx, move |s, r, cx| {
+            s.pages.insert(
+                k,
+                match r {
+                    Ok(p) => Load::Ready(p),
+                    Err(e) => Load::Failed(format!("{e:#}")),
+                },
+            );
+            cx.notify();
+        });
+    }
+
+    pub fn ensure_artist(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.artists.contains_key(id) {
+            return;
+        }
+        self.artists.insert(id.to_string(), Load::Loading);
+        let f = self.backend.artist(id.to_string());
+        let k = id.to_string();
+        self.run_or(f, cx, move |s, r, cx| {
+            s.artists.insert(
+                k,
+                match r {
+                    Ok(p) => Load::Ready(p),
+                    Err(e) => Load::Failed(format!("{e:#}")),
+                },
+            );
+            cx.notify();
+        });
+    }
+
+    pub fn ensure_lyrics(&mut self, t: &TrackRow, cx: &mut Context<Self>) {
+        if self.lyrics.contains_key(&t.key) {
+            return;
+        }
+        self.lyrics.insert(t.key.clone(), Load::Loading);
+        let f = self.backend.lyrics(t.clone());
+        let k = t.key.clone();
+        self.run_or(f, cx, move |s, r, cx| {
+            s.lyrics.insert(
+                k,
+                match r {
+                    Ok(l) => Load::Ready(l),
+                    Err(e) => Load::Failed(format!("{e:#}")),
+                },
+            );
+            cx.notify();
+        });
+    }
+
+    pub fn toggle_follow(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(Load::Ready(a)) = self.artists.get(id) else {
+            return;
+        };
+        let on = !a.following;
+        let f = self.backend.follow(id.to_string(), on);
+        let k = id.to_string();
+        self.run(f, cx, move |s, on, cx| {
+            if let Some(Load::Ready(a)) = s.artists.get_mut(&k) {
+                a.following = on;
+            }
+            cx.notify();
+        });
+    }
+
+    // ------------------------------------------------------------ library
+
+    pub fn is_liked(&self, key: &str) -> bool {
+        self.liked.contains(key)
+    }
+
+    pub fn likes(&self) -> &[TrackRow] {
+        self.library.ready().map(|l| l.likes.as_slice()).unwrap_or(&[])
+    }
+
+    pub fn toggle_like(&mut self, t: &TrackRow, cx: &mut Context<Self>) {
+        let on = !self.is_liked(&t.key);
+        // Optimistic: the heart flips at once, the backend confirms.
+        if on {
+            self.liked.insert(t.key.clone());
+            if let Load::Ready(lib) = &mut self.library {
+                let mut t = t.clone();
+                t.liked = true;
+                lib.likes.insert(0, t);
+            }
+        } else {
+            self.liked.remove(&t.key);
+            if let Load::Ready(lib) = &mut self.library {
+                lib.likes.retain(|x| x.key != t.key);
+            }
+        }
+        self.toast(
+            if on {
+                "Added to your likes"
+            } else {
+                "Removed from your likes"
+            },
+            cx,
+        );
+        cx.notify();
+        let f = self.backend.set_liked(t.clone(), on);
+        let key = t.key.clone();
+        self.run_or(f, cx, move |s, r, cx| {
+            if let Err(e) = r {
+                // Roll back.
+                if on {
+                    s.liked.remove(&key);
+                } else {
+                    s.liked.insert(key.clone());
+                }
+                s.toast_err(format!("Couldn't change the like: {e:#}"), cx);
+                s.reload_library(cx);
+            }
+        });
+    }
+
+    pub fn create_playlist(&mut self, name: String, add: Option<TrackRow>, cx: &mut Context<Self>) {
+        let f = self.backend.create_playlist(name);
+        self.run(f, cx, move |s, card, cx| {
+            s.toast(format!("Created “{}”", card.title), cx);
+            if let Some(t) = add {
+                s.add_to_playlist(&card.id, &card.title.clone(), &t, cx);
+            }
+            if let Load::Ready(lib) = &mut s.library {
+                lib.local_playlists.insert(0, card);
+            }
+            cx.notify();
+        });
+    }
+
+    pub fn add_to_playlist(&mut self, id: &str, name: &str, t: &TrackRow, cx: &mut Context<Self>) {
+        let f = self.backend.add_to_playlist(id.to_string(), t.clone());
+        let name = name.to_string();
+        let pid = id.to_string();
+        self.run(f, cx, move |s, added, cx| {
+            if added {
+                s.toast(format!("Added to {name}"), cx);
+                s.pages.remove(&PageKey::Playlist(pid.clone()));
+                if let Load::Ready(lib) = &mut s.library
+                    && let Some(p) = lib.local_playlists.iter_mut().find(|p| p.id == pid)
+                {
+                    p.track_count += 1;
+                }
+            } else {
+                s.toast(format!("Already in {name}"), cx);
+            }
+            cx.notify();
+        });
+    }
+
+    pub fn import_playlist(&mut self, url: String, cx: &mut Context<Self>) {
+        self.toast("Importing…", cx);
+        let f = self.backend.import_playlist(url);
+        self.run(f, cx, |s, card, cx| {
+            s.toast(format!("Imported “{}” · {} songs", card.title, card.track_count), cx);
+            if let Load::Ready(lib) = &mut s.library {
+                lib.local_playlists.insert(0, card);
+            }
+            cx.notify();
+        });
+    }
+
+    pub fn download(&mut self, tracks: Vec<TrackRow>, cx: &mut Context<Self>) {
+        let n = tracks.len();
+        let f = self.backend.download(tracks);
+        self.run(f, cx, move |s, _, cx| {
+            s.toast(
+                if n == 1 {
+                    "Downloading".to_string()
+                } else {
+                    format!("Downloading {n} songs")
+                },
+                cx,
+            );
+        });
+    }
+
+    pub fn clear_history(&mut self, cx: &mut Context<Self>) {
+        let f = self.backend.clear_history();
+        self.run(f, cx, |s, _, cx| {
+            if let Load::Ready(lib) = &mut s.library {
+                lib.history.clear();
+            }
+            s.toast("History cleared", cx);
+            cx.notify();
+        });
+    }
+
+    pub fn sign_in(&mut self, cx: &mut Context<Self>) {
+        let f = self.backend.sign_in();
+        self.run(f, cx, |s, a, cx| {
+            if a.signed_in {
+                s.toast(
+                    format!("Connected as {}", a.name.clone().unwrap_or_default()),
+                    cx,
+                );
+            }
+            s.account = a;
+            s.reload_library(cx);
+            cx.notify();
+        });
+    }
+
+    pub fn sign_out(&mut self, cx: &mut Context<Self>) {
+        let f = self.backend.sign_out();
+        self.run(f, cx, |s, a, cx| {
+            s.account = a;
+            s.toast("Disconnected", cx);
+            cx.notify();
+        });
+    }
+
+    pub fn block(&mut self, b: Blocked, cx: &mut Context<Self>) {
+        let msg = match &b {
+            Blocked::Song { title, .. } => format!("You won't hear “{title}” again"),
+            Blocked::Artist { name } => format!("You won't hear {name} again"),
+        };
+        self.update_prefs(cx, |p| {
+            p.blocked.push(b);
+            if p.blocked.len() > 2000 {
+                p.blocked.remove(0);
+            }
+        });
+        self.toast(msg, cx);
+    }
+
+    pub fn is_blocked(&self, t: &TrackRow) -> bool {
+        self.prefs.blocked.iter().any(|b| match b {
+            Blocked::Song { key, .. } => *key == t.key,
+            Blocked::Artist { name } => name.eq_ignore_ascii_case(&t.artist),
+        })
+    }
+
+    // ------------------------------------------------------------ prefs
+
+    /// Change settings; saves them and tells the engine and the shell.
+    pub fn update_prefs(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Prefs)) {
+        let before = self.prefs.sound.clone();
+        f(&mut self.prefs);
+        if self.prefs.sound != before {
+            self.backend.set_sound(&self.prefs.sound);
+        }
+        self.backend.save_prefs(&self.prefs);
+        cx.emit(AppEvent::PrefsChanged);
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------ playback
+
+    fn start_track(&mut self, t: TrackRow, start_ms: u64, cx: &mut Context<Self>) {
+        let p = &mut self.player;
+        p.current = Some(t.clone());
+        p.position_ms = start_ms;
+        p.position_at = Instant::now();
+        p.duration_ms = t.duration_ms;
+        p.playing = true;
+        p.loading = true;
+        self.backend.play(&t, start_ms);
+        let next = self.player.peek_next();
+        self.backend.preload(next.as_ref(), self.prefs.crossfade);
+        if let Load::Ready(lib) = &mut self.library {
+            lib.history.retain(|h| h.key != t.key);
+            lib.history.insert(0, t.clone());
+            lib.history.truncate(200);
+        }
+        cx.emit(AppEvent::TrackChanged);
+        cx.notify();
+        // Keep the queue going before the last song ends (radio / autoplay).
+        if self.player.peek_next().is_none() && self.player.repeat == crate::model::Repeat::Off {
+            self.refill(false, cx);
+        }
+    }
+
+    /// Play `tracks` from `i`. `shuffle`: Some(true) = Shuffle button.
+    pub fn play_list(&mut self, tracks: Vec<TrackRow>, i: usize, shuffle: Option<bool>, cx: &mut Context<Self>) {
+        let tracks: Vec<TrackRow> = tracks;
+        if tracks.is_empty() {
+            return;
+        }
+        if let Some(t) = self.player.play_list(tracks, i, shuffle) {
+            self.error_streak = 0;
+            self.start_track(t, 0, cx);
+        }
+    }
+
+    /// Shuffle-play a list (random start).
+    pub fn shuffle_list(&mut self, tracks: Vec<TrackRow>, cx: &mut Context<Self>) {
+        if tracks.is_empty() {
+            return;
+        }
+        let n = tracks.len();
+        let start = (Instant::now().elapsed().as_nanos() as usize ^ self.player.rng as usize) % n;
+        self.play_list(tracks, start, Some(true), cx);
+    }
+
+    pub fn toggle_play(&mut self, cx: &mut Context<Self>) {
+        if self.player.current.is_none() {
+            let list = if !self.likes().is_empty() {
+                self.likes().to_vec()
+            } else {
+                self.home
+                    .ready()
+                    .map(|h| h.trending.clone())
+                    .unwrap_or_default()
+            };
+            self.play_list(list, 0, None, cx);
+            return;
+        }
+        if self.player.playing {
+            self.pause(cx);
+        } else {
+            self.resume(cx);
+        }
+    }
+
+    pub fn pause(&mut self, cx: &mut Context<Self>) {
+        let p = &mut self.player;
+        p.position_ms = p.position_now();
+        p.position_at = Instant::now();
+        p.playing = false;
+        self.backend.pause();
+        cx.notify();
+    }
+
+    pub fn resume(&mut self, cx: &mut Context<Self>) {
+        if self.player.current.is_none() {
+            return;
+        }
+        self.player.position_at = Instant::now();
+        self.player.playing = true;
+        self.backend.resume();
+        cx.notify();
+    }
+
+    pub fn next(&mut self, cx: &mut Context<Self>) {
+        self.advance(false, cx);
+    }
+
+    fn advance(&mut self, auto: bool, cx: &mut Context<Self>) {
+        if auto && self.sleep == Some(Sleep::EndOfTrack) {
+            self.sleep = None;
+            self.player.playing = false;
+            self.player.position_ms = 0;
+            self.backend.stop();
+            self.toast("Sleep timer: stopped after the song", cx);
+            cx.notify();
+            return;
+        }
+        let blocked: Vec<Blocked> = self.prefs.blocked.clone();
+        let is_blocked = |t: &TrackRow| {
+            blocked.iter().any(|b| match b {
+                Blocked::Song { key, .. } => *key == t.key,
+                Blocked::Artist { name } => name.eq_ignore_ascii_case(&t.artist),
+            })
+        };
+        match self.player.advance(auto, is_blocked) {
+            crate::queue::Advance::Play(t) => self.start_track(t, 0, cx),
+            crate::queue::Advance::Again => self.seek(0, cx),
+            crate::queue::Advance::End => {
+                if self.prefs.autoplay || self.player.radio.is_some() {
+                    self.refill(true, cx);
+                } else {
+                    self.player.playing = false;
+                    self.backend.stop();
+                    if !auto {
+                        self.toast("Nothing more to play right now", cx);
+                    }
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    /// Extend the queue with songs like the last ones (radio / autoplay).
+    fn refill(&mut self, play: bool, cx: &mut Context<Self>) {
+        if self.refilling {
+            return;
+        }
+        let Some(seed) = self.player.current.clone() else {
+            return;
+        };
+        if !self.prefs.autoplay && self.player.radio.is_none() {
+            return;
+        }
+        self.refilling = true;
+        let avoid: Vec<String> = self.player.queue.iter().map(|t| t.key.clone()).collect();
+        let f = self.backend.radio(seed, avoid);
+        self.run_or(f, cx, move |s, r, cx| {
+            s.refilling = false;
+            match r {
+                Ok(more) if !more.is_empty() => {
+                    s.player.extend_context(more);
+                    if play {
+                        s.next(cx);
+                    } else {
+                        let next = s.player.peek_next();
+                        s.backend.preload(next.as_ref(), s.prefs.crossfade);
+                    }
+                }
+                _ => {
+                    if play {
+                        s.player.playing = false;
+                        s.toast("Nothing more to play right now", cx);
+                    }
+                }
+            }
+            cx.notify();
+        });
+    }
+
+    pub fn prev(&mut self, cx: &mut Context<Self>) {
+        let pos = self.player.position_now();
+        match self.player.step_back(pos) {
+            Some(t) => self.start_track(t, 0, cx),
+            None => self.seek(0, cx),
+        }
+    }
+
+    pub fn seek(&mut self, ms: u64, cx: &mut Context<Self>) {
+        let p = &mut self.player;
+        if p.current.is_none() {
+            return;
+        }
+        let ms = if p.duration_ms > 0 {
+            ms.min(p.duration_ms)
+        } else {
+            ms
+        };
+        p.position_ms = ms;
+        p.position_at = Instant::now();
+        self.backend.seek(ms);
+        cx.notify();
+    }
+
+    pub fn seek_by(&mut self, delta_ms: i64, cx: &mut Context<Self>) {
+        let now = self.player.position_now() as i64;
+        self.seek((now + delta_ms).max(0) as u64, cx);
+    }
+
+    pub fn set_volume(&mut self, v: f32, cx: &mut Context<Self>) {
+        let v = v.clamp(0.0, 100.0);
+        self.player.volume = v;
+        if v > 0.0 {
+            self.player.last_volume = v;
+        }
+        self.backend.set_volume(v);
+        cx.notify();
+    }
+
+    pub fn toggle_mute(&mut self, cx: &mut Context<Self>) {
+        let v = if self.player.volume > 0.0 {
+            0.0
+        } else if self.player.last_volume > 0.0 {
+            self.player.last_volume
+        } else {
+            80.0
+        };
+        self.set_volume(v, cx);
+    }
+
+    pub fn toggle_shuffle(&mut self, cx: &mut Context<Self>) {
+        let on = !self.player.shuffle;
+        self.player.set_shuffle(on);
+        let next = self.player.peek_next();
+        self.backend.preload(next.as_ref(), self.prefs.crossfade);
+        self.toast(if on { "Shuffle on" } else { "Shuffle off" }, cx);
+        cx.notify();
+    }
+
+    pub fn cycle_repeat(&mut self, cx: &mut Context<Self>) {
+        self.player.repeat = self.player.repeat.cycle();
+        self.toast(
+            match self.player.repeat {
+                Repeat::Off => "Repeat off",
+                Repeat::All => "Repeat all",
+                Repeat::One => "Repeat this song",
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub fn like_current(&mut self, cx: &mut Context<Self>) {
+        if let Some(t) = self.player.current.clone() {
+            self.toggle_like(&t, cx);
+        }
+    }
+
+    pub fn add_to_queue(&mut self, t: TrackRow, next: bool, cx: &mut Context<Self>) {
+        if self.player.current.is_none() {
+            self.play_list(vec![t], 0, None, cx);
+            return;
+        }
+        self.player.add_to_queue(t, next);
+        self.toast(if next { "Playing next" } else { "Added to queue" }, cx);
+        let n = self.player.peek_next();
+        self.backend.preload(n.as_ref(), self.prefs.crossfade);
+        cx.notify();
+    }
+
+    /// Play upcoming item `ix` now (it jumps the queue).
+    pub fn play_upcoming(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(t) = self.player.remove_upcoming(ix) {
+            self.player.add_to_queue(t, true);
+            self.next(cx);
+        }
+    }
+
+    pub fn remove_upcoming(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.player.remove_upcoming(ix);
+        cx.notify();
+    }
+
+    pub fn move_upcoming(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        self.player.move_upcoming(from, to);
+        cx.notify();
+    }
+
+    pub fn clear_user_queue(&mut self, cx: &mut Context<Self>) {
+        self.player.user_queue.clear();
+        cx.notify();
+    }
+
+    /// Start a radio from `seed`: it plays now and the queue fills itself.
+    pub fn start_radio(&mut self, seed: TrackRow, cx: &mut Context<Self>) {
+        let label = format!("{} radio", seed.title);
+        let f = self.backend.radio(seed.clone(), vec![seed.key.clone()]);
+        self.toast(format!("Starting {label}"), cx);
+        self.run(f, cx, move |s, more, cx| {
+            let mut list = vec![seed];
+            list.extend(more);
+            s.play_list(list, 0, Some(false), cx);
+            s.player.radio = Some(label);
+            cx.notify();
+        });
+    }
+
+    pub fn play_wave(&mut self, cx: &mut Context<Self>) {
+        let wave = match &self.discover {
+            Load::Ready(d) if !d.wave.is_empty() => Some(d.wave.clone()),
+            _ => None,
+        };
+        match wave {
+            Some(w) => {
+                self.play_list(w, 0, Some(false), cx);
+                self.player.radio = Some("My Wave".into());
+            }
+            None => {
+                let f = self.backend.wave(false);
+                self.run(f, cx, |s, w, cx| {
+                    s.play_list(w, 0, Some(false), cx);
+                    s.player.radio = Some("My Wave".into());
+                });
+            }
+        }
+    }
+
+    pub fn set_sleep(&mut self, s: Option<Sleep>, cx: &mut Context<Self>) {
+        self.sleep = s;
+        self.toast(
+            match s {
+                None => "Sleep timer off".to_string(),
+                Some(Sleep::EndOfTrack) => "Stopping after this song".to_string(),
+                Some(Sleep::At(at)) => {
+                    let min = (at.saturating_duration_since(Instant::now()).as_secs() + 30) / 60;
+                    format!("Pausing in {min} min")
+                }
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------ events
+
+    fn on_backend(&mut self, ev: BackendEvent, cx: &mut Context<Self>) {
+        match ev {
+            BackendEvent::Position { ms, duration_ms } => {
+                let p = &mut self.player;
+                p.position_ms = ms;
+                p.position_at = Instant::now();
+                if duration_ms > 0 {
+                    p.duration_ms = duration_ms;
+                }
+                // Position ticks re-render the bar and lyrics; nothing else
+                // changes, so this is one cheap frame a few times a second.
+                cx.notify();
+            }
+            BackendEvent::State { playing, loading } => {
+                let p = &mut self.player;
+                p.position_ms = p.position_now();
+                p.position_at = Instant::now();
+                p.playing = playing;
+                p.loading = loading;
+                if playing && !loading {
+                    self.error_streak = 0;
+                }
+                cx.notify();
+            }
+            BackendEvent::Ended => self.advance(true, cx),
+            BackendEvent::Error { key, message } => {
+                self.error_streak += 1;
+                self.toast_err(format!("Couldn't play this song: {message}"), cx);
+                let current = self.player.current.as_ref().map(|t| t.key == key);
+                if current == Some(true) && self.error_streak < 4 {
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(900))
+                            .await;
+                        let _ = this.update(cx, |s, cx| s.next(cx));
+                    })
+                    .detach();
+                } else {
+                    self.player.playing = false;
+                    cx.notify();
+                }
+            }
+            BackendEvent::LibraryChanged => self.reload_library(cx),
+            BackendEvent::Download(row) => {
+                if let Load::Ready(lib) = &mut self.library {
+                    match lib.downloads.iter_mut().find(|d| d.track.key == row.track.key) {
+                        Some(d) => *d = row,
+                        None => lib.downloads.insert(0, row),
+                    }
+                }
+                cx.notify();
+            }
+            BackendEvent::Account(a) => {
+                self.account = a;
+                cx.notify();
+            }
+            BackendEvent::Toast(t) => self.toast(t, cx),
+        }
+    }
+}
