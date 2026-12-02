@@ -1,6 +1,7 @@
 //! The playbar card: cover + title/artist + like, transport + seek bar with
 //! hover time, and the right-hand pills (sound, lyrics, mini, queue, volume).
 
+use super::covers::stroke_line;
 use super::widgets::{cover, probe, spinner, tip};
 use super::{Cmd, Layout, NoxxApp, RightMode, Route, SettingsTab, SliderDrag};
 use crate::assets::icon;
@@ -12,6 +13,26 @@ use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::rc::Rc;
+
+/// Points of the played part of a wavy seek bar from `x0` to `xk` (app.js drawWave):
+/// 42 px wavelength, amplitude min(5, half height - 6) easing in over the first
+/// wavelength, a 10 px fade-in and a 12 px flatten into the knob so both ends sit on
+/// the midline, sampled every 2 px. `k` is the UI scale; `half_h` the half bar height.
+pub fn wave_points(x0: f32, xk: f32, cy: f32, half_h: f32, k: f32, phase: f32) -> Vec<(f32, f32)> {
+    let len = (xk - x0).max(0.0);
+    let u = |v: f32| v * k;
+    let amp = u((half_h / k - 6.0).clamp(0.0, 5.0)) * (len / u(42.0)).min(1.0);
+    let kk = std::f32::consts::TAU / u(42.0);
+    let mut pts = vec![(x0, cy)];
+    let mut d = 0.0;
+    while d < len {
+        let env = (d / u(10.0)).min((len - d) / u(12.0)).clamp(0.0, 1.0);
+        pts.push((x0 + d, cy + amp * env * (kk * d - phase).sin()));
+        d += u(2.0);
+    }
+    pts.push((xk, cy));
+    pts
+}
 
 impl NoxxApp {
     /// A transport button: dim, TEXT with a dot under it when on.
@@ -47,10 +68,15 @@ impl NoxxApp {
         let has = st.player.current.is_some();
         let knob = st.prefs.progress_knob;
         let dots = st.prefs.progress_bg;
+        let wavy = st.prefs.wavy_progress;
         let frac = self
             .seek_preview
             .unwrap_or(if has { pos as f32 / dur as f32 } else { 0.0 })
             .clamp(0.0, 1.0);
+        let phase = self.fx.wavy_phase;
+        if wavy && has {
+            self.fx.use_wavy(self.seek_preview.is_some());
+        }
         let cell = self.cell(key);
         let cell_move = cell.clone();
         let held = self.drag.as_ref().is_some_and(|d| d.key.as_ref() == key);
@@ -82,7 +108,10 @@ impl NoxxApp {
                         x += step;
                     }
                 }
-                if frac > 0.0 {
+                if frac > 0.0 && wavy && xk - x0 > 1.0 {
+                    let pts = wave_points(x0, xk, cy, h / 2.0, k, phase);
+                    stroke_line(window, &pts, line, false, played.opacity(0.95));
+                } else if frac > 0.0 {
                     window.paint_quad(
                         fill(
                             Bounds::new(point(gpui_kit::px(x0), gpui_kit::px(cy - line / 2.0)), size(gpui_kit::px((xk - x0).max(line)), gpui_kit::px(line))),
@@ -458,4 +487,39 @@ fn time_label(ms: u64, show: bool) -> Div {
         .text_size(tx(12.5))
         .text_color(c(DIM))
         .child(if show { fmt_time(ms) } else { "-:--".into() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wave_points;
+
+    #[test]
+    fn wave_ends_sit_on_the_midline_and_stay_within_amplitude() {
+        let pts = wave_points(0.0, 300.0, 10.0, 10.0, 1.0, 1.3);
+        assert_eq!(pts.first(), Some(&(0.0, 10.0)));
+        assert_eq!(pts.last(), Some(&(300.0, 10.0)));
+        // half height 10 -> amplitude min(5, 4) = 4
+        let peak = pts.iter().map(|p| (p.1 - 10.0).abs()).fold(0.0, f32::max);
+        assert!(peak <= 4.0 + 1e-4 && peak > 3.5, "peak {peak}");
+        // 2 px steps
+        assert_eq!(pts.len(), 152);
+    }
+
+    #[test]
+    fn wave_has_a_42px_wavelength_and_moves_with_phase() {
+        let a = wave_points(0.0, 400.0, 0.0, 12.0, 1.0, 0.0);
+        let at = |pts: &[(f32, f32)], x: f32| pts[(x / 2.0) as usize + 1].1;
+        assert!((at(&a, 100.0) - at(&a, 142.0)).abs() < 0.05);
+        let b = wave_points(0.0, 400.0, 0.0, 12.0, 1.0, 1.0);
+        assert!((at(&a, 100.0) - at(&b, 100.0)).abs() > 0.1);
+    }
+
+    #[test]
+    fn short_bars_flatten_and_scale_follows_ui_scale() {
+        let short = wave_points(0.0, 8.0, 0.0, 12.0, 1.0, 0.5);
+        assert!(short.iter().all(|p| p.1.abs() < 1.5));
+        let big = wave_points(0.0, 600.0, 0.0, 24.0, 2.0, 0.0);
+        let peak = big.iter().map(|p| p.1.abs()).fold(0.0, f32::max);
+        assert!(peak <= 10.0 + 1e-4 && peak > 8.0, "peak {peak}");
+    }
 }
