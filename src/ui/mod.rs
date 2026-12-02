@@ -447,6 +447,7 @@ impl NoxxApp {
             Route::Album(id) => s.ensure_page(&PageKey::Album(id.clone()), cx),
             Route::Mix(id) => s.ensure_page(&PageKey::Mix(id.clone()), cx),
             Route::Artist(id) | Route::ArtistCat(id, _) => s.ensure_artist(id, cx),
+            Route::Library(LibTab::Likes) | Route::Playlist(_) => s.likes_opened(cx),
             _ => {}
         });
         cx.notify();
@@ -509,8 +510,20 @@ impl NoxxApp {
             kind,
             leaving: false,
         });
-        if self.toasts.len() > 3 {
-            self.toasts.remove(0);
+        // At most 3 showing: the oldest fade out (newest at the bottom).
+        let showing: Vec<u64> = self.toasts.iter().filter(|t| !t.leaving).map(|t| t.id).collect();
+        for &old in showing.iter().take(showing.len().saturating_sub(3)) {
+            if let Some(t) = self.toasts.iter_mut().find(|t| t.id == old) {
+                t.leaving = true;
+            }
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_millis(motion::FADE_MS + 20)).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.toasts.retain(|t| t.id != old);
+                    cx.notify();
+                });
+            })
+            .detach();
         }
         let life = if kind == ToastKind::Error { 5000 } else { 3000 };
         cx.spawn(async move |this, cx| {

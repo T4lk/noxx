@@ -511,6 +511,7 @@ pub fn to_gpui(c: &cp::Prefs, settings: &Settings, only: &GpuiOnly) -> Prefs {
         frame_rate: only.frame_rate,
         cover_morph: !only.cover_keep,
         cover_shape: only.cover_shape,
+        likes_src: LikesFilter::from_key(&c.likes_src),
     }
 }
 
@@ -638,6 +639,7 @@ pub fn apply(p: &Prefs, c: &mut cp::Prefs) {
     c.crossfade = p.crossfade;
     c.search_artists = p.search_artists;
     c.show_local = p.show_local;
+    c.likes_src = p.likes_src.key().into();
     c.pause_on_unplug = p.pause_on_unplug;
     c.keep_awake = p.keep_awake;
     if blocked_from(&c.blocked) != p.blocked {
@@ -830,7 +832,7 @@ impl Saver {
             let (c, tx, folder) = (core.clone(), events.clone(), p.download_folder.clone().unwrap_or_default());
             rt.spawn(async move {
                 if let Err(e) = c.downloads().folder(Some(&folder)).await {
-                    let _ = tx.send(crate::app_state::BackendEvent::Toast(format!("Download folder: {e:#}")));
+                    let _ = tx.send(crate::app_state::BackendEvent::ToastError(format!("Download folder: {e:#}")));
                 }
             });
         }
@@ -851,7 +853,7 @@ impl Saver {
                     }
                 }
                 if let Err(e) = r {
-                    let _ = tx.send(crate::app_state::BackendEvent::Toast(format!("My files: {e:#}")));
+                    let _ = tx.send(crate::app_state::BackendEvent::ToastError(format!("My files: {e:#}")));
                 }
                 let _ = tx.send(crate::app_state::BackendEvent::LibraryChanged);
             });

@@ -307,6 +307,15 @@ impl Player {
         }
         let c = self.core.clone();
         self.core.rt.spawn(async move {
+            // A Spotify Liked song: finding its match is the slow part.
+            let t = if t.id.starts_with("sp:") {
+                match super::likes::playable(&c, &t).await {
+                    Ok(m) => m,
+                    Err(e) => return log::debug!("prefetch {}: {e:#}", t.id),
+                }
+            } else {
+                t
+            };
             let info: noxx_core::TrackInfo = (&t).into();
             if let Err(e) = c.resolve(&info, false).await {
                 log::debug!("prefetch {}: {e:#}", t.id);
@@ -597,6 +606,14 @@ pub(super) async fn open(
     start_ms: u64,
     stale: &(dyn Fn() -> bool + Sync),
 ) -> anyhow::Result<Option<(Input, Opened)>> {
+    // A Spotify Liked song: play its match (found once, then remembered).
+    let matched;
+    let track = if track.id.starts_with("sp:") {
+        matched = super::likes::playable(core, track).await?;
+        &matched
+    } else {
+        track
+    };
     let info: noxx_core::TrackInfo = track.into();
     let res = core.resolve(&info, fresh).await?;
     let fallback = res.via == noxx_core::stream::Via::YouTubeFallback;
