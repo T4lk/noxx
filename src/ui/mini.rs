@@ -521,11 +521,9 @@ impl Render for MiniPlayer {
             .child(ctrls);
 
         // ---------------------------------------------- time | visualizer | length
-        // VISUALIZER HOOK: `levels` is where the live spectrum goes (48 bands, 0..1, ~30 Hz;
-        // Tauri: bins 0..47 of a 128-point FFT of the output). The spectrum is being built for
-        // the main window's visualizer; until it is exposed, `levels()` is None and the
-        // mini player draws the Tauri app's idle line (level .06), lit left of the progress.
-        let lv = levels(cx);
+        // The live spectrum (bins 0..47 of the engine's 128-point FFT, as Tauri); paused or
+        // loading draws the Tauri idle line (level .06), lit left of the progress.
+        let lv = levels(&self.state, cx);
         let viz_el: AnyElement = if viz == MiniViz::Off {
             div().flex_1().into_any_element()
         } else {
@@ -616,11 +614,14 @@ impl Render for MiniPlayer {
     }
 }
 
-/// VISUALIZER HOOK (see the viz card in `render`): 48 levels in 0..1 when a live spectrum
-/// is available.
-fn levels(_cx: &App) -> Option<Vec<f32>> {
-    // TODO(visualizer): read the shared spectrum once the main window's visualizer exposes it.
-    None
+/// 48 levels in 0..1 while playing (the viz card in `render`).
+fn levels(state: &Entity<AppState>, cx: &App) -> Option<Vec<f32>> {
+    let st = state.read(cx);
+    if !st.player.playing || st.player.loading {
+        return None;
+    }
+    let spec = st.backend().spectrum();
+    (spec.len() >= 48).then(|| spec[..48].to_vec())
 }
 
 /// "m:ss".

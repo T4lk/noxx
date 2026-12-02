@@ -260,12 +260,14 @@ impl NoxxApp {
         // ---- left
         let left = {
             let art_t = cur.clone();
+            let art = cur.as_ref().and_then(|t| t.artwork.as_deref());
+            let shaped = self.state.read(cx).prefs.m3_cover;
+            let frac = if dur > 0 { pos as f32 / dur as f32 } else { 0.0 };
             let cover_el = div()
                 .id("pb-cover")
                 .cursor_pointer()
-                .rounded(rx(9.0))
-                .shadow(super::widgets::soft_shadow())
-                .child(cover(cur.as_ref().and_then(|t| t.artwork.as_deref()), 52.0, 9.0))
+                .when(!shaped, |d| d.rounded(rx(9.0)).shadow(super::widgets::soft_shadow()))
+                .child(if shaped { self.bar_cover(art, frac, cx) } else { cover(art, 52.0, 9.0) })
                 .tooltip(tip("Now playing"))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_now_playing(cx)));
             let text = match &cur {
@@ -360,6 +362,7 @@ impl NoxxApp {
             );
 
         // ---- right
+        let viz = self.bar_viz(cx);
         let right_mode = self.right;
         let sound = self
             .icon_btn("pb-sound", IconName::SlidersHorizontal, 34.0, 17.0, false, cx)
@@ -419,6 +422,7 @@ impl NoxxApp {
             .items_center()
             .justify_end()
             .gap(px(6.0))
+            .children(viz)
             .child(sound)
             .child(lyrics)
             .child(mini)

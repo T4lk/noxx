@@ -15,7 +15,9 @@ use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-/// Scale and opacity of a coverflow card `d` steps from the focused one.
+/// Scale and opacity of a coverflow card `d` steps from the focused one (the steps
+/// `covers::flow_at` eases between).
+#[cfg(test)]
 pub fn flow_look(d: usize) -> (f32, f32) {
     match d {
         0 => (1.0, 1.0),
@@ -25,7 +27,7 @@ pub fn flow_look(d: usize) -> (f32, f32) {
 }
 
 impl NoxxApp {
-    pub(super) fn discover_view(&mut self, lay: Layout, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn discover_view(&mut self, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let st = self.state.read(cx);
         let feed = match &st.discover {
             Load::Ready(d) => d.clone(),
@@ -41,7 +43,7 @@ impl NoxxApp {
         let mut out: Vec<AnyElement> = vec![page_title("Discover").into_any_element()];
 
         if wave_on {
-            out.push(self.wave_card(&feed.wave, &feed.wave_basis, cw, lay.body_h, cx));
+            out.push(self.wave_card(&feed.wave, &feed.wave_basis, cw, lay.body_h, window, cx));
         }
 
         let w = card_w(cw, per_row(cw, 150.0, 18.0), 18.0).min(190.0);
@@ -123,7 +125,7 @@ impl NoxxApp {
         self.page("discover", out)
     }
 
-    fn wave_card(&mut self, wave: &[TrackRow], basis: &str, cw: f32, body_h: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn wave_card(&mut self, wave: &[TrackRow], basis: &str, cw: f32, body_h: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let n = wave.len();
         let focus = self.wave_focus.min(n.saturating_sub(1));
         let card = (body_h * 0.32).clamp(150.0, 250.0);
@@ -166,19 +168,25 @@ impl NoxxApp {
             }));
         // The card has 20 px padding each side.
         let center = (cw - 40.0) / 2.0;
+        // The coverflow slides: its position eases toward the focused card (≈180 ms).
+        let reduce = self.state.read(cx).prefs.reduce_motion;
+        let pos = self.fx.wave_step(focus as f32, reduce);
         // Far cards first so nearer ones paint over them.
-        let mut order: Vec<usize> = (0..n).filter(|i| (1..=2).contains(&i.abs_diff(focus))).collect();
-        order.sort_by_key(|i| std::cmp::Reverse(i.abs_diff(focus)));
+        let mut order: Vec<usize> = (0..n).filter(|&i| (i as f32 - pos).abs() < 3.0).collect();
+        order.sort_by(|a, b| (*b as f32 - pos).abs().total_cmp(&(*a as f32 - pos).abs()));
+        let hover_t = self.fx.wave_hover_t();
         for i in order {
             let t = &wave[i];
-            let d = i.abs_diff(focus);
-            let (s, o) = flow_look(d);
+            let d = i as f32 - pos;
+            let (s, o, shift) = super::covers::flow_at(d);
+            if o <= 0.01 {
+                continue;
+            }
             let size = card * s;
-            let side = if i < focus { -1.0 } else { 1.0 };
-            let shift = if d == 1 { card * 0.78 } else { card * 1.36 } * side;
-            let x = center + shift - size / 2.0;
+            let x = center + shift * card * d.signum() - size / 2.0;
             let y = (card - size) / 2.0;
             let wave_list = wave.to_vec();
+            let is_focus = i == focus;
             let el = div()
                 .id(SharedString::from(format!("wave-{i}")))
                 .absolute()
@@ -187,19 +195,44 @@ impl NoxxApp {
                 .size(px(size))
                 .rounded(rx(16.0))
                 .shadow(soft_shadow())
-                .opacity(o)
                 .cursor_pointer()
                 .child(cover(t.artwork.as_deref(), size, 16.0))
-                // A veil reads better than opacity over images.
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .rounded(rx(16.0))
-                        .bg(c(RAISED).opacity(1.0 - o)),
-                )
+                // A veil reads better than opacity over images (riff also blurs these).
+                .when(o < 0.999, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .rounded(rx(16.0))
+                            .bg(c(RAISED).opacity(1.0 - o)),
+                    )
+                })
+                // The round play button that rises on the focused card's hover (discover.css .dc-play).
+                .when(is_focus && hover_t > 0.0, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .right(px(10.0))
+                            .bottom(px(10.0))
+                            .size(px(42.0))
+                            .rounded_full()
+                            .bg(c(ACCENT))
+                            .opacity(hover_t)
+                            .shadow(soft_shadow())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon(IconName::Play, 18.0 * (0.85 + 0.15 * hover_t), c(ON_ACCENT))),
+                    )
+                })
+                .when(is_focus, |d| {
+                    d.on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.fx.wave_hover = *h;
+                        cx.notify();
+                    }))
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if i == this.wave_focus {
                         let list = wave_list.clone();
@@ -211,39 +244,8 @@ impl NoxxApp {
                         this.wave_focus = i;
                         cx.notify();
                     }
-                }))
-                .with_animation(
-                    SharedString::from(format!("wave-{i}-{focus}")),
-                    motion::anim(motion::FADE_MS + 40),
-                    move |d, t| d.opacity(o * (0.4 + 0.6 * t)),
-                );
+                }));
             flow = flow.child(el);
-        }
-        if let Some(t) = wave.get(focus) {
-            let wave_list = wave.to_vec();
-            let size = card;
-            flow = flow.child(
-                div()
-                    .id("wave-focus")
-                    .absolute()
-                    .left(px(center - size / 2.0))
-                    .top_0()
-                    .size(px(size))
-                    .rounded(rx(16.0))
-                    .shadow(soft_shadow())
-                    .cursor_pointer()
-                    .child(cover(t.artwork.as_deref(), size, 16.0))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let list = wave_list.clone();
-                        this.state.update(cx, |s, cx| {
-                            s.play_list(list, focus, Some(false), cx);
-                            s.player.radio = Some("My Wave".into());
-                        });
-                    }))
-                    .with_animation(("wave-focus", focus as u64), motion::anim(motion::FADE_MS), |d, t| {
-                        d.opacity(0.5 + 0.5 * t)
-                    }),
-            );
         }
         let meta = wave.get(focus).map(|t| {
             div()
@@ -264,14 +266,31 @@ impl NoxxApp {
         };
         let left = arrows(self, "wave-left", IconName::ChevronLeft, -1, cx);
         let right = arrows(self, "wave-right", IconName::ChevronRight, 1, cx);
+        // Ambient light: the focused cover, blurred, glowing behind the card (discover.css .dc-wave-ambient).
+        let ambient_on = self.state.read(cx).prefs.home_ambient;
+        let amb_src = wave.get(focus).and_then(|t| t.artwork.clone()).filter(|_| ambient_on);
+        let seq = self.fx.ambient_seq;
+        let ambient = self.wave_ambient(amb_src.as_deref(), window, cx).filter(|_| ambient_on).map(|amb| {
+            div()
+                .absolute()
+                .top(px(-40.0))
+                .left(px(-40.0))
+                .right(px(-40.0))
+                .bottom(px(-40.0))
+                .child(img(amb).size_full().object_fit(ObjectFit::Cover))
+                .with_animation(("wave-amb", seq), motion::anim(motion::FADE_MS + 40), |d, t| d.opacity(0.35 * t))
+        });
         div()
             .w_full()
+            .relative()
+            .overflow_hidden()
             .p(px(20.0))
             .rounded(rx(16.0))
             .bg(c(RAISED))
             .flex()
             .flex_col()
             .gap(px(14.0))
+            .children(ambient)
             .child(
                 div()
                     .flex()

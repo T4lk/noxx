@@ -66,7 +66,7 @@ Research notes the port is based on: `docs/port/backend.md`, `docs/port/ui.md`, 
 
 ## App (`src/`)
 
-🟡 here = the UI is done and runs on the real backend (`src/core_backend.rs`: `noxx-core` + `noxx-audio` behind `trait Backend`; `NOXX_BACKEND=demo` or a core start failure falls back to `src/demo.rs`). OS services are wired in `src/os.rs` (media keys/SMTC, tray, thumbbar, global hotkeys, single instance, keep-awake, close to tray, window size/position restore). Gaps: the app's view prefs are in `gpui-prefs.json`, not yet mapped onto the Tauri `prefs.json`; YouTube artist pages and lyrics translation are not wired. Not yet in the UI: drag-and-drop of local files, the shaped/wavy covers and visualizers.
+🟡 here = the UI is done and runs on the real backend (`src/core_backend.rs`: `noxx-core` + `noxx-audio` behind `trait Backend`; `NOXX_BACKEND=demo` or a core start failure falls back to `src/demo.rs`). OS services are wired in `src/os.rs` (media keys/SMTC, tray, thumbbar, global hotkeys, single instance, keep-awake, close to tray, window size/position restore). Gaps: the app's view prefs are in `gpui-prefs.json`, not yet mapped onto the Tauri `prefs.json`; YouTube artist pages and lyrics translation are not wired. Not yet in the UI: drag-and-drop of local files.
 
 | Feature | Status |
 |---|---|
@@ -77,9 +77,11 @@ Research notes the port is based on: `docs/port/backend.md`, `docs/port/ui.md`, 
 | Home (trending) | 🟡 |
 | Search: SoundCloud, YouTube, YouTube Music (albums), recent searches | 🟡 |
 | Library: likes, playlists, local playlists, history | 🟡 |
-| Discover: mixes, My Wave, radio, artist pages | 🟡 |
+| Discover: mixes, My Wave, radio, artist pages | 🟡 My Wave coverflow slides (≈180 ms), hover play button, ambient light of the focused cover (`homeAmbient`) |
 | Album / playlist / artist pages | 🟡 |
 | Now playing (full) + album glow: Lyrics / Up next tabs, add to playlist, radio, copy link, download, open queue, full-screen lyrics; cards About the artist (Follow, hide), Credits (Show artist, source, hide), Next in queue; right panel tabs, foldable Up next (remembered), clickable artist names (panel, queue rows, credits, TV) and titles (open the album) | 🟡 |
+| Shaped covers (`src/ui/shapes.rs`: the 25 M3 shapes of shapes.js as polar profiles; `src/ui/covers.rs`): player bar (`m3Cover`: morph 2 s, slow turn, hover lift, progress ring), now playing / right panel (`npCover` Shaped: morph 4.2 s) | 🟡 |
+| Visualizers from `Engine::spectrum()` (`Backend::spectrum`): audio wave on the shaped covers' rings, player-bar 12 bars (`barWave`), karaoke 28 bars (`tvkViz` / `tvkVizLyrics`), opacity / smoothness / sensitivity; frames only while playing and on screen | 🟡 |
 | Lyrics: synced, karaoke highlight (line sweep + word mode), centred autoscroll, click to seek, fullscreen (own scroll), translate, offset nudge. Not ported: Edit lyrics (custom LRC) | 🟡 |
 | Queue panel: reorder, remove, play next | 🟡 |
 | Context menus, toasts, modals | 🟡 |

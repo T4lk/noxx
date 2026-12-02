@@ -1001,6 +1001,29 @@ impl Backend for DemoBackend {
     }
 
     fn preload(&self, _next: Option<&TrackRow>, _crossfade_secs: f32) {}
+
+    /// A made-up spectrum that moves while the simulated song plays: a pulsing bass,
+    /// drifting mids and a falling top end.
+    fn spectrum(&self) -> Vec<f32> {
+        if !self.sim.lock().unwrap().playing {
+            return vec![0.0; 64];
+        }
+        demo_spectrum(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f32())
+    }
+}
+
+/// The demo spectrum at time `t` (seconds): 64 bins in 0..1.
+pub fn demo_spectrum(t: f32) -> Vec<f32> {
+    let beat = (t * std::f32::consts::TAU * 2.0).sin().max(0.0).powi(3);
+    (0..64)
+        .map(|i| {
+            let x = i as f32 / 63.0;
+            let base = (1.0 - x).powf(1.6) * 0.75;
+            let wob = 0.18 * (t * 3.1 + i as f32 * 0.45).sin() + 0.1 * (t * 5.3 - i as f32 * 0.21).sin();
+            let kick = if i < 6 { beat * 0.35 } else { 0.0 };
+            (base + wob * (1.0 - x * 0.6) + kick).clamp(0.0, 1.0)
+        })
+        .collect()
 }
 
 fn home_feed(g: &Gen, st: &Store) -> HomeFeed {

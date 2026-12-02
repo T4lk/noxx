@@ -96,6 +96,10 @@ pub trait Backend: 'static {
     fn set_sound(&self, sound: &SoundPrefs);
     /// The song after the current one, for crossfade and preloading.
     fn preload(&self, next: Option<&TrackRow>, crossfade_secs: f32);
+    /// Visualizer bins (64, 0..1) of what is playing now; empty when there is no engine.
+    fn spectrum(&self) -> Vec<f32> {
+        Vec::new()
+    }
 
     // ---- saved state, storage and tools (crate::prefs_bridge)
     /// Volume, shuffle, repeat, recent searches and the session of the last run.

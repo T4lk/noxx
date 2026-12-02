@@ -625,6 +625,10 @@ impl Backend for CoreBackend {
         self.player.set_crossfade(crossfade_secs);
         self.player.preload(next.map(|r| self.conv().track(r)));
     }
+
+    fn spectrum(&self) -> Vec<f32> {
+        self.engine.as_ref().map(|e| e.spectrum()).unwrap_or_default()
+    }
 }
 
 #[cfg(test)]
