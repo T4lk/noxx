@@ -1,0 +1,274 @@
+//! Track rows and the virtualized track list (`uniform_list`): likes can be
+//! thousands of rows, only the visible ones are built.
+
+use super::widgets::{cover, tip};
+use super::{Cmd, ListSrc, NoxxApp};
+use crate::app_state::{AppState, Load, PageKey};
+use crate::assets::icon;
+use crate::model::{TrackRow, fmt_time};
+use crate::theme::*;
+#[allow(unused_imports)]
+use crate::theme::{px, rx, tx};
+use gpui_kit::assets::IconName;
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+/// The songs of a list.
+pub fn tracks_of<'a>(st: &'a AppState, src: &ListSrc) -> &'a [TrackRow] {
+    let lib = st.library.ready();
+    match src {
+        ListSrc::Likes => lib.map(|l| l.likes.as_slice()).unwrap_or(&[]),
+        ListSrc::History => lib.map(|l| l.history.as_slice()).unwrap_or(&[]),
+        ListSrc::Files => lib.map(|l| l.local_files.as_slice()).unwrap_or(&[]),
+        ListSrc::Search => match &st.search {
+            Some(Load::Ready(p)) => p.tracks.as_slice(),
+            _ => &[],
+        },
+        ListSrc::Trending => st.home.ready().map(|h| h.trending.as_slice()).unwrap_or(&[]),
+        ListSrc::JumpBack => st.home.ready().map(|h| h.jump_back.as_slice()).unwrap_or(&[]),
+        ListSrc::Page(k) => match st.pages.get(k) {
+            Some(Load::Ready(p)) => p.tracks.as_slice(),
+            _ => &[],
+        },
+        ListSrc::ArtistPopular(id) => match st.artists.get(id) {
+            Some(Load::Ready(a)) => a.popular.as_slice(),
+            _ => &[],
+        },
+    }
+}
+
+/// Options for a list's rows.
+#[derive(Clone, Copy, Default)]
+pub struct RowOpts {
+    /// Hide the small heart (the Likes list: every row is liked).
+    pub hide_fav: bool,
+}
+
+impl NoxxApp {
+    pub fn play_from(&mut self, src: &ListSrc, ix: usize, cx: &mut Context<Self>) {
+        let list = tracks_of(self.state.read(cx), src).to_vec();
+        self.state.update(cx, |s, cx| s.play_list(list, ix, None, cx));
+    }
+
+    pub fn play_all(&mut self, src: &ListSrc, shuffle: bool, cx: &mut Context<Self>) {
+        let list = tracks_of(self.state.read(cx), src).to_vec();
+        self.state.update(cx, |s, cx| {
+            if shuffle {
+                s.shuffle_list(list, cx)
+            } else {
+                s.play_list(list, 0, Some(false), cx)
+            }
+        });
+    }
+
+    /// One track row (61 px): index, cover, title/artist, hover actions,
+    /// small heart, duration.
+    pub fn track_row(
+        &mut self,
+        t: &TrackRow,
+        ix: usize,
+        src: &ListSrc,
+        opts: RowOpts,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let st = self.state.read(cx);
+        let playing = st.player.current.as_ref().is_some_and(|c| c.key == t.key);
+        let is_playing = playing && st.player.playing;
+        let liked = st.is_liked(&t.key);
+        let id = SharedString::from(format!("tr-{:?}-{ix}", std::mem::discriminant(src)));
+        let src2 = src.clone();
+        let t_menu = t.clone();
+        let t_like = t.clone();
+        let t_queue = t.clone();
+        let t_menu2 = t.clone();
+        let artist_t = t.clone();
+        let group: SharedString = "track-row".into();
+        let index = if playing {
+            icon(
+                if is_playing { IconName::AudioLines } else { IconName::Play },
+                15.0,
+                c(ACCENT),
+            )
+            .into_any_element()
+        } else {
+            div()
+                .text_size(tx(13.0))
+                .text_color(c(MUTE))
+                .child((ix + 1).to_string())
+                .into_any_element()
+        };
+        let act_btn = |key: String, glyph: IconName, on: bool| {
+            div()
+                .id(SharedString::from(key))
+                .size(px(32.0))
+                .flex_none()
+                .rounded(rx(8.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|s| s.bg(c(HOVER)))
+                .child(icon(glyph, 16.0, if on { c(ACCENT) } else { c(DIM) }))
+        };
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .invisible()
+            .group_hover(group.clone(), |s| s.visible())
+            .child(
+                act_btn(format!("{id}-like"), IconName::Heart, liked)
+                    .tooltip(tip(if liked { "Remove from likes" } else { "Add to likes" }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let t = t_like.clone();
+                        this.state.update(cx, |s, cx| s.toggle_like(&t, cx));
+                    })),
+            )
+            .child(
+                act_btn(format!("{id}-q"), IconName::ListEnd, false)
+                    .tooltip(tip("Add to queue"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let t = t_queue.clone();
+                        this.state.update(cx, |s, cx| s.add_to_queue(t, false, cx));
+                    })),
+            )
+            .child(
+                act_btn(format!("{id}-more"), IconName::Ellipsis, false).on_click(cx.listener(
+                    move |this, ev: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        let pos = ev.position();
+                        this.open_track_menu(&t_menu2, None, pos, cx);
+                    },
+                )),
+            );
+        div()
+            .id(id)
+            .group(group)
+            .h(px(TRACK_ROW_H))
+            .w_full()
+            .px(px(14.0))
+            .flex()
+            .items_center()
+            .gap(px(14.0))
+            .rounded(rx(10.0))
+            .when(playing, |d| d.bg(c(RAISED)))
+            .hover(|s| s.bg(c(RAISED)))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                let _ = ev;
+                this.play_from(&src2, ix, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    this.open_track_menu(&t_menu, None, ev.position, cx);
+                }),
+            )
+            .child(div().w(px(26.0)).flex_none().flex().justify_center().child(index))
+            .child(cover(t.artwork.as_deref(), 40.0, 8.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(tx(15.0))
+                            .font_weight(if playing { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                            .text_color(c(TEXT))
+                            .child(t.title.clone()),
+                    )
+                    .child(
+                        div().flex().min_w_0().child(
+                            div()
+                                .id("artist")
+                                .truncate()
+                                .text_size(tx(13.5))
+                                .text_color(c(DIM))
+                                .hover(|s| s.text_color(c(TEXT)).underline())
+                                .child(t.artist.clone())
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    cx.stop_propagation();
+                                    this.run(Cmd::GoArtist(artist_t.clone()), w, cx);
+                                })),
+                        ),
+                    ),
+            )
+            .child(actions)
+            .when(liked && !opts.hide_fav, |d| d.child(icon(IconName::Heart, 13.0, c(ACCENT))))
+            .child(
+                div()
+                    .w(px(44.0))
+                    .flex_none()
+                    .flex()
+                    .justify_end()
+                    .text_size(tx(13.0))
+                    .text_color(c(MUTE))
+                    .child(fmt_time(t.duration_ms)),
+            )
+            .into_any_element()
+    }
+
+    /// The virtualized list of `src`, filling the space it is given.
+    pub fn track_list(&mut self, src: ListSrc, opts: RowOpts, cx: &mut Context<Self>) -> AnyElement {
+        let count = tracks_of(self.state.read(cx), &src).len();
+        let src2 = src.clone();
+        div()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .child(
+                uniform_list(
+                    "tracks",
+                    count,
+                    cx.processor(move |this, range: std::ops::Range<usize>, _w, cx| {
+                        let rows: Vec<TrackRow> = {
+                            let all = tracks_of(this.state.read(cx), &src2);
+                            let end = range.end.min(all.len());
+                            all[range.start.min(end)..end].to_vec()
+                        };
+                        // Infinite scroll for search results.
+                        if src2 == ListSrc::Search && range.end + 6 >= count {
+                            cx.spawn(async move |this, cx| {
+                                let _ = this.update(cx, |this, cx| {
+                                    this.state.update(cx, |s, cx| s.search_more(cx))
+                                });
+                            })
+                            .detach();
+                        }
+                        rows.iter()
+                            .enumerate()
+                            .map(|(k, t)| this.track_row(t, range.start + k, &src2, opts, cx))
+                            .collect::<Vec<_>>()
+                    }),
+                )
+                .track_scroll(&self.list_scroll)
+                .size_full()
+                .px(px(14.0))
+                .pb(px(16.0)),
+            )
+            .child(
+                super::widgets::scrollbar(&self.list_scroll),
+            )
+            .into_any_element()
+    }
+
+    /// A short, non-virtualized list (artist "Popular", previews).
+    pub fn track_rows(&mut self, src: ListSrc, max: usize, opts: RowOpts, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let rows: Vec<TrackRow> = tracks_of(self.state.read(cx), &src).iter().take(max).cloned().collect();
+        rows.iter()
+            .enumerate()
+            .map(|(i, t)| self.track_row(t, i, &src, opts, cx))
+            .collect()
+    }
+}
+
+#[allow(dead_code)]
+fn _page_key_is_hashable(k: PageKey) -> PageKey {
+    k
+}

@@ -90,6 +90,20 @@ pub fn probe(cell: &BoundsCell) -> impl IntoElement {
         .size_full()
 }
 
+/// noxx's thin scrollbar (6 px thumb, shown on hover).
+pub fn scrollbar<H: gpui_kit::component::scroll::ScrollbarHandle + Clone>(h: &H) -> AnyElement {
+    use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
+    Scrollbar::vertical(h)
+        .mode(ScrollbarMode::Hover)
+        .styles(|s| {
+            s.track(|t| t.bg(c(PANEL).opacity(0.0)).width(px(10.0)))
+                .thumb(|t| t.bg(c(HIGHEST)).width(px(6.0)).radius(px(3.0)))
+                .thumb_hover(|t| t.bg(c(BRIGHT)).width(px(6.0)).radius(px(3.0)))
+                .thumb_active(|t| t.bg(c(BRIGHTER)).width(px(6.0)).radius(px(3.0)))
+        })
+        .into_any_element()
+}
+
 /// noxx's spinner: a ring turning once every 0.9 s (a loop, not a transition).
 pub fn spinner(id: impl Into<ElementId>, size: f32, color: Hsla) -> AnyElement {
     icon(IconName::LoaderCircle, size, color)
