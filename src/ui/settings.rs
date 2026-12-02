@@ -195,6 +195,9 @@ impl NoxxApp {
         if matches!(tab, SettingsTab::Storage | SettingsTab::Integrations | SettingsTab::Sound) {
             self.state.update(cx, |s, cx| s.refresh_sys(cx));
         }
+        if tab == SettingsTab::Integrations {
+            self.state.update(cx, |s, cx| s.refresh_integrations(true, cx));
+        }
         if matches!(self.route, Route::Settings(_)) {
             // Switching tabs is not a history step.
             self.route = Route::Settings(tab);
@@ -211,6 +214,10 @@ impl NoxxApp {
         if !self.state.read(cx).sys.loaded {
             let st = self.state.clone();
             cx.defer(move |cx| st.update(cx, |s, cx| s.refresh_sys(cx)));
+        }
+        if tab == SettingsTab::Integrations && !self.state.read(cx).integrations.loaded {
+            let st = self.state.clone();
+            cx.defer(move |cx| st.update(cx, |s, cx| s.refresh_integrations(true, cx)));
         }
         let narrow = lay.main_w < 700.0;
         let mut nav = div().flex().gap(px(2.0)).when(!narrow, |d| d.flex_col().w(px(180.0)).flex_none());
@@ -815,97 +822,6 @@ impl NoxxApp {
             self.group("Lyrics", lyrics),
             self.group("Devices", devices),
             self.group("Songs you don't want to hear", blocked),
-        ]
-    }
-
-    fn integrations_tab(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let acct = self.state.read(cx).account.clone();
-        let sc = if acct.signed_in && acct.expired {
-            let again = self
-                .button("sc-again", Some(IconName::LogIn), Some("Reconnect".into()), Kind::Accent, 32.0, cx)
-                .on_click(cx.listener(|this, _, w, cx| this.open_modal(super::ModalKind::SignIn, w, cx)));
-            let out = self
-                .button("sc-out", Some(IconName::LogOut), Some("Disconnect".into()), Kind::OnRaised, 32.0, cx)
-                .on_click(cx.listener(|this, _, w, cx| this.run(Cmd::SignOut, w, cx)));
-            self.row(
-                &format!("SoundCloud · {}", acct.name.clone().unwrap_or_default()),
-                Some("Your SoundCloud session expired. Reconnect to sync your likes again."),
-                div().flex().gap(px(6.0)).child(again).child(out).into_any_element(),
-            )
-        } else if acct.signed_in {
-            let sync = self
-                .button("sc-sync", Some(IconName::RefreshCw), Some("Sync likes".into()), Kind::OnRaised, 32.0, cx)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.state.update(cx, |s, cx| s.reload_library(cx));
-                    this.info("Likes synced", cx);
-                }));
-            let out = self
-                .button("sc-out", Some(IconName::LogOut), Some("Disconnect".into()), Kind::OnRaised, 32.0, cx)
-                .on_click(cx.listener(|this, _, w, cx| this.run(Cmd::SignOut, w, cx)));
-            self.row(
-                &format!("SoundCloud · {}", acct.name.clone().unwrap_or_default()),
-                Some("Likes sync on launch and every 30 minutes."),
-                div().flex().gap(px(6.0)).child(sync).child(out).into_any_element(),
-            )
-        } else {
-            self.button_row(
-                "sc-in",
-                "SoundCloud",
-                Some("Connect to sync your likes and playlists."),
-                "Connect",
-                |this, w, cx| this.open_modal(super::ModalKind::SignIn, w, cx),
-                cx,
-            )
-        };
-        let tools = self.state.read(cx).sys.tools.clone();
-        let (tools_desc, tools_btn) = match &tools {
-            None => ("Checking…".to_string(), None),
-            Some(t) if t.downloading => (format!("Downloading yt-dlp… {}%", t.percent), None),
-            Some(t) => match (&t.ytdlp, &t.error) {
-                (_, Some(e)) => (format!("Download failed: {e}"), Some("Try again")),
-                (Some(path), None) => (format!("Installed · {path}"), Some("Update")),
-                (None, None) => ("Needed for some YouTube songs and downloads.".to_string(), Some("Download")),
-            },
-        };
-        let tools_ctl = match tools_btn {
-            Some(label) => self
-                .button("ytdlp", Some(IconName::Download), Some(label.into()), Kind::OnRaised, 32.0, cx)
-                .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.install_ytdlp(cx))))
-                .into_any_element(),
-            None => div().into_any_element(),
-        };
-        let yt = vec![
-            self.row("yt-dlp", Some(&tools_desc), tools_ctl),
-            self.toggle_row(
-                "album-ver",
-                "Album version of music videos",
-                Some("Play the album recording instead of the video's audio when there is one."),
-                |p| p.album_version,
-                |p, v| p.album_version = v,
-                cx,
-            ),
-        ];
-        let discord = vec![self.toggle_row(
-            "discord",
-            "Discord status",
-            Some("Show what you are listening to on Discord."),
-            |p| p.discord_rpc,
-            |p, v| p.discord_rpc = v,
-            cx,
-        )];
-        let imports = vec![self.button_row(
-            "import",
-            "Import playlists",
-            Some("From Spotify, YouTube, YouTube Music, SoundCloud or Apple Music."),
-            "Import",
-            |this, w, cx| this.run(Cmd::ImportPlaylist, w, cx),
-            cx,
-        )];
-        vec![
-            self.group("Accounts", vec![sc]),
-            self.group("YouTube", yt),
-            self.group("Discord", discord),
-            self.group("Imports", imports),
         ]
     }
 

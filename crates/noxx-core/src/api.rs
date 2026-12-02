@@ -189,6 +189,13 @@ impl SoundCloudApi {
         let c = self.0.clone();
         self.0.run(async move { c.sync_likes_inner().await }).await.map_err(err)
     }
+
+    /// When the likes were last read from SoundCloud (on launch, every 30 minutes, or
+    /// `sync_likes`); `None` until the first sync of this run.
+    pub fn last_sync(&self) -> Option<std::time::SystemTime> {
+        let ms = self.0.likes_synced_at.load(std::sync::atomic::Ordering::Relaxed);
+        (ms > 0).then(|| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms))
+    }
 }
 
 // ====================================================================== library

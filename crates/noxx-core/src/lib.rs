@@ -69,6 +69,8 @@ pub struct Core {
     pub(crate) sc: Arc<SoundCloud>,
     pub(crate) lib: Mutex<Library>,
     pub(crate) sync_lock: tokio::sync::Mutex<()>,
+    /// When the SoundCloud likes were last read (unix ms; 0 = not yet this run).
+    pub(crate) likes_synced_at: std::sync::atomic::AtomicU64,
     pub(crate) settings: settings::SettingsState,
     pub(crate) prefs: prefs::PrefsState,
     pub(crate) yt: &'static features::youtube::Yt,
@@ -119,6 +121,7 @@ impl Core {
             sc: Arc::new(SoundCloud::new(data_dir.clone())),
             lib: Mutex::new(Library::load(&data_dir)),
             sync_lock: tokio::sync::Mutex::new(()),
+            likes_synced_at: Default::default(),
             settings: settings::SettingsState::load(&data_dir),
             prefs: prefs::PrefsState::load(&data_dir),
             yt: features::youtube::Yt::global(),
@@ -215,6 +218,11 @@ impl Core {
         }
         let _guard = self.sync_lock.lock().await;
         let liked = self.sc.liked_tracks(MAX_LIKES).await?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        self.likes_synced_at.store(now, std::sync::atomic::Ordering::Relaxed);
         if liked.is_empty() {
             // Never wipe synced likes on an empty answer.
             return Ok(SyncResult { added: 0, removed: 0, changed: false });

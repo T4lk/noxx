@@ -39,7 +39,7 @@ Research notes the port is based on: `docs/port/backend.md`, `docs/port/ui.md`, 
 | Lyrics (LRCLIB, translation) | ✅ |
 | Discover, mixes, radio / My Wave sources (APIs still return `serde_json::Value` for the big page shapes) | 🟡 |
 | Imports: Spotify (guest, web, PKCE), Apple Music, SoundCloud/YouTube links, matcher | ✅ |
-| Spotify Liked songs via `sp_dc` webview sign-in (pasting `sp_dc` works; in-app sign-in stub) | ⏸ |
+| Spotify Liked songs via `sp_dc` sign-in: pasting `sp_dc` works and is in the UI (Settings > Integrations > Spotify account: Open Spotify, Sign in = paste the cookie, Sign out, Import Liked songs, expired/unknown check on open and 20 s after start); the in-app webview sign-in stays a stub | 🟡 |
 | Discord Rich Presence (one IPC worker per process, kept process-wide on purpose) | ✅ |
 | Settings (backend flags + `prefs.json` for former localStorage prefs, debounced save, session 20 back / 500 ahead) | ✅ |
 | Updater (minisign `latest.json`; check + download returns the verified file path; installing is the app's job) | ✅ |
@@ -84,6 +84,7 @@ Research notes the port is based on: `docs/port/backend.md`, `docs/port/ui.md`, 
 | Queue panel: reorder, remove, play next | 🟡 |
 | Context menus, toasts, modals | 🟡 |
 | Settings: all tabs from `docs/port/ui.md` §5 | 🟡 |
+| Settings > Integrations: SoundCloud card (name + avatar, "Session expired, sign in again" + Sign in when expired/unknown, Sync likes with result toast, last synced time, Reconnect, Disconnect), Spotify account, YouTube (yt-dlp status/download, album version), Discord + customize, Import playlists rows (Spotify, YouTube, YouTube Music, SoundCloud, Apple Music → the link import modal). Not yet: the Spotify top-bar pill, the import dialog's Spotify tabs (export files, developer app / PKCE sign-in) and Apple Music export files | 🟡 |
 | Sound settings UI: EQ, effects, tempo/pitch, presets, crossfade, sleep timer | 🟡 |
 | Looks: accent colour (HSL), album auto-colour, card opacity, glow, darken, banner/background image | 🟡 |
 | Background video | ⏸ |
@@ -99,7 +100,7 @@ Research notes the port is based on: `docs/port/backend.md`, `docs/port/ui.md`, 
 | Taskbar thumbnail buttons (Windows) (`system::thumbbar`) | 🟡 |
 | Mini player window (record / wavy cover, progress ring, visualizer) | ⬜ |
 | Keep screen awake (`system::keepawake`; module done), pause on headphone disconnect (not started) | 🟡 |
-| Discord status in UI | ⬜ |
+| Discord status in UI: Settings > Integrations on/off with live status (connected as X · showing Y / error · retrying), Customize Discord status (listening to, lines, big image, hover text, logo badge, time, listen button, extra button, show while paused, reset). Not yet: the live preview card | 🟡 |
 | Updater UI | ⬜ |
 | JS plugins, CSS editor | ✖ |
 | Android | ⏸ |

@@ -36,6 +36,8 @@ pub enum BackendEvent {
     Toast(String),
     /// The mixes were remade: Home and Discover reload.
     MixesChanged,
+    /// Discord Rich Presence connected, dropped or shows another song.
+    Discord(crate::integrations::DiscordInfo),
 }
 
 /// What the views need from the rest of noxx. Queries return futures;
@@ -118,6 +120,37 @@ pub trait Backend: 'static {
     fn check_update(&self) -> Fut<crate::prefs_bridge::UpdateCheck> {
         Box::pin(async { Err(anyhow::anyhow!("Not available")) })
     }
+
+    // ---- integrations (crate::integrations)
+    /// Spotify sign-in state; `check` asks Spotify whether it still works.
+    fn spotify(&self, _check: bool) -> Fut<crate::integrations::SpotifyInfo> {
+        Box::pin(async { Err(anyhow::anyhow!("Spotify isn't available")) })
+    }
+    /// Signs in to Spotify with a pasted `sp_dc` cookie value.
+    fn spotify_cookie(&self, _sp_dc: String) -> Fut<crate::integrations::SpotifyInfo> {
+        Box::pin(async { Err(anyhow::anyhow!("Spotify isn't available")) })
+    }
+    fn spotify_sign_out(&self) -> Fut<crate::integrations::SpotifyInfo> {
+        Box::pin(async { Err(anyhow::anyhow!("Spotify isn't available")) })
+    }
+    /// The Spotify account's Liked songs, matched and saved as a new playlist.
+    fn import_spotify_likes(&self) -> Fut<PlaylistCard> {
+        Box::pin(async { Err(anyhow::anyhow!("Spotify isn't available")) })
+    }
+    /// Reads the SoundCloud likes now.
+    fn sync_likes(&self) -> Fut<crate::integrations::LikesSync> {
+        Box::pin(async { Err(anyhow::anyhow!("Not available")) })
+    }
+    fn likes_synced_at(&self) -> Option<std::time::SystemTime> {
+        None
+    }
+    /// Discord Rich Presence status and look.
+    fn discord(&self) -> Option<(crate::integrations::DiscordInfo, crate::integrations::DiscordConfig)> {
+        None
+    }
+    fn set_discord_config(&self, _cfg: crate::integrations::DiscordConfig) -> Fut<crate::integrations::DiscordConfig> {
+        Box::pin(async { Err(anyhow::anyhow!("Not available")) })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -189,6 +222,8 @@ pub struct AppState {
     sound_now: Option<SoundPrefs>,
     /// Cache, yt-dlp, update and output device info for Settings.
     pub sys: crate::prefs_bridge::SysInfo,
+    /// Spotify, Discord and likes-sync state for Settings > Integrations.
+    pub integrations: crate::integrations::Integrations,
     /// The restored session's song is shown but not loaded: the first play loads it.
     session_pending: bool,
     search_seq: u64,
@@ -232,6 +267,7 @@ impl AppState {
             sound_tween: None,
             sound_now: None,
             sys: Default::default(),
+            integrations: Default::default(),
             session_pending,
             search_seq: 0,
             refilling: false,
@@ -259,6 +295,7 @@ impl AppState {
             s.account = a;
             cx.notify();
         });
+        self.check_spotify_later(cx);
         // Sleep timer ticker.
         cx.spawn(async move |this, cx| {
             loop {
@@ -1273,6 +1310,7 @@ impl AppState {
                 self.load_home(cx);
                 self.load_discover(cx);
             }
+            BackendEvent::Discord(d) => self.on_discord(d, cx),
         }
     }
 }

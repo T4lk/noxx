@@ -119,6 +119,11 @@ pub enum ModalKind {
     RenamePlaylist(String, String),
     /// Delete a local playlist (id, name).
     DeletePlaylist(String, String),
+    /// Paste the Spotify `sp_dc` cookie (masked input).
+    SpotifySignIn,
+    SpotifySignOut,
+    /// Edit one Discord status text.
+    DiscordText(crate::integrations::DiscordField),
 }
 
 pub struct Modal {
@@ -382,19 +387,31 @@ impl NoxxApp {
             ModalKind::CreatePlaylist(_) => ("", "My playlist"),
             ModalKind::ImportPlaylist => ("", "https://soundcloud.com/… or a Spotify / YouTube link"),
             ModalKind::RenamePlaylist(_, name) => (name.as_str(), "Playlist name"),
+            ModalKind::SpotifySignIn => ("", "sp_dc cookie value"),
             _ => ("", ""),
         };
-        let (value, placeholder) = (value.to_string(), placeholder.to_string());
+        let (mut value, mut placeholder) = (value.to_string(), placeholder.to_string());
+        if let ModalKind::DiscordText(f) = &kind {
+            let cfg = self.state.read(cx).integrations.discord_cfg.clone().unwrap_or_default();
+            value = f.get(&cfg).to_string();
+            placeholder = f.labels().2.to_string();
+        }
         let has_input = matches!(
             kind,
-            ModalKind::CreatePlaylist(_) | ModalKind::ImportPlaylist | ModalKind::RenamePlaylist(..)
+            ModalKind::CreatePlaylist(_)
+                | ModalKind::ImportPlaylist
+                | ModalKind::RenamePlaylist(..)
+                | ModalKind::SpotifySignIn
+                | ModalKind::DiscordText(_)
         );
+        let masked = matches!(kind, ModalKind::SpotifySignIn);
         self.modal = Some(Modal {
             kind,
             epoch: self.modal_seq,
         });
         if has_input {
             self.modal_input.update(cx, |s, cx| {
+                s.set_masked(masked, window, cx);
                 s.set_value(value.clone(), window, cx);
                 s.set_placeholder(placeholder.clone(), window, cx);
             });
@@ -405,6 +422,10 @@ impl NoxxApp {
     }
 
     pub fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.modal.as_ref().map(|m| &m.kind), Some(ModalKind::SpotifySignIn)) {
+            // Don't keep a pasted sign-in cookie around in the shared input.
+            self.modal_input.update(cx, |s, cx| s.set_value("", window, cx));
+        }
         self.modal = None;
         self.rebinding = None;
         window.focus(&self.focus, cx);
@@ -437,6 +458,18 @@ impl NoxxApp {
                 if self.route == super::Route::Playlist(id) {
                     self.go_back(cx);
                 }
+            }
+            ModalKind::SpotifySignIn => {
+                if text.is_empty() {
+                    self.modal = Some(m);
+                    return;
+                }
+                self.modal_input.update(cx, |s, cx| s.set_value("", window, cx));
+                self.state.update(cx, |s, cx| s.spotify_sign_in(text, cx));
+            }
+            ModalKind::SpotifySignOut => self.state.update(cx, |s, cx| s.spotify_sign_out(cx)),
+            ModalKind::DiscordText(f) => {
+                self.state.update(cx, |s, cx| s.set_discord_config(|c| f.set(c, text), cx));
             }
             ModalKind::Shortcuts => {}
         }
@@ -488,6 +521,27 @@ impl NoxxApp {
                 false,
                 420.0,
             ),
+            ModalKind::SpotifySignIn => (
+                "Sign in to Spotify",
+                Some(
+                    "noxx can't show Spotify's sign-in page inside the app yet. Sign in at open.spotify.com                      in your browser, copy the value of its sp_dc cookie (developer tools → Application →                      Cookies) and paste it here. noxx keeps it in its data folder to read your Liked songs."
+                        .to_string(),
+                ),
+                Some("Sign in"),
+                true,
+                480.0,
+            ),
+            ModalKind::SpotifySignOut => (
+                "Sign out of Spotify",
+                Some("noxx forgets your Spotify sign-in. Playlists you already imported stay.".to_string()),
+                Some("Sign out"),
+                false,
+                420.0,
+            ),
+            ModalKind::DiscordText(f) => {
+                let (title, desc, _) = f.labels();
+                (title, Some(desc.to_string()), Some("Save"), true, 440.0)
+            }
         };
         let shortcuts = matches!(m.kind, ModalKind::Shortcuts);
         let mut panel = div()

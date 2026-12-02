@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 
 #[path = "core_player.rs"]
 mod player;
+mod accounts;
 mod browse;
 
 pub struct CoreBackend {
@@ -313,6 +314,7 @@ impl CoreBackend {
                     }
                     CoreEvent::MixesUpdated(Err(e)) => BackendEvent::Toast(format!("Mixes: {e}")),
                     CoreEvent::MixesUpdated(Ok(_)) => BackendEvent::MixesChanged,
+                    CoreEvent::DiscordStatus(st) => BackendEvent::Discord((&st).into()),
                     _ => continue,
                 };
                 if tx.send(out).is_err() {
@@ -369,6 +371,40 @@ impl Backend for CoreBackend {
 
     fn check_update(&self) -> Fut<crate::prefs_bridge::UpdateCheck> {
         crate::prefs_bridge::check_update(&self.core)
+    }
+
+    // ---- integrations (accounts.rs)
+
+    fn spotify(&self, check: bool) -> Fut<crate::integrations::SpotifyInfo> {
+        self.task(accounts::spotify(self.core.clone(), check))
+    }
+
+    fn spotify_cookie(&self, sp_dc: String) -> Fut<crate::integrations::SpotifyInfo> {
+        self.task(accounts::spotify_cookie(self.core.clone(), sp_dc))
+    }
+
+    fn spotify_sign_out(&self) -> Fut<crate::integrations::SpotifyInfo> {
+        self.task(accounts::spotify_sign_out(self.core.clone()))
+    }
+
+    fn import_spotify_likes(&self) -> Fut<PlaylistCard> {
+        self.task(accounts::import_spotify_likes(self.core.clone()))
+    }
+
+    fn sync_likes(&self) -> Fut<crate::integrations::LikesSync> {
+        self.task(accounts::sync_likes(self.core.clone()))
+    }
+
+    fn likes_synced_at(&self) -> Option<std::time::SystemTime> {
+        self.core.soundcloud().last_sync()
+    }
+
+    fn discord(&self) -> Option<(crate::integrations::DiscordInfo, crate::integrations::DiscordConfig)> {
+        Some(accounts::discord(&self.core))
+    }
+
+    fn set_discord_config(&self, cfg: crate::integrations::DiscordConfig) -> Fut<crate::integrations::DiscordConfig> {
+        self.task(accounts::set_discord_config(self.core.clone(), cfg))
     }
 
     fn account(&self) -> Fut<AccountInfo> {

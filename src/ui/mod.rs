@@ -10,6 +10,7 @@ mod discover;
 pub mod glow;
 mod home;
 pub mod images;
+mod integrations;
 mod library;
 mod lyrics_view;
 mod nowplaying;
