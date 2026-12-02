@@ -1,51 +1,28 @@
 //! Settings > Integrations (the Tauri app's integrations tab: `app.js` SoundCloud card,
-//! `imports.js` Spotify account + import rows, `youtube.js`, `discord.js`).
+//! `discord.js` status and its customisation, `youtube.js`, `imports.js` Spotify
+//! account + import rows). Row order and text: `settings/catalog.rs`.
 
+use super::settings::{Act, Ctl, Ctls};
 use super::widgets::{Kind, avatar};
 use super::{Cmd, ModalKind, NoxxApp};
 use crate::integrations::{DiscordConfig, DiscordField, SpotifyState, ago};
-use crate::theme::*;
 #[allow(unused_imports)]
 use crate::theme::{px, rx, tx};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use std::rc::Rc;
+use std::time::Duration;
 
 const SPOTIFY_WEB: &str = "https://open.spotify.com/";
 
 impl NoxxApp {
-    /// A picture, the name and a status line, then the buttons (the Tauri `.set-card`).
-    fn account_row(&self, picture: Option<&str>, title: &str, desc: &str, warn: bool, control: AnyElement) -> AnyElement {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(14.0))
-            .child(avatar(picture, 40.0))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.0))
-                    .child(div().text_size(tx(14.5)).font_weight(FontWeight::SEMIBOLD).child(title.to_string()))
-                    .child(
-                        div()
-                            .text_size(tx(12.5))
-                            .line_height(tx(18.0))
-                            .text_color(if warn { c(WARN) } else { c(DIM) })
-                            .child(desc.to_string()),
-                    ),
-            )
-            .child(control)
-            .into_any_element()
-    }
-
     fn buttons(items: Vec<Stateful<Div>>) -> AnyElement {
         div().flex().flex_wrap().justify_end().gap(px(6.0)).children(items).into_any_element()
     }
 
-    fn soundcloud_rows(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn soundcloud_ctl(&mut self, cx: &mut Context<Self>) -> Ctl {
         let st = self.state.read(cx);
         let acct = st.account.clone();
         let (syncing, last) = (st.integrations.sc_syncing, st.integrations.sc_last_sync);
@@ -57,65 +34,48 @@ impl NoxxApp {
             this.button("sc-out", Some(IconName::LogOut), Some("Disconnect".into()), Kind::OnRaised, 32.0, cx)
                 .on_click(cx.listener(|this, _, w, cx| this.run(Cmd::SignOut, w, cx)))
         };
-        let row = if !acct.signed_in {
+        if !acct.signed_in {
             let b = sign_in(self, "Connect", Kind::Accent, cx);
-            self.account_row(None, "Not connected", "Connect to bring in your likes and playlists.", false, Self::buttons(vec![b]))
+            Ctl::right(Self::buttons(vec![b])).desc("Not connected. Connect to bring in your likes and playlists.").lead(avatar(None, 40.0))
         } else if acct.expired || acct.name.is_none() {
             // Expired, or a session whose account we couldn't read: no empty name.
-            let b = sign_in(self, "Sign in", Kind::Accent, cx);
+            let b = sign_in(self, "Reconnect", Kind::Accent, cx);
             let o = out(self, cx);
-            self.account_row(
-                acct.avatar.as_deref(),
-                acct.name.as_deref().unwrap_or("SoundCloud"),
-                "Session expired, sign in again",
-                true,
-                Self::buttons(vec![b, o]),
-            )
+            let who = acct.name.clone().unwrap_or_else(|| "SoundCloud".into());
+            Ctl::right(Self::buttons(vec![b, o]))
+                .desc(format!("{who} · Session expired. Reconnect to load private playlists and likes."))
+                .warn(true)
+                .lead(avatar(acct.avatar.as_deref(), 40.0))
         } else {
             let sync = self
-                .button(
-                    "sc-sync",
-                    Some(IconName::RefreshCw),
-                    Some(if syncing { "Syncing…" } else { "Sync likes" }.into()),
-                    Kind::OnRaised,
-                    32.0,
-                    cx,
-                )
+                .button("sc-sync", Some(IconName::RefreshCw), Some(if syncing { "Syncing…" } else { "Sync likes" }.into()), Kind::OnRaised, 32.0, cx)
                 .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.sync_likes(cx))));
             let again = sign_in(self, "Reconnect", Kind::OnRaised, cx);
             let o = out(self, cx);
+            let who = acct.name.clone().unwrap_or_default();
             let desc = match last {
-                Some(t) => format!("Connected. Likes sync on launch and every 30 minutes · last synced {}", ago(t)),
-                None => "Connected. Likes sync on launch and every 30 minutes.".to_string(),
+                Some(t) => format!("{who} · Connected. Likes sync on launch and every 30 minutes · last synced {}", ago(t)),
+                None => format!("{who} · Connected. Likes sync on launch and every 30 minutes."),
             };
-            self.account_row(acct.avatar.as_deref(), acct.name.as_deref().unwrap_or("SoundCloud"), &desc, false, Self::buttons(vec![sync, again, o]))
-        };
-        vec![row]
+            Ctl::right(Self::buttons(vec![sync, again, o])).desc(desc).lead(avatar(acct.avatar.as_deref(), 40.0))
+        }
     }
 
-    fn spotify_rows(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn spotify_ctl(&mut self, cx: &mut Context<Self>) -> Ctl {
         let it = self.state.read(cx).integrations.clone();
         let Some(sp) = it.spotify.clone() else {
-            let desc = if it.loaded { "Checking…" } else { "" };
-            return vec![self.account_row(None, "Spotify", desc, false, div().into_any_element())];
+            return Ctl::text().desc(if it.loaded { "Checking…" } else { "" }).lead(avatar(None, 40.0));
         };
         let desc = if it.spotify_busy {
             "Checking your Spotify sign-in…".to_string()
         } else if sp.signed_in() {
-            format!("{} · Liked songs can be imported", sp.text())
+            format!("{}{} · Liked songs can be imported", sp.name.as_deref().map(|n| format!("{n} · ")).unwrap_or_default(), sp.text())
         } else {
             sp.text()
         };
         let control = if sp.signed_in() {
             let import = self
-                .button(
-                    "sp-likes",
-                    Some(IconName::Heart),
-                    Some(if it.importing_likes { "Importing…" } else { "Import Liked songs" }.into()),
-                    Kind::Accent,
-                    32.0,
-                    cx,
-                )
+                .button("sp-likes", Some(IconName::Heart), Some(if it.importing_likes { "Importing…" } else { "Import Liked songs" }.into()), Kind::Accent, 32.0, cx)
                 .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.import_spotify_likes(cx))));
             let out = self
                 .button("sp-out", Some(IconName::LogOut), Some("Sign out".into()), Kind::OnRaised, 32.0, cx)
@@ -137,196 +97,147 @@ impl NoxxApp {
             Self::buttons(vec![web, sign])
         };
         let picture = sp.signed_in().then(|| sp.avatar.clone()).flatten();
-        vec![self.account_row(
-            picture.as_deref(),
-            sp.name.as_deref().filter(|_| sp.signed_in()).unwrap_or("Spotify"),
-            &desc,
-            sp.state == SpotifyState::Expired,
-            control,
-        )]
+        Ctl::right(control).desc(desc).warn(sp.state == SpotifyState::Expired).lead(avatar(picture.as_deref(), 40.0))
     }
 
-    fn youtube_rows(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// yt-dlp: its status and the download button (Integrations › YouTube and
+    /// Storage › Required tools show the same thing).
+    pub(super) fn ytdlp_ctl(&mut self, key: &str, cx: &mut Context<Self>) -> Ctl {
         let tools = self.state.read(cx).sys.tools.clone();
-        let (tools_desc, tools_btn) = match &tools {
+        let (desc, label) = match &tools {
             None => ("Checking yt-dlp…".to_string(), None),
             Some(t) if t.downloading => (format!("Downloading yt-dlp… {}%", t.percent), None),
             Some(t) => match (&t.ytdlp, &t.error) {
                 (_, Some(e)) => (format!("yt-dlp download failed: {e}"), Some("Try again")),
                 (Some(path), None) => (format!("Direct streams, yt-dlp as fallback: {path}"), Some("Update")),
-                (None, None) => (
-                    "Direct streams. yt-dlp is not installed (only needed when YouTube blocks a direct stream).".to_string(),
-                    Some("Download yt-dlp"),
-                ),
+                (None, None) => ("Direct streams. yt-dlp is not installed (only needed when YouTube blocks a direct stream).".to_string(), Some("Download yt-dlp")),
             },
         };
-        let tools_ctl = match tools_btn {
-            Some(label) => self
-                .button("ytdlp", Some(IconName::Download), Some(label.into()), Kind::OnRaised, 32.0, cx)
-                .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.install_ytdlp(cx))))
-                .into_any_element(),
-            None => div().into_any_element(),
-        };
-        vec![
-            self.row("YouTube & YouTube Music", Some(&tools_desc), tools_ctl),
-            self.toggle_row(
-                "album-ver",
-                "Album version of music videos",
-                Some(
-                    "A YouTube music video plays the audio of its album track when YouTube Music has the same song \
-                     at the same length, so there are no intros or skits",
-                ),
-                |p| p.album_version,
-                |p, v| p.album_version = v,
-                cx,
-            ),
-        ]
+        match label {
+            Some(label) => {
+                let b = self
+                    .button(key.to_string(), Some(IconName::Download), Some(label.into()), Kind::OnRaised, 32.0, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.install_ytdlp(cx))));
+                Ctl::right(b).desc(desc)
+            }
+            None => Ctl::text().desc(desc),
+        }
     }
 
-    fn discord_rows(&mut self, cx: &mut Context<Self>) -> (Vec<AnyElement>, Vec<AnyElement>) {
-        let it = self.state.read(cx).integrations.clone();
-        let on = self.state.read(cx).prefs.discord_rpc;
-        let status = match &it.discord {
-            Some(d) if on => d.text(),
-            _ if on => "Connecting…".to_string(),
-            _ => "Show what you are listening to on Discord.".to_string(),
-        };
-        let main = vec![self.toggle_row("discord", "Discord Rich Presence", Some(&status), |p| p.discord_rpc, |p, v| p.discord_rpc = v, cx)];
+    fn discord_switch(&mut self, key: &str, on: bool, set: fn(&mut DiscordConfig, bool), cx: &mut Context<Self>) -> Ctl {
+        let act: Act = Rc::new(move |this, _, cx| this.state.update(cx, |s, cx| s.set_discord_config(|c| set(c, !on), cx)));
+        self.sw_act(key, on, act, cx)
+    }
 
+    fn discord_seg(&mut self, key: &str, list: &[(&'static str, &'static str)], cur: &str, set: fn(&mut DiscordConfig, String), cx: &mut Context<Self>) -> Ctl {
+        let cur = list.iter().find(|o| o.0 == cur).unwrap_or(&list[0]).0;
+        let seg = self.segmented(key, list, cur, move |this, v, _, cx| this.state.update(cx, |s, cx| s.set_discord_config(|c| set(c, v.to_string()), cx)), cx);
+        Ctl::right(seg)
+    }
+
+    /// An inline text field for a Discord status line (the switcher's
+    /// `text_field`), saved 300 ms after the last key (discord.js `save`).
+    fn discord_text(&mut self, f: DiscordField, cfg: &DiscordConfig, window: &mut Window, cx: &mut Context<Self>) -> Ctl {
+        let input = match self.settings_ui.texts.iter().find(|(k, _)| *k == f) {
+            Some((_, e)) => e.clone(),
+            None => {
+                let (_, _, placeholder) = f.labels();
+                let e = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+                let sub = cx.subscribe_in(&e, window, move |this: &mut Self, s, ev: &InputEvent, _, cx| {
+                    if !matches!(ev, InputEvent::Change) {
+                        return;
+                    }
+                    let typed = s.read(cx).value().to_string();
+                    let saved = this.state.read(cx).integrations.discord_cfg.clone().unwrap_or_default();
+                    if f.get(&saved) == typed {
+                        return;
+                    }
+                    let s = s.clone();
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(Duration::from_millis(300)).await;
+                        let _ = this.update(cx, |this, cx| {
+                            if s.read(cx).value() == typed.as_str() {
+                                this.state.update(cx, |st, cx| st.set_discord_config(|c| f.set(c, typed.clone()), cx));
+                            }
+                        });
+                    })
+                    .detach();
+                });
+                self.settings_ui.subs.push(sub);
+                self.settings_ui.texts.push((f, e.clone()));
+                e
+            }
+        };
+        // Follow the saved value (it loads late, and Reset changes it) unless
+        // the field is being typed in.
+        let now = f.get(cfg).to_string();
+        let focused = input.read(cx).focus_handle(cx).is_focused(window);
+        if !focused && input.read(cx).value() != now.as_str() {
+            input.update(cx, |s, cx| s.set_value(now.clone(), window, cx));
+        }
+        let typed = input.read(cx).value().to_string();
+        let invalid = f == DiscordField::CustomUrl && !typed.is_empty() && !typed.starts_with("https://");
+        Ctl::right(self.text_field(&input, 220.0, invalid, window, cx))
+    }
+
+    fn import_ctl(&mut self, key: &str, cx: &mut Context<Self>) -> Ctl {
+        let b = self
+            .button(key.to_string(), None, Some("Import".into()), Kind::Accent, 32.0, cx)
+            .on_click(cx.listener(|this, _, w, cx| this.run(Cmd::ImportPlaylist, w, cx)));
+        Ctl::right(b)
+    }
+
+    pub(super) fn integrations_ctls(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Ctls {
+        let it = self.state.read(cx).integrations.clone();
+        let mut m = Ctls::new();
+        m.insert("sc", self.soundcloud_ctl(cx));
+        {
+            let on = self.state.read(cx).prefs.discord_rpc;
+            let status = match &it.discord {
+                Some(d) if on => d.text(),
+                _ if on => "Connecting…".to_string(),
+                _ => "Show what you are listening to on Discord.".to_string(),
+            };
+            m.insert("discord", self.sw("discord", |p| p.discord_rpc, |p, v| p.discord_rpc = v, cx).desc(status));
+        }
         let cfg = it.discord_cfg.clone().unwrap_or_default();
-        let mut custom = Vec::new();
         const SHOWS: [(&str, &str); 3] = [("song", "Song name"), ("artist", "Artist name"), ("app", "noxx")];
         const IMAGE: [(&str, &str); 3] = [("cover", "Song cover"), ("logo", "noxx logo"), ("none", "None")];
         const TIME: [(&str, &str); 3] = [("progress", "Progress bar"), ("elapsed", "Time elapsed"), ("none", "Hidden")];
-        let pick = |list: &[(&'static str, &'static str)], v: &str| list.iter().find(|o| o.0 == v).unwrap_or(&list[0]).0;
-
-        let seg = self.segmented("dc-shows", &SHOWS, pick(&SHOWS, &cfg.status_shows), |this, v, _, cx| {
-            this.state.update(cx, |s, cx| s.set_discord_config(|c| c.status_shows = v.to_string(), cx))
-        }, cx);
-        custom.push(self.row("Listening to…", Some("What follows your name in the member list and DMs"), seg.into_any_element()));
-        custom.push(self.discord_text_row(DiscordField::Line1, &cfg, cx));
-        custom.push(self.discord_text_row(DiscordField::Line2, &cfg, cx));
-        let seg = self.segmented("dc-image", &IMAGE, pick(&IMAGE, &cfg.large_image), |this, v, _, cx| {
-            this.state.update(cx, |s, cx| s.set_discord_config(|c| c.large_image = v.to_string(), cx))
-        }, cx);
-        custom.push(self.row("Big image", None, seg.into_any_element()));
-        custom.push(self.discord_text_row(DiscordField::LargeText, &cfg, cx));
-        custom.push(self.discord_switch("dc-logo", "noxx logo on the cover", Some("Small badge in the corner of the cover"), cfg.small_logo, |c, v| c.small_logo = v, cx));
-        let seg = self.segmented("dc-time", &TIME, pick(&TIME, &cfg.time), |this, v, _, cx| {
-            this.state.update(cx, |s, cx| s.set_discord_config(|c| c.time = v.to_string(), cx))
-        }, cx);
-        custom.push(self.row("Time", None, seg.into_any_element()));
-        custom.push(self.discord_switch(
-            "dc-listen",
-            "Listen button",
-            Some("\"Listen on SoundCloud / YouTube\" opens the song"),
-            cfg.listen_button,
-            |c, v| c.listen_button = v,
-            cx,
-        ));
-        custom.push(self.discord_text_row(DiscordField::CustomLabel, &cfg, cx));
-        custom.push(self.discord_text_row(DiscordField::CustomUrl, &cfg, cx));
-        custom.push(self.discord_switch(
-            "dc-paused",
-            "Show while paused",
-            Some("Keep the song on your profile when paused, with a Paused badge"),
-            cfg.show_paused,
-            |c, v| c.show_paused = v,
-            cx,
-        ));
-        custom.push(self.button_row(
+        m.insert("dc-shows", self.discord_seg("dc-shows", &SHOWS, &cfg.status_shows, |c, v| c.status_shows = v, cx));
+        m.insert("dc-line1", self.discord_text(DiscordField::Line1, &cfg, window, cx));
+        m.insert("dc-line2", self.discord_text(DiscordField::Line2, &cfg, window, cx));
+        m.insert("dc-image", self.discord_seg("dc-image", &IMAGE, &cfg.large_image, |c, v| c.large_image = v, cx));
+        m.insert("dc-large-text", self.discord_text(DiscordField::LargeText, &cfg, window, cx));
+        m.insert("dc-logo", self.discord_switch("dc-logo", cfg.small_logo, |c, v| c.small_logo = v, cx));
+        m.insert("dc-time", self.discord_seg("dc-time", &TIME, &cfg.time, |c, v| c.time = v, cx));
+        m.insert("dc-listen", self.discord_switch("dc-listen", cfg.listen_button, |c, v| c.listen_button = v, cx));
+        m.insert("dc-custom-label", self.discord_text(DiscordField::CustomLabel, &cfg, window, cx));
+        m.insert("dc-custom-url", self.discord_text(DiscordField::CustomUrl, &cfg, window, cx));
+        m.insert("dc-paused", self.discord_switch("dc-paused", cfg.show_paused, |c, v| c.show_paused = v, cx));
+        m.insert(
             "dc-reset",
-            "Reset",
-            Some("Song name, artist, cover and progress bar"),
-            "Reset",
-            |this, _, cx| this.state.update(cx, |s, cx| s.set_discord_config(|c| *c = DiscordConfig::default(), cx)),
-            cx,
-        ));
-        (main, custom)
-    }
-
-    fn discord_switch(
-        &mut self,
-        key: &str,
-        title: &str,
-        desc: Option<&str>,
-        on: bool,
-        set: fn(&mut DiscordConfig, bool),
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let sw = self.toggle(key, on);
-        let el = self.row(title, desc, sw);
-        div()
-            .id(SharedString::from(format!("{key}-row")))
-            .cursor_pointer()
-            .child(el)
-            .on_click(cx.listener(move |this, _, _, cx| this.state.update(cx, |s, cx| s.set_discord_config(|c| set(c, !on), cx))))
-            .into_any_element()
-    }
-
-    fn discord_text_row(&mut self, f: DiscordField, cfg: &DiscordConfig, cx: &mut Context<Self>) -> AnyElement {
-        let (title, desc, _) = f.labels();
-        let now = f.get(cfg);
-        let value = if now.is_empty() { "Empty".to_string() } else { now.to_string() };
-        let edit = self
-            .button(format!("dc-edit-{f:?}"), None, Some("Edit".into()), Kind::OnRaised, 30.0, cx)
-            .on_click(cx.listener(move |this, _, w, cx| this.open_modal(ModalKind::DiscordText(f), w, cx)));
-        let control = div()
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .max_w(px(200.0))
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .text_size(tx(13.0))
-                    .text_color(if now.is_empty() { c(MUTE) } else { c(DIM) })
-                    .child(value),
-            )
-            .child(edit)
-            .into_any_element();
-        self.row(title, Some(desc), control)
-    }
-
-    fn import_rows(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let sp = self.state.read(cx).integrations.spotify.clone();
-        let sp_desc = match &sp {
-            Some(s) if s.signed_in() => format!("{}: playlists by link, plus your Liked songs", s.text()),
-            Some(s) if s.app_connected => "Developer app connected: playlists import in full, plus your liked songs".to_string(),
-            _ => "Playlists, albums and tracks by link, or sign in above for your Liked songs".to_string(),
-        };
-        let rows: [(&str, &str, String); 5] = [
-            ("imp-spotify", "Spotify", sp_desc),
-            ("imp-youtube", "YouTube", "Import playlists from YouTube".into()),
-            ("imp-ytmusic", "YouTube Music", "Import playlists from YouTube Music".into()),
-            ("imp-soundcloud", "SoundCloud", "Import any public SoundCloud playlist by link".into()),
-            ("imp-apple", "Apple Music", "Playlists and albums by link".into()),
-        ];
-        rows.into_iter()
-            .map(|(key, title, desc)| {
-                let b = self
-                    .button(key, None, Some("Import".into()), Kind::Accent, 32.0, cx)
-                    .on_click(cx.listener(|this, _, w, cx| this.run(Cmd::ImportPlaylist, w, cx)));
-                self.row(title, Some(&desc), b.into_any_element())
-            })
-            .collect()
-    }
-
-    pub(super) fn integrations_tab(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let sc = self.soundcloud_rows(cx);
-        let sp = self.spotify_rows(cx);
-        let yt = self.youtube_rows(cx);
-        let (dc, dc_custom) = self.discord_rows(cx);
-        let imports = self.import_rows(cx);
-        vec![
-            self.group("SoundCloud", sc),
-            self.group("Spotify account", sp),
-            self.group("YouTube", yt),
-            self.group("Discord", dc),
-            self.group("Customize Discord status", dc_custom),
-            self.group("Import playlists", imports),
-        ]
+            self.btn("dc-reset", "Reset", |this, _, cx| this.state.update(cx, |s, cx| s.set_discord_config(|c| *c = DiscordConfig::default(), cx)), cx),
+        );
+        m.insert("yt-tools", self.ytdlp_ctl("ytdlp", cx));
+        m.insert("album-ver", self.sw("album-ver", |p| p.album_version, |p, v| p.album_version = v, cx));
+        m.insert("spotify", self.spotify_ctl(cx));
+        {
+            let sp_desc = match &it.spotify {
+                Some(s) if s.signed_in() => Some(format!("{}: playlists by link, plus your Liked songs", s.text())),
+                Some(s) if s.app_connected => Some("Developer app connected: playlists import in full, plus your liked songs".to_string()),
+                _ => None,
+            };
+            let mut c = self.import_ctl("imp-spotify", cx);
+            if let Some(d) = sp_desc {
+                c = c.desc(d);
+            }
+            m.insert("imp-spotify", c);
+        }
+        for key in ["imp-youtube", "imp-ytmusic", "imp-soundcloud", "imp-apple"] {
+            let c = self.import_ctl(key, cx);
+            m.insert(key, c);
+        }
+        m
     }
 }

@@ -1,7 +1,8 @@
-//! Settings > Sound (the Audio panel of fx.js as a settings tab): presets,
-//! speed and pitch, enhancer, effects, the equalizer with its response
-//! curve, crossfade and the sleep timer.
+//! Settings > Sound (the Audio panel of fx.js as a settings tab): enhancer,
+//! speed and pitch, effects, the equalizer with its response curve, the sleep
+//! timer and presets. Crossfade lives in Tracks, as in Tauri.
 
+use super::settings::{Ctl, Ctls};
 use super::widgets::Kind;
 use super::{Cmd, Layout, NoxxApp};
 use crate::app_state::Sleep;
@@ -52,93 +53,14 @@ pub fn eq_curve(bands: &[f32; 10], n: usize) -> Vec<f32> {
 }
 
 impl NoxxApp {
-    pub(super) fn sound_tab(&mut self, lay: Layout, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// The Sound tab's controls, by catalog row id. The rows follow the tabs
+    /// of Tauri's Audio panel (fx.js: Enhancer, Speed & Pitch, Audio FX,
+    /// Equalizer, Sleep, Presets), then the GPUI-only output device.
+    pub(super) fn sound_ctls(&mut self, lay: Layout, cx: &mut Context<Self>) -> Ctls {
         let st = self.state.read(cx);
         let s = st.prefs.sound.clone();
         let sleep = st.sleep;
-
-        // ---- presets
-        let mut chips = div().flex().flex_wrap().gap(px(8.0));
-        for (key, label) in SoundPrefs::PRESETS {
-            let on = s.preset == key;
-            chips = chips.child(
-                self.button(
-                    format!("preset-{key}"),
-                    None,
-                    Some(label.into()),
-                    if on { Kind::Accent } else { Kind::OnRaised },
-                    32.0,
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.set_prefs(cx, |p| p.sound.apply_preset(key)))),
-            );
-        }
-        let summary = s.summary();
-        let reset = self
-            .button("sound-reset", Some(IconName::RotateCcw), Some("Reset audio settings".into()), Kind::OnRaised, 32.0, cx)
-            .on_click(cx.listener(|this, _, _, cx| this.set_prefs(cx, |p| p.sound.apply_preset("default"))));
-        let presets = vec![
-            chips.into_any_element(),
-            self.row("Now", Some(&summary), reset.into_any_element()),
-        ];
-
-        // ---- speed and pitch
-        let tempo = vec![
-            self.slider_row(
-                "speed",
-                "Speed",
-                Some("Faster or slower, same pitch."),
-                Some(("0.5x", "2x")),
-                (0.5, 2.0, 0.05),
-                1.0,
-                |p| p.sound.speed,
-                |p, v| {
-                    p.sound.speed = v;
-                    p.sound.speed_pitch = 1.0;
-                    p.sound.pitch = 0.0;
-                },
-                |v| format!("{v:.2}x"),
-                cx,
-            ),
-            self.slider_row(
-                "speed-pitch",
-                "Speed and pitch",
-                Some("Like a tape: faster is higher."),
-                Some(("0.5x", "2x")),
-                (0.5, 2.0, 0.05),
-                1.0,
-                |p| p.sound.speed_pitch,
-                |p, v| {
-                    p.sound.speed_pitch = v;
-                    p.sound.speed = 1.0;
-                },
-                |v| format!("{v:.2}x"),
-                cx,
-            ),
-            self.slider_row(
-                "pitch",
-                "Pitch",
-                None,
-                Some(("−12", "+12")),
-                (-12.0, 12.0, 1.0),
-                0.0,
-                |p| p.sound.pitch,
-                |p, v| {
-                    p.sound.pitch = v;
-                    p.sound.speed = 1.0;
-                },
-                |v| format!("{v:+.0} st"),
-                cx,
-            ),
-            self.toggle_row(
-                "normalize",
-                "Normalize volume",
-                Some("Evens out loud and quiet songs."),
-                |p| p.sound.normalize,
-                |p, v| p.sound.normalize = v,
-                cx,
-            ),
-        ];
+        let mut m = Ctls::new();
 
         // ---- enhancer
         let engines = [
@@ -147,43 +69,81 @@ impl NoxxApp {
             (Enhancer::Fyro11, Enhancer::Fyro11.label()),
         ];
         let bipolar = |v: f32| format!("{v:+.0}");
-        let enhancer = vec![
-            self.toggle_row("hq", "High Quality enhancer", Some("Glue compression, gentle shelves and warmth."), |p| p.sound.enhancer_on, |p, v| p.sound.enhancer_on = v, cx),
-            self.seg_row("hq-engine", "Engine", None, &engines, |p| p.sound.enhancer, |p, v| p.sound.enhancer = v, cx),
-            self.slider_row("hq-vocal", "Vocal", None, None, (-50.0, 50.0, 1.0), 0.0, |p| p.sound.vocal, |p, v| p.sound.vocal = v, bipolar, cx),
-            self.slider_row("hq-air", "Air", None, None, (-50.0, 50.0, 1.0), 0.0, |p| p.sound.air, |p, v| p.sound.air = v, bipolar, cx),
-            self.slider_row("hq-bass", "Bass", None, None, (-50.0, 50.0, 1.0), 0.0, |p| p.sound.bass, |p, v| p.sound.bass = v, bipolar, cx),
-        ];
+        m.insert("hq", self.sw("hq", |p| p.sound.enhancer_on, |p, v| p.sound.enhancer_on = v, cx));
+        m.insert("hq-engine", self.seg("hq-engine", &engines, |p| p.sound.enhancer, |p, v| p.sound.enhancer = v, cx));
+        m.insert("hq-vocal", self.slide("hq-vocal", (-50.0, 50.0, 1.0), 0.0, None, |p| p.sound.vocal, |p, v| p.sound.vocal = v, bipolar, false, cx));
+        m.insert("hq-air", self.slide("hq-air", (-50.0, 50.0, 1.0), 0.0, None, |p| p.sound.air, |p, v| p.sound.air = v, bipolar, false, cx));
+        m.insert("hq-bass", self.slide("hq-bass", (-50.0, 50.0, 1.0), 0.0, None, |p| p.sound.bass, |p, v| p.sound.bass = v, bipolar, false, cx));
+        m.insert("normalize", self.sw("normalize", |p| p.sound.normalize, |p, v| p.sound.normalize = v, cx));
+
+        // ---- speed and pitch
+        m.insert(
+            "speed",
+            self.slide(
+                "speed",
+                (0.5, 2.0, 0.05),
+                1.0,
+                Some(("0.5x", "2x")),
+                |p| p.sound.speed,
+                |p, v| {
+                    p.sound.speed = v;
+                    p.sound.speed_pitch = 1.0;
+                    p.sound.pitch = 0.0;
+                },
+                |v| format!("{v:.2}x"),
+                false,
+                cx,
+            ),
+        );
+        m.insert(
+            "speed-pitch",
+            self.slide(
+                "speed-pitch",
+                (0.5, 2.0, 0.05),
+                1.0,
+                Some(("0.5x", "2x")),
+                |p| p.sound.speed_pitch,
+                |p, v| {
+                    p.sound.speed_pitch = v;
+                    p.sound.speed = 1.0;
+                },
+                |v| format!("{v:.2}x"),
+                false,
+                cx,
+            ),
+        );
+        m.insert(
+            "pitch",
+            self.slide(
+                "pitch",
+                (-12.0, 12.0, 1.0),
+                0.0,
+                Some(("−12", "+12")),
+                |p| p.sound.pitch,
+                |p, v| {
+                    p.sound.pitch = v;
+                    p.sound.speed = 1.0;
+                },
+                |v| format!("{v:+.0} st"),
+                false,
+                cx,
+            ),
+        );
 
         // ---- effects
         let pct = |v: f32| format!("{v:.0}%");
-        let effects = vec![
-            self.slider_row("fx-dist", "Distortion", None, None, (0.0, 100.0, 1.0), 0.0, |p| p.sound.distortion, |p, v| p.sound.distortion = v, pct, cx),
-            self.slider_row("fx-echo", "Echo", None, None, (0.0, 100.0, 1.0), 0.0, |p| p.sound.echo, |p, v| p.sound.echo = v, pct, cx),
-            self.slider_row("fx-reverb", "Reverb", None, None, (0.0, 100.0, 1.0), 0.0, |p| p.sound.reverb, |p, v| p.sound.reverb = v, pct, cx),
-        ];
+        m.insert("fx-reverb", self.slide("fx-reverb", (0.0, 100.0, 1.0), 0.0, None, |p| p.sound.reverb, |p, v| p.sound.reverb = v, pct, false, cx));
+        m.insert("fx-dist", self.slide("fx-dist", (0.0, 100.0, 1.0), 0.0, None, |p| p.sound.distortion, |p, v| p.sound.distortion = v, pct, false, cx));
+        m.insert("fx-echo", self.slide("fx-echo", (0.0, 100.0, 1.0), 0.0, None, |p| p.sound.echo, |p, v| p.sound.echo = v, pct, false, cx));
 
         // ---- equalizer: tone + 10 faders over a dB grid with the curve
-        let tone = vec![
-            self.slider_row("tone-low", "Low (200 Hz)", None, None, (-12.0, 12.0, 0.5), 0.0, |p| p.sound.tone[0], |p, v| p.sound.tone[0] = v, db, cx),
-            self.slider_row("tone-mid", "Mid (1 kHz)", None, None, (-12.0, 12.0, 0.5), 0.0, |p| p.sound.tone[1], |p, v| p.sound.tone[1] = v, db, cx),
-            self.slider_row("tone-high", "High (4 kHz)", None, None, (-12.0, 12.0, 0.5), 0.0, |p| p.sound.tone[2], |p, v| p.sound.tone[2] = v, db, cx),
-        ];
-        let eq = self.eq_panel(&s, (lay.content_w() - 220.0).max(360.0), cx);
+        m.insert("tone-low", self.slide("tone-low", (-12.0, 12.0, 0.5), 0.0, None, |p| p.sound.tone[0], |p, v| p.sound.tone[0] = v, db, false, cx));
+        m.insert("tone-mid", self.slide("tone-mid", (-12.0, 12.0, 0.5), 0.0, None, |p| p.sound.tone[1], |p, v| p.sound.tone[1] = v, db, false, cx));
+        m.insert("tone-high", self.slide("tone-high", (-12.0, 12.0, 0.5), 0.0, None, |p| p.sound.tone[2], |p, v| p.sound.tone[2] = v, db, false, cx));
+        let eq = self.eq_panel(&s, (lay.content_w() - 260.0).max(320.0), cx);
+        m.insert("eq", Ctl::under(eq));
 
-        // ---- crossfade + sleep
-        let xfade = vec![self.slider_row(
-            "s-xfade",
-            "Crossfade",
-            Some("Fades one song into the next."),
-            Some(("Off", "12 s")),
-            (0.0, 12.0, 1.0),
-            4.0,
-            |p| p.crossfade,
-            |p, v| p.crossfade = v,
-            |v| if v == 0.0 { "Off".into() } else { format!("{v:.0} s") },
-            cx,
-        )];
+        // ---- sleep
         let mut sleep_chips = div().flex().flex_wrap().gap(px(8.0));
         let left = match sleep {
             Some(Sleep::At(at)) => {
@@ -215,17 +175,29 @@ impl NoxxApp {
             })
             .detach();
         }
-        let sleep_rows = vec![self.row("Sleep timer", Some(&left), div().into_any_element()), sleep_chips.into_any_element()];
+        m.insert("sleep", Ctl::under(sleep_chips).desc(left));
+
+        // ---- presets
+        let mut chips = div().flex().flex_wrap().gap(px(8.0));
+        for (key, label) in SoundPrefs::PRESETS {
+            let on = s.preset == key;
+            chips = chips.child(
+                self.button(format!("preset-{key}"), None, Some(label.into()), if on { Kind::Accent } else { Kind::OnRaised }, 32.0, cx)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_prefs(cx, |p| p.sound.apply_preset(key)))),
+            );
+        }
+        m.insert("presets", Ctl::under(chips).desc(format!("Now: {}", s.summary())));
+        let reset = self
+            .button("sound-reset", Some(IconName::RotateCcw), Some("Reset".into()), Kind::OnRaised, 32.0, cx)
+            .on_click(cx.listener(|this, _, _, cx| this.set_prefs(cx, |p| p.sound.apply_preset("default"))));
+        m.insert("sound-reset", Ctl::right(reset));
 
         // ---- output device
         let (devices, current) = {
             let st = self.state.read(cx);
             (st.sys.devices.clone(), st.prefs.output_device.clone())
         };
-        let mut choices: Vec<(String, Cmd)> = vec![(
-            "System default".to_string(),
-            Cmd::Prefs(std::rc::Rc::new(|p: &mut Prefs| p.output_device = None)),
-        )];
+        let mut choices: Vec<(String, Cmd)> = vec![("System default".to_string(), Cmd::Prefs(std::rc::Rc::new(|p: &mut Prefs| p.output_device = None)))];
         for d in &devices {
             let name = d.clone();
             choices.push((d.clone(), Cmd::Prefs(std::rc::Rc::new(move |p: &mut Prefs| p.output_device = Some(name.clone())))));
@@ -235,20 +207,8 @@ impl NoxxApp {
             Some(d) => d.clone(),
             None => "System default".to_string(),
         };
-        let device_dd = self.dropdown("out-device", label, choices, 240.0, cx);
-        let output = vec![self.row("Output device", Some("Where noxx plays."), device_dd)];
-
-        vec![
-            self.group("Output", output),
-            self.group("Presets", presets),
-            self.group("Speed and pitch", tempo),
-            self.group("Enhancer", enhancer),
-            self.group("Audio effects", effects),
-            self.group("Tone", tone),
-            self.group("Equalizer", vec![eq]),
-            self.group("Crossfade", xfade),
-            self.group("Sleep", sleep_rows),
-        ]
+        m.insert("out-device", Ctl::right(self.dropdown("out-device", label, choices, 240.0, cx)));
+        m
     }
 
     fn eq_panel(&mut self, s: &SoundPrefs, width: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -324,7 +284,6 @@ impl NoxxApp {
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .child(div().text_size(tx(12.5)).text_color(c(DIM)).child("Drag a band. Double-click resets it."))
             .child(
                 div()
                     .flex()

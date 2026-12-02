@@ -39,11 +39,13 @@ pub struct GpuiOnly {
     pub output_device: Option<String>,
     /// Animation frame rate.
     pub frame_rate: FrameRate,
+    /// The last background picture (Settings › Theme › Background).
+    pub bg_media_last: Option<String>,
 }
 
 impl GpuiOnly {
     fn of(p: &Prefs) -> GpuiOnly {
-        GpuiOnly { output_device: p.output_device.clone(), frame_rate: p.frame_rate }
+        GpuiOnly { output_device: p.output_device.clone(), frame_rate: p.frame_rate, bg_media_last: p.bg_media_last.clone() }
     }
 }
 
@@ -486,7 +488,8 @@ pub fn to_gpui(c: &cp::Prefs, settings: &Settings, only: &GpuiOnly) -> Prefs {
         song_cache: c.song_cache,
         cache_limit_gb: d.cache_limit_gb,
         auto_likes: c.auto_likes,
-        auto_likes_max: if c.auto_likes_max == 0 { d.auto_likes_max } else { c.auto_likes_max },
+        // 0 = every liked song (Tauri downloads.js AUTO_LIMITS).
+        auto_likes_max: c.auto_likes_max,
         music_folder: None,
         download_folder: None,
         local_folders: Vec::new(),
@@ -505,6 +508,8 @@ pub fn to_gpui(c: &cp::Prefs, settings: &Settings, only: &GpuiOnly) -> Prefs {
         global_keys,
         output_device: only.output_device.clone(),
         frame_rate: only.frame_rate,
+        settings_tab: c.settings_cat.clone(),
+        bg_media_last: only.bg_media_last.clone(),
     }
 }
 
@@ -670,6 +675,7 @@ pub fn apply(p: &Prefs, c: &mut cp::Prefs) {
     c.song_cache = p.song_cache;
     c.auto_likes = p.auto_likes;
     c.auto_likes_max = p.auto_likes_max;
+    c.settings_cat = p.settings_tab.clone();
     c.albums = p.albums_in_search;
     c.home_ambient = p.home_ambient;
     c.my_wave = p.my_wave;

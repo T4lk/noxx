@@ -467,6 +467,26 @@ impl NoxxApp {
         set: impl Fn(&mut Self, f32, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.slider_with(key, value, lo, hi, step, reset, width, Rc::new(set), None, cx)
+    }
+
+    /// [`Self::slider`] with an optional `commit` run when the slider is let
+    /// go (the switcher's `slider_commit`): then `live` only previews while
+    /// held, and a double-click reset or the wheel commit straight away.
+    #[allow(clippy::too_many_arguments)]
+    pub fn slider_with(
+        &mut self,
+        key: &str,
+        value: f32,
+        lo: f32,
+        hi: f32,
+        step: f32,
+        reset: Option<f32>,
+        width: Option<f32>,
+        live: Rc<dyn Fn(&mut NoxxApp, f32, &mut Context<NoxxApp>)>,
+        commit: Option<Rc<dyn Fn(&mut NoxxApp, f32, &mut Context<NoxxApp>)>>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let k: SharedString = SharedString::from(key.to_string());
         let cell = self.cell(key);
         let held = self.drag.as_ref().is_some_and(|d| d.key == k);
@@ -474,8 +494,11 @@ impl NoxxApp {
         let frac = ((value - lo) / (hi - lo)).clamp(0.0, 1.0);
         let bipolar = lo < 0.0 && hi > 0.0;
         let zero = ((0.0 - lo) / (hi - lo)).clamp(0.0, 1.0);
-        let set: Rc<dyn Fn(&mut NoxxApp, f32, &mut Context<NoxxApp>)> = Rc::new(set);
+        // What a reset or a wheel step applies: the commit when there is one.
+        let set: Rc<dyn Fn(&mut NoxxApp, f32, &mut Context<NoxxApp>)> = commit.clone().unwrap_or_else(|| live.clone());
         let set2 = set.clone();
+        let live2 = live.clone();
+        let commit2 = commit.clone();
         let track_h = if hovered { 6.0 } else { 4.0 };
         let fill_col = if held { c(ACCENT) } else { c(TEXT).opacity(0.82) };
         let (fill_l, fill_w) = if bipolar {
@@ -519,8 +542,8 @@ impl NoxxApp {
                             hi,
                             step,
                             vertical: false,
-                            live: set2.clone(),
-                            commit: None,
+                            live: live2.clone(),
+                            commit: commit2.clone(),
                             last: value,
                         },
                         ev.position,

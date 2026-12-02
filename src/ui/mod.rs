@@ -208,6 +208,8 @@ pub struct NoxxApp {
     last_frame: Instant,
     /// The last settings tab (the sidebar's Settings reopens it).
     pub(crate) settings_tab: SettingsTab,
+    /// Settings search, row flash and the inline fields (settings/mod.rs).
+    pub(crate) settings_ui: settings::SettingsUi,
     /// My Wave coverflow: the card in the middle.
     pub(crate) wave_focus: usize,
     wave_wheel_at: Instant,
@@ -264,7 +266,7 @@ impl NoxxApp {
         ];
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let me = NoxxApp {
+        let mut me = NoxxApp {
             state,
             focus,
             route: Route::Home,
@@ -310,11 +312,13 @@ impl NoxxApp {
             last_frame: Instant::now(),
             fx: covers::CoverFx::default(),
             settings_tab: SettingsTab::Interface,
+            settings_ui: Default::default(),
             wave_focus: 0,
             wave_wheel_at: Instant::now(),
             _subs: subs,
         };
         let prefs = me.state.read(cx).prefs.clone();
+        me.settings_tab = settings::tab_from_id(&prefs.settings_tab);
         actions::bind_keys(&prefs, cx);
         me
     }

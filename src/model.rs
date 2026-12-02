@@ -842,6 +842,13 @@ pub struct Prefs {
     /// Animation frame rate (GPUI-only, gpui-prefs.json).
     #[serde(default)]
     pub frame_rate: FrameRate,
+    /// The settings tab open last (Tauri `settingsCat`: "interface", "theme" …).
+    #[serde(default)]
+    pub settings_tab: String,
+    /// The last background picture, kept while another background source is
+    /// picked so choosing Picture again brings it back (GPUI-only).
+    #[serde(default)]
+    pub bg_media_last: Option<String>,
 }
 
 impl Default for Prefs {
@@ -959,6 +966,8 @@ impl Default for Prefs {
             global_keys: HashMap::new(),
             output_device: None,
             frame_rate: FrameRate::Display,
+            settings_tab: String::new(),
+            bg_media_last: None,
         }
     }
 }

@@ -732,6 +732,46 @@ The workstreams are ordered by user impact. File overlap is kept small, and the 
 - Typing "album" in settings search lists rows 43, 65, 66, 20, 129, 101 and 46, and clicking one opens its tab with the row flashing.
 - The tab survives a restart.
 
+**Status (W1, `feat/w1-settings`): done, with one deliberate change of plan.**
+- The user found Tauri's grouping "thrown out kinda randomly", so rows are grouped by what you are trying to do, not by Tauri's sections; tabs and tab order stay Tauri's (Sound last as the Audio panel stand-in, no Plugins). Rows did move tab where that made a task whole (all background, glow and glass on Theme; layout, search, player bar, motion on Interface; playback, recommendations and lyrics on Tracks; Advanced keeps only system rows).
+- Theme › Background is one source choice, as in the switcher's Appearance › Background: None / Album glow / Mesh / Picture, mapped onto Tauri's `cover_bg`, `mesh`, `bg_media` (`catalog::set_bg_source`; leaving Picture keeps it in `bg_media_last`). Under it only the chosen source's sliders, then Blur (`bg_blur`) and Darken (`noxx_dim`) for any source. **W5:** the Blur slider is meant to blur whichever source is active, album glow and mesh included; `glow.rs` still applies `bg_blur` to the picture only.
+- Interface › Motion holds Animation frame rate and Reduce motion; Performance mode is its own group and says what it turns off (glow, blur, visualizers, cover shape motion, small hover transitions) and that it does not change the frame rate (`motion::frame_interval` never read `perf_mode`).
+- Every row has a short plain description of what it visibly does; none names another tab (tested).
+- Rows that need a parent are hidden on their tab until the parent is on and fade in (`motion::anim(FADE_MS)`); in search results they show greyed (0.4, no input) with a hint tooltip.
+- Ported from the switcher: `matches`/`highlighted`, cross-tab results with clickable headings, nav hit dots + 0.4 dim, "No settings match", open-and-flash a row (scrolled into view), `sw` switches, dropdown menu with a checked item, `text_field` (Discord text rows are inline now), sliders that apply on release.
+- Last tab is remembered through core `settings_cat` (Sound is not remembered).
+
+**Final structure (tab › group: rows; [x] = shown only while x is on).** Source of truth: `src/ui/settings/catalog.rs` `DEFS`.
+- Interface › Size and text: UI scale, Text size, Corner roundness, Panel opacity, Text opacity
+- Interface › Layout: Layout, Side bar, Docked layout, Show My files, Search bar position, Arrow cursor everywhere
+- Interface › Search: Search engine, Recent searches, Artists in results, Albums in results
+- Interface › Player bar: Shaped cover, Wave visualizer, Wavy progress bar, Progress bar knob, Progress bar track
+- Interface › Now playing panel: Cover style, Tint pages with the cover colour, Up next, About the artist, Credits
+- Interface › Full-screen karaoke: Visualizer without lyrics, Visualizer under lyrics, Visualizer opacity, smoothness, sensitivity
+- Interface › Mini player: Mini player, Where it opens, Cover, Visualizer, Open when noxx is minimized
+- Interface › Motion: Animation frame rate, Reduce motion
+- Interface › Performance: Performance mode
+- Theme › Colours: Theme mode, Palette style, Accent colour, Hue, Colour intensity [not Auto], Brightness [not Auto], Highlight buttons
+- Theme › Background: Background (None / Album glow / Mesh / Picture), Glow brightness [glow], Cover strength [glow], Mesh follows colour intensity [mesh], Mesh colour from the cover [mesh], Picture [picture], Picture opacity [picture], Blur [any], Darken [any]
+- Theme › Glass: Card opacity, Glass blur, See-through panels with a picture, Keep effects inside panels
+- Theme › Now playing glow: Glow behind the cover, Glow strength [glow on]
+- Banners › Banners: Show banners; In the right panel, Banner picture, Fit, Blur, Opacity, Fade [banners]
+- Tracks › Playback: Autoplay, Resume where you left off, Crossfade, Smooth preset changes, Keep sound settings
+- Tracks › Recommendations: Music sources, Songs you don't want to hear
+- Tracks › Home and Discover: My Wave, Glow behind My Wave, Jump back in
+- Tracks › Lyrics: Find lyrics online, Follow the song, Line animation, Animation speed, Highlight words as they are sung; Highlight style, Gradient softness [karaoke]; Translate lyrics; Translate to, Translate automatically [translate]
+- Tracks › Devices: Pause when headphones disconnect, Keep the PC awake while playing
+- Integrations › SoundCloud; Discord (Discord Rich Presence; Listening to, Top line, Second line, Big image, Image hover text, noxx logo, Time, Listen button, Extra button text/link, Show while paused, Reset status [discord]); YouTube (YouTube & YouTube Music, Album version of music videos); Spotify account; Import playlists (Spotify, YouTube, YouTube Music, SoundCloud, Apple Music)
+- Storage › Library; Liked songs offline (Keep liked songs downloaded, How many [on]); Song cache (Keep songs you play, Cache size [on], Cached songs); Folders (Music folders, Download folder, Offline library); Tools (yt-dlp)
+- Advanced › System: Minimize to tray on close, Capture media keys, Allow multiple instances
+- About › About (noxx, Keyboard shortcuts, Diagnostics); Updates
+- Custom themes › Colour themes
+- Sound › Enhancer (High Quality; Engine, Vocal clarity, High-end air, Bass depth [HQ]; Normalize volume); Speed and pitch; Audio effects; Equalizer; Sleep; Presets (Presets, Reset audio settings); Output
+
+**Rows that show but only store (W2 wires them):** Docked layout, Panel opacity, Text opacity, Tint pages, Highlight buttons, Pause when headphones disconnect, Keep liked songs downloaded (+ How many), See-through panels with a picture, Keep effects inside panels, automatic update check.
+
+**Rows still missing (no pref yet, W2):** Interface font; Compact / Hide engine buttons; search engine persistence; Now playing alignment, Now playing panel, Show next in queue; Mesh gradient brightness + Configure; Liked songs Status; Cached songs Show; Clear web cache; Offline library Clear; Download folder Open; Lyrics cache; Open logs folder; Memory; custom accent picker; volume gain; custom presets (Save current); Discord live preview; Plugins tab (left out on purpose); keyboard tab order / focus ring (switcher `KbFocus` not ported).
+
 ### W2: Make every stored-only and missing setting do what Tauri does (behaviour)
 
 **Files:**
