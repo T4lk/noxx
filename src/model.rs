@@ -657,6 +657,10 @@ pub enum Blocked {
     Artist { name: String },
 }
 
+fn default_rail_wide_width() -> f32 {
+    320.0
+}
+
 /// Every setting from docs/port/ui.md §5, with the Tauri app's names and
 /// defaults (the backend persists this; the views edit it).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -670,6 +674,10 @@ pub struct Prefs {
     pub resume_session: bool,
     pub docked_shell: bool,
     pub rail: RailMode,
+    /// Side bar width in the wide ("Your Library") mode, set by dragging its edge (Tauri
+    /// `railWideWidth`, 280..=380). Missing in older prefs files.
+    #[serde(default = "default_rail_wide_width")]
+    pub rail_wide_width: f32,
     pub m3_cover: bool,
     pub music_sources: MusicSources,
     pub np_cover: NpCover,
@@ -792,6 +800,7 @@ impl Default for Prefs {
             resume_session: true,
             docked_shell: true,
             rail: RailMode::Normal,
+            rail_wide_width: default_rail_wide_width(),
             m3_cover: false,
             music_sources: MusicSources::Both,
             np_cover: NpCover::Large,

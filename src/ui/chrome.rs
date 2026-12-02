@@ -2,7 +2,8 @@
 //! account chip, window buttons) and the sidebar.
 
 use super::widgets::{avatar, cover, pop_shadow, probe, tip};
-use super::{Cmd, Item, LibTab, Layout, NoxxApp, Route, SettingsTab};
+use super::{Cmd, Item, LibTab, Layout, NoxxApp, Route, SettingsTab, SliderDrag};
+use std::rc::Rc;
 use crate::assets::icon;
 use crate::model::{PlaylistKind, RailMode, SearchPos, Source};
 use crate::theme::*;
@@ -12,6 +13,29 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+
+/// Side bar widths (unscaled). Icons and normal are fixed; wide follows the drag.
+pub const RAIL_ICONS_W: f32 = 64.0;
+pub const RAIL_NORMAL_W: f32 = 178.0;
+/// Tauri `RAIL_W.wideMin` / `wideMax` (app.js).
+pub const RAIL_WIDE_MIN: f32 = 280.0;
+pub const RAIL_WIDE_MAX: f32 = 380.0;
+
+pub fn rail_wide_w(w: f32) -> f32 {
+    if w.is_finite() { w.clamp(RAIL_WIDE_MIN, RAIL_WIDE_MAX) } else { 320.0 }
+}
+
+/// Where a dragged side bar edge snaps (Tauri `railModeFor` / `railPx`): under 120 px the
+/// icon rail, under 240 the normal one, wider the "Your Library" rail at 280..=380.
+pub fn rail_snap(w: f32) -> (RailMode, f32) {
+    if w < 120.0 {
+        (RailMode::Icons, RAIL_ICONS_W)
+    } else if w < 240.0 {
+        (RailMode::Normal, RAIL_NORMAL_W)
+    } else {
+        (RailMode::Wide, rail_wide_w(w).round())
+    }
+}
 
 pub fn source_icon(s: Source) -> IconName {
     match s {
@@ -68,10 +92,15 @@ impl NoxxApp {
                 .items_center()
                 .justify_center()
                 .window_control_area(area)
-                // Keep the drag area behind it out of the hit test.
+                // Keep the drag area behind it out of the hit test (and its double-click).
                 .occlude()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(icon(glyph, gsize, fg));
+            // Windows: the press arrives as WM_NCLBUTTONDOWN on HTMIN/MAX/CLOSE, and GPUI
+            // only arms the native button when no handler stops the event; stopping it
+            // here made the three buttons do nothing.
+            if !cfg!(windows) {
+                b = b.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            }
             // `window_control_area` is native only on Windows; elsewhere the
             // buttons act themselves.
             if !cfg!(windows) {
@@ -243,12 +272,18 @@ impl NoxxApp {
             .pl(px(22.0))
             .pr(px(12.0))
             .window_control_area(WindowControlArea::Drag)
-            .on_mouse_down(MouseButton::Left, |ev: &MouseDownEvent, window, _| {
-                if ev.click_count >= 2 {
-                    window.zoom_window();
-                } else if !cfg!(windows) {
-                    window.start_window_move();
-                }
+            // Windows: the drag area is HTCAPTION, so the OS moves the window, toggles
+            // maximize on a double-click, offers Aero Snap and shows the system menu on a
+            // right-click. Handling the double-click here as well made it maximize twice
+            // and never restore (GPUI's `zoom_window` only maximizes on Windows).
+            .when(!cfg!(windows), |d| {
+                d.on_mouse_down(MouseButton::Left, |ev: &MouseDownEvent, window, _| {
+                    if ev.click_count >= 2 {
+                        window.zoom_window();
+                    } else {
+                        window.start_window_move();
+                    }
+                })
             })
             .on_mouse_down(MouseButton::Right, |ev: &MouseDownEvent, window, _| {
                 window.show_window_menu(ev.position);
@@ -364,13 +399,54 @@ impl NoxxApp {
         for (key, label, glyph, route) in items {
             col = col.child(self.rail_item(key, label, glyph, route, active == key, icons, cx));
         }
-        let mut rail = div()
+        let rail_cell = self.cell("rail-box");
+        let rail = div()
             .w(px(lay.rail_w))
             .flex_none()
             .h_full()
+            .relative()
             .flex()
             .flex_col()
+            .child(probe(&rail_cell))
             .child(col);
+        // Resize edge (Tauri `sidebar-resize-edge`): 10 px over the rail's right edge and the
+        // gap, a 2 px accent line on hover; drag to resize, double-click for Your Library.
+        // Under 860 px the rail is forced to icons, so there is nothing to drag.
+        let edge = (lay.vw >= 860.0).then(|| {
+            let dragging = self.drag.as_ref().is_some_and(|d| d.key.as_ref() == "rail-span");
+            div()
+                .id("rail-edge")
+                .group("rail-edge")
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right(px(-8.0))
+                .w(px(10.0))
+                .occlude()
+                .cursor(CursorStyle::ResizeLeftRight)
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(2.0))
+                        .h_full()
+                        .when(dragging, |d| d.bg(c(ACCENT).opacity(0.6)))
+                        .group_hover("rail-edge", |d| d.bg(c(ACCENT).opacity(0.6))),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        if ev.click_count >= 2 {
+                            this.end_drag(cx);
+                            this.toggle_rail_wide(cx);
+                        } else {
+                            this.begin_rail_drag(rail_cell.get(), ev.position, window, cx);
+                        }
+                    }),
+                )
+        });
+        let mut rail = rail.children(edge);
         if self.state.read(cx).prefs.rail == RailMode::Wide && !icons {
             rail = rail.child(self.rail_library(cx));
         } else {
@@ -386,6 +462,55 @@ impl NoxxApp {
             cx,
         ))
         .into_any_element()
+    }
+
+    /// Double-click on the side bar edge: Your Library <-> the normal rail (Tauri
+    /// `toggleRailWide`).
+    fn toggle_rail_wide(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.update_prefs(cx, |p| {
+                p.rail = if p.rail == RailMode::Wide { RailMode::Normal } else { RailMode::Wide };
+            })
+        });
+    }
+
+    /// Starts dragging the side bar edge. The width follows the pointer live (prefs in
+    /// memory only) and is saved once on release.
+    fn begin_rail_drag(&mut self, rail: Bounds<Pixels>, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let k = crate::theme::scale();
+        // The drag maps the pointer across a span from the rail's left edge to the window's
+        // right edge onto 0..span (unscaled px): the value is the rail width under the pointer.
+        let span_w = (f32::from(window.viewport_size().width) - f32::from(rail.left())).max(1.0);
+        self.cell("rail-span").set(Bounds { origin: rail.origin, size: size(gpui_kit::px(span_w), rail.size.height) });
+        let set = |this: &mut NoxxApp, w: f32, cx: &mut Context<NoxxApp>| {
+            let (mode, px_w) = rail_snap(w);
+            this.state.update(cx, |s, cx| {
+                if s.prefs.rail != mode || (mode == RailMode::Wide && s.prefs.rail_wide_width != px_w) {
+                    s.prefs.rail = mode;
+                    if mode == RailMode::Wide {
+                        s.prefs.rail_wide_width = px_w;
+                    }
+                    cx.notify();
+                }
+            });
+        };
+        let d = SliderDrag {
+            key: "rail-span".into(),
+            lo: 0.0,
+            hi: span_w / k,
+            step: 0.0,
+            vertical: false,
+            live: Rc::new(set),
+            commit: Some(Rc::new(move |this: &mut NoxxApp, w: f32, cx: &mut Context<NoxxApp>| {
+                set(this, w, cx);
+                // Save (and tell the rest of the app) once.
+                this.state.update(cx, |s, cx| s.update_prefs(cx, |_| {}));
+            })),
+            last: f32::from(pos.x - rail.left()) / k,
+        };
+        // Unlike a slider, a press alone must not move it: wait for the pointer to move.
+        self.drag = Some(d);
+        cx.notify();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -514,5 +639,30 @@ impl NoxxApp {
             );
         }
         col.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod rail_tests {
+    use super::{RAIL_ICONS_W, RAIL_NORMAL_W, RAIL_WIDE_MAX, RAIL_WIDE_MIN, RailMode, rail_snap, rail_wide_w};
+
+    #[test]
+    fn rail_edge_snaps_like_tauri() {
+        assert_eq!(rail_snap(40.0), (RailMode::Icons, RAIL_ICONS_W));
+        assert_eq!(rail_snap(119.0), (RailMode::Icons, RAIL_ICONS_W));
+        assert_eq!(rail_snap(120.0), (RailMode::Normal, RAIL_NORMAL_W));
+        assert_eq!(rail_snap(239.0), (RailMode::Normal, RAIL_NORMAL_W));
+        assert_eq!(rail_snap(240.0), (RailMode::Wide, RAIL_WIDE_MIN));
+        assert_eq!(rail_snap(333.4), (RailMode::Wide, 333.0));
+        assert_eq!(rail_snap(900.0), (RailMode::Wide, RAIL_WIDE_MAX));
+        assert_eq!(rail_wide_w(f32::NAN), 320.0);
+    }
+
+    #[test]
+    fn old_prefs_files_get_the_wide_width() {
+        let mut v = serde_json::to_value(crate::model::Prefs::default()).unwrap();
+        v.as_object_mut().unwrap().remove("rail_wide_width");
+        let p: crate::model::Prefs = serde_json::from_value(v).unwrap();
+        assert_eq!(p.rail_wide_width, 320.0);
     }
 }
