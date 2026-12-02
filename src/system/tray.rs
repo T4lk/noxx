@@ -1,0 +1,465 @@
+//! Tray icon with the menu Show/Hide noxx, Play/Pause, Next, Previous, Quit. A left click
+//! shows the window (system.rs `build_tray`; the Tauri menu only had Show and Quit).
+//!
+//! - Windows: `Shell_NotifyIconW` on its own message thread (noxx-switcher app-shell
+//!   `win/tray.rs`), icon = resource 1 embedded by build.rs.
+//! - Linux: StatusNotifierItem over D-Bus via `ksni` (pure Rust, no gtk). Needs a tray host
+//!   (KDE, waybar, GNOME with the AppIndicator extension...); without one the icon simply
+//!   doesn't appear.
+//! - Other platforms: no tray (`spawn` fails).
+
+use std::sync::{Arc, Mutex};
+
+use super::SystemEvent;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayAction {
+    /// Left click on the icon: bring the window back.
+    Show,
+    /// Menu "Show noxx" / "Hide noxx".
+    ToggleWindow,
+    PlayPause,
+    Next,
+    Previous,
+    Quit,
+}
+
+/// What the menu shows; shared with the platform thread.
+#[derive(Debug, Clone)]
+pub(crate) struct TrayState {
+    pub playing: bool,
+    pub window_visible: bool,
+    pub tooltip: String,
+}
+
+impl Default for TrayState {
+    fn default() -> Self {
+        Self { playing: false, window_visible: true, tooltip: super::APP_NAME.into() }
+    }
+}
+
+/// Menu entries in order; `None` is a separator.
+pub(crate) fn menu_items(s: &TrayState) -> Vec<Option<(&'static str, TrayAction)>> {
+    vec![
+        Some((if s.window_visible { "Hide noxx" } else { "Show noxx" }, TrayAction::ToggleWindow)),
+        None,
+        Some((if s.playing { "Pause" } else { "Play" }, TrayAction::PlayPause)),
+        Some(("Next", TrayAction::Next)),
+        Some(("Previous", TrayAction::Previous)),
+        None,
+        Some(("Quit", TrayAction::Quit)),
+    ]
+}
+
+/// A live tray icon; removed on drop.
+pub struct Tray {
+    state: Arc<Mutex<TrayState>>,
+    imp: platform::Imp,
+}
+
+impl Tray {
+    pub(crate) fn spawn(tx: flume::Sender<SystemEvent>) -> std::io::Result<Self> {
+        let state = Arc::new(Mutex::new(TrayState::default()));
+        let on_action: Arc<dyn Fn(TrayAction) + Send + Sync> = Arc::new(move |a| {
+            let _ = tx.send(SystemEvent::Tray(a));
+        });
+        let imp = platform::Imp::spawn(state.clone(), on_action)?;
+        Ok(Self { state, imp })
+    }
+
+    fn update(&self, f: impl FnOnce(&mut TrayState)) {
+        f(&mut self.state.lock().unwrap_or_else(|e| e.into_inner()));
+        self.imp.refresh();
+    }
+
+    pub fn set_playing(&self, playing: bool) {
+        self.update(|s| s.playing = playing);
+    }
+
+    pub fn set_window_visible(&self, visible: bool) {
+        self.update(|s| s.window_visible = visible);
+    }
+
+    pub fn set_tooltip(&self, tip: &str) {
+        self.update(|s| s.tooltip = tip.to_string());
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use std::cell::RefCell;
+    use std::io;
+    use std::ptr::{null, null_mut};
+    use std::sync::{Arc, Mutex};
+
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::Shell::{NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos,
+        GetMessageW, HICON, IDI_APPLICATION, LoadIconW, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
+        RegisterWindowMessageW, SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE,
+        WM_DESTROY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW,
+    };
+
+    use super::super::win::{app_icon, last_error, wide};
+    use super::{TrayAction, TrayState, menu_items};
+
+    const WM_TRAY: u32 = WM_APP + 1;
+    const WM_REFRESH: u32 = WM_APP + 2;
+    const CLASS_NAME: &str = "noxx-tray";
+
+    struct Ctx {
+        state: Arc<Mutex<TrayState>>,
+        on_action: Arc<dyn Fn(TrayAction) + Send + Sync>,
+        icon: HICON,
+        taskbar_created: u32,
+    }
+
+    thread_local! {
+        static CTX: RefCell<Option<Ctx>> = const { RefCell::new(None) };
+    }
+
+    fn notify_data(hwnd: HWND, icon: HICON, tip: &str) -> NOTIFYICONDATAW {
+        let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        nid.hWnd = hwnd;
+        nid.uID = 1;
+        nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        nid.uCallbackMessage = WM_TRAY;
+        nid.hIcon = icon;
+        for (i, u) in tip.encode_utf16().take(nid.szTip.len() - 1).enumerate() {
+            nid.szTip[i] = u;
+        }
+        nid
+    }
+
+    fn with_ctx<R>(f: impl FnOnce(&Ctx) -> R) -> Option<R> {
+        CTX.with(|c| c.borrow().as_ref().map(f))
+    }
+
+    fn tip(c: &Ctx) -> String {
+        c.state.lock().unwrap_or_else(|e| e.into_inner()).tooltip.clone()
+    }
+
+    fn show_menu(hwnd: HWND) {
+        let Some((state, on_action)) = with_ctx(|c| (c.state.lock().unwrap_or_else(|e| e.into_inner()).clone(), c.on_action.clone())) else {
+            return;
+        };
+        let h = unsafe { CreatePopupMenu() };
+        let mut ids = Vec::new();
+        for item in menu_items(&state) {
+            match item {
+                None => unsafe {
+                    AppendMenuW(h, MF_SEPARATOR, 0, null());
+                },
+                Some((label, action)) => {
+                    ids.push(action);
+                    let l = wide(label);
+                    unsafe { AppendMenuW(h, MF_STRING, ids.len(), l.as_ptr()) };
+                }
+            }
+        }
+        let mut pt = POINT { x: 0, y: 0 };
+        unsafe {
+            GetCursorPos(&mut pt);
+            // Without this the menu doesn't close when clicking elsewhere.
+            SetForegroundWindow(hwnd);
+        }
+        let id = unsafe { TrackPopupMenu(h, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, null()) } as usize;
+        unsafe {
+            PostMessageW(hwnd, WM_NULL, 0, 0);
+            DestroyMenu(h);
+        }
+        if let Some(action) = id.checked_sub(1).and_then(|i| ids.get(i)) {
+            on_action(*action);
+        }
+    }
+
+    unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        let taskbar_created = with_ctx(|c| c.taskbar_created);
+        match msg {
+            WM_TRAY => {
+                match lp as u32 {
+                    WM_RBUTTONUP => show_menu(hwnd),
+                    WM_LBUTTONUP => {
+                        if let Some(cb) = with_ctx(|c| c.on_action.clone()) {
+                            cb(TrayAction::Show);
+                        }
+                    }
+                    _ => {}
+                }
+                0
+            }
+            WM_REFRESH => {
+                with_ctx(|c| {
+                    let nid = notify_data(hwnd, c.icon, &tip(c));
+                    unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) };
+                });
+                0
+            }
+            WM_CLOSE => {
+                with_ctx(|c| {
+                    let nid = notify_data(hwnd, c.icon, "");
+                    unsafe { Shell_NotifyIconW(NIM_DELETE, &nid) };
+                });
+                unsafe { DestroyWindow(hwnd) };
+                0
+            }
+            WM_DESTROY => {
+                unsafe { PostQuitMessage(0) };
+                0
+            }
+            m if Some(m) == taskbar_created => {
+                // Explorer restarted: the icon is gone and must be added again.
+                with_ctx(|c| {
+                    let nid = notify_data(hwnd, c.icon, &tip(c));
+                    unsafe { Shell_NotifyIconW(NIM_ADD, &nid) };
+                });
+                0
+            }
+            _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+        }
+    }
+
+    pub struct Imp {
+        hwnd: usize,
+    }
+
+    impl Imp {
+        pub fn spawn(state: Arc<Mutex<TrayState>>, on_action: Arc<dyn Fn(TrayAction) + Send + Sync>) -> io::Result<Self> {
+            let (tx, rx) = std::sync::mpsc::channel::<io::Result<usize>>();
+            std::thread::Builder::new().name("noxx-tray".into()).spawn(move || {
+                let hinst = unsafe { GetModuleHandleW(null()) };
+                let class = wide(CLASS_NAME);
+                let mut wc: WNDCLASSEXW = unsafe { std::mem::zeroed() };
+                wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+                wc.lpfnWndProc = Some(wndproc);
+                wc.hInstance = hinst;
+                wc.lpszClassName = class.as_ptr();
+                // Registering an existing class again fails harmlessly.
+                unsafe { RegisterClassExW(&wc) };
+                let title = wide(super::super::APP_NAME);
+                let hwnd = unsafe { CreateWindowExW(0, class.as_ptr(), title.as_ptr(), 0, 0, 0, 0, 0, null_mut(), null_mut(), hinst, null()) };
+                if hwnd.is_null() {
+                    let _ = tx.send(Err(last_error()));
+                    return;
+                }
+                let icon: HICON = match app_icon(None) {
+                    Some(h) => h as HICON,
+                    None => unsafe { LoadIconW(null_mut(), IDI_APPLICATION) },
+                };
+                let tc = wide("TaskbarCreated");
+                let taskbar_created = unsafe { RegisterWindowMessageW(tc.as_ptr()) };
+                let tip = state.lock().unwrap_or_else(|e| e.into_inner()).tooltip.clone();
+                CTX.with(|c| *c.borrow_mut() = Some(Ctx { state, on_action, icon, taskbar_created }));
+                let nid = notify_data(hwnd, icon, &tip);
+                if unsafe { Shell_NotifyIconW(NIM_ADD, &nid) } == 0 {
+                    let _ = tx.send(Err(last_error()));
+                    unsafe { DestroyWindow(hwnd) };
+                    return;
+                }
+                let _ = tx.send(Ok(hwnd as usize));
+                let mut msg: MSG = unsafe { std::mem::zeroed() };
+                while unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) } > 0 {
+                    unsafe {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+                CTX.with(|c| *c.borrow_mut() = None);
+            })?;
+            let hwnd = rx.recv().map_err(|_| io::Error::other("tray thread died"))??;
+            Ok(Self { hwnd })
+        }
+
+        /// Tooltip changed; the menu is built fresh on each right click.
+        pub fn refresh(&self) {
+            unsafe { PostMessageW(self.hwnd as HWND, WM_REFRESH, 0, 0) };
+        }
+    }
+
+    impl Drop for Imp {
+        fn drop(&mut self) {
+            unsafe { PostMessageW(self.hwnd as HWND, WM_CLOSE, 0, 0) };
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod platform {
+    use std::io;
+    use std::sync::{Arc, Mutex};
+
+    use ksni::blocking::TrayMethods;
+
+    use super::{TrayAction, TrayState, menu_items};
+
+    struct Sni {
+        state: Arc<Mutex<TrayState>>,
+        on_action: Arc<dyn Fn(TrayAction) + Send + Sync>,
+        icon: Vec<ksni::Icon>,
+    }
+
+    impl ksni::Tray for Sni {
+        fn id(&self) -> String {
+            super::super::APP_NAME.into()
+        }
+        fn title(&self) -> String {
+            super::super::APP_NAME.into()
+        }
+        fn icon_name(&self) -> String {
+            // Used when the host prefers themed icons and one is installed.
+            if self.icon.is_empty() { "audio-x-generic".into() } else { String::new() }
+        }
+        fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+            self.icon.clone()
+        }
+        fn tool_tip(&self) -> ksni::ToolTip {
+            let tip = self.state.lock().unwrap_or_else(|e| e.into_inner()).tooltip.clone();
+            ksni::ToolTip { title: tip, ..Default::default() }
+        }
+        fn activate(&mut self, _x: i32, _y: i32) {
+            (self.on_action)(TrayAction::Show);
+        }
+        fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            menu_items(&state)
+                .into_iter()
+                .map(|item| match item {
+                    None => ksni::MenuItem::Separator,
+                    Some((label, action)) => ksni::menu::StandardItem {
+                        label: label.into(),
+                        activate: Box::new(move |t: &mut Self| (t.on_action)(action)),
+                        ..Default::default()
+                    }
+                    .into(),
+                })
+                .collect()
+        }
+    }
+
+    pub struct Imp {
+        handle: ksni::blocking::Handle<Sni>,
+    }
+
+    impl Imp {
+        pub fn spawn(state: Arc<Mutex<TrayState>>, on_action: Arc<dyn Fn(TrayAction) + Send + Sync>) -> io::Result<Self> {
+            let icon = icon_pixmaps();
+            let tray = Sni { state, on_action, icon };
+            // Without the D-Bus well-known name: several copies (multiInstance) can coexist.
+            let handle = tray.disable_dbus_name(true).spawn().map_err(|e| io::Error::other(e.to_string()))?;
+            Ok(Self { handle })
+        }
+
+        pub fn refresh(&self) {
+            // `update` re-reads the menu, title and tooltip.
+            self.handle.update(|_| {});
+        }
+    }
+
+    impl Drop for Imp {
+        fn drop(&mut self) {
+            let _ = self.handle.shutdown();
+        }
+    }
+
+    /// The PNG entries of assets/brand/noxx.ico (sizes 16..64) as ARGB32 for the SNI host.
+    fn icon_pixmaps() -> Vec<ksni::Icon> {
+        const ICO: &[u8] = include_bytes!("../../assets/brand/noxx.ico");
+        super::ico_png_entries(ICO)
+            .into_iter()
+            .filter(|(w, _)| (16..=64).contains(w))
+            .filter_map(|(_, png)| decode_argb(png))
+            .collect()
+    }
+
+    fn decode_argb(png_bytes: &[u8]) -> Option<ksni::Icon> {
+        let mut dec = png::Decoder::new(std::io::Cursor::new(png_bytes));
+        dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+        let mut reader = dec.read_info().ok()?;
+        let mut buf = vec![0; reader.output_buffer_size()?];
+        let info = reader.next_frame(&mut buf).ok()?;
+        let px = &buf[..info.buffer_size()];
+        let rgba: Vec<[u8; 4]> = match info.color_type {
+            png::ColorType::Rgba => px.chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]).collect(),
+            png::ColorType::Rgb => px.chunks_exact(3).map(|p| [p[0], p[1], p[2], 255]).collect(),
+            png::ColorType::GrayscaleAlpha => px.chunks_exact(2).map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+            png::ColorType::Grayscale => px.iter().map(|&g| [g, g, g, 255]).collect(),
+            png::ColorType::Indexed => return None,
+        };
+        let data = rgba.into_iter().flat_map(|[r, g, b, a]| [a, r, g, b]).collect();
+        Some(ksni::Icon { width: info.width as i32, height: info.height as i32, data })
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn icon_decodes_to_argb() {
+        let icons = icon_pixmaps();
+        assert!(icons.len() >= 3, "{}", icons.len());
+        for i in &icons {
+            assert_eq!(i.data.len(), (i.width * i.height * 4) as usize);
+            assert!(i.data.chunks(4).any(|p| p[0] > 0), "has opaque pixels");
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+mod platform {
+    use std::io;
+    use std::sync::{Arc, Mutex};
+
+    use super::{TrayAction, TrayState};
+
+    pub struct Imp;
+
+    impl Imp {
+        pub fn spawn(_: Arc<Mutex<TrayState>>, _: Arc<dyn Fn(TrayAction) + Send + Sync>) -> io::Result<Self> {
+            Err(io::Error::new(io::ErrorKind::Unsupported, "no tray on this platform yet"))
+        }
+        pub fn refresh(&self) {}
+    }
+}
+
+/// `(width, png bytes)` of each PNG-compressed image in an .ico file.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn ico_png_entries(ico: &[u8]) -> Vec<(u32, &[u8])> {
+    let u16_at = |o: usize| ico.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let u32_at = |o: usize| ico.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let Some(n) = u16_at(4) else { return vec![] };
+    (0..n as usize)
+        .filter_map(|i| {
+            let e = 6 + 16 * i;
+            let w = match *ico.get(e)? {
+                0 => 256,
+                w => w as u32,
+            };
+            let (size, off) = (u32_at(e + 8)? as usize, u32_at(e + 12)? as usize);
+            let data = ico.get(off..off.checked_add(size)?)?;
+            data.starts_with(b"\x89PNG").then_some((w, data))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menu_follows_state() {
+        let mut s = TrayState::default();
+        let labels = |s: &TrayState| menu_items(s).into_iter().flatten().map(|(l, _)| l).collect::<Vec<_>>();
+        assert_eq!(labels(&s), ["Hide noxx", "Play", "Next", "Previous", "Quit"]);
+        s.playing = true;
+        s.window_visible = false;
+        assert_eq!(labels(&s)[..2], ["Show noxx", "Pause"]);
+        assert_eq!(menu_items(&s).last().unwrap().unwrap().1, TrayAction::Quit);
+    }
+
+    #[test]
+    fn app_icon_has_png_sizes() {
+        let ico = include_bytes!("../../assets/brand/noxx.ico");
+        let sizes: Vec<u32> = ico_png_entries(ico).iter().map(|(w, _)| *w).collect();
+        assert!(sizes.contains(&32) && sizes.contains(&64), "{sizes:?}");
+    }
+}

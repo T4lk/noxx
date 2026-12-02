@@ -2,6 +2,9 @@
 
 use gpui_kit::*;
 
+#[allow(dead_code)]
+mod system;
+
 struct Noxx;
 
 impl Render for Noxx {
