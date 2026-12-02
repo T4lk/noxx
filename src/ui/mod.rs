@@ -16,7 +16,7 @@ mod overlay;
 mod playbar;
 mod right;
 mod search;
-mod settings;
+pub mod settings;
 mod sound;
 mod tracks;
 pub mod widgets;
@@ -285,6 +285,69 @@ impl NoxxApp {
         let prefs = me.state.read(cx).prefs.clone();
         actions::bind_keys(&prefs, cx);
         me
+    }
+
+    /// Debug builds: `NOXX_DEMO=play,search:daft punk,settings:theme …`
+    /// opens screens at start for screenshots (like the switcher's
+    /// `NOXX_SWITCHER_DEMO`). Items run in order.
+    pub fn apply_demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !cfg!(debug_assertions) {
+            return;
+        }
+        let Ok(spec) = std::env::var("NOXX_DEMO") else { return };
+        for item in spec.split(',').map(str::trim) {
+            let (k, arg) = item.split_once(':').unwrap_or((item, ""));
+            match k {
+                "play" => {
+                    // Wait for the demo library, then play the likes.
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(Duration::from_millis(300)).await;
+                        let _ = this.update(cx, |this, cx| {
+                            let likes = this.state.read(cx).likes().to_vec();
+                            this.state.update(cx, |s, cx| s.play_list(likes, 3, None, cx));
+                        });
+                    })
+                    .detach();
+                }
+                "search" => self.run_search(arg.to_string(), window, cx),
+                "source" => {
+                    let src = match arg {
+                        "youtube" => Source::YouTube,
+                        "ytmusic" => Source::YouTubeMusic,
+                        _ => Source::SoundCloud,
+                    };
+                    self.state.update(cx, |s, cx| s.set_search_source(src, cx));
+                }
+                "home" => self.go(Route::Home, cx),
+                "discover" => self.go(Route::Discover, cx),
+                "likes" => self.go(Route::Library(LibTab::Likes), cx),
+                "playlists" => self.go(Route::Library(LibTab::Playlists), cx),
+                "history" => self.go(Route::Library(LibTab::History), cx),
+                "files" => self.go(Route::Library(LibTab::Files), cx),
+                "downloads" => self.go(Route::Library(LibTab::Downloads), cx),
+                "playlist" => self.go(Route::Playlist(arg.to_string()), cx),
+                "album" => self.go(Route::Album(arg.to_string()), cx),
+                "artist" => self.go(Route::Artist(arg.to_string()), cx),
+                "np" => self.go(Route::NowPlaying, cx),
+                "lyrics" => self.set_right(RightMode::Lyrics, cx),
+                "queue" => self.set_right(RightMode::Queue, cx),
+                "tv" => self.set_tv(true, window, cx),
+                "settings" => {
+                    let tab = settings::TABS
+                        .iter()
+                        .find(|t| t.1.to_lowercase().starts_with(&arg.to_lowercase()))
+                        .map(|t| t.0)
+                        .unwrap_or(SettingsTab::Interface);
+                    self.go(Route::Settings(tab), cx)
+                }
+                "modal" => match arg {
+                    "import" => self.open_modal(ModalKind::ImportPlaylist, window, cx),
+                    "shortcuts" => self.open_modal(ModalKind::Shortcuts, window, cx),
+                    _ => self.open_modal(ModalKind::CreatePlaylist(None), window, cx),
+                },
+                other => log::warn!("NOXX_DEMO: unknown item {other}"),
+            }
+        }
     }
 
     // ------------------------------------------------------------ navigation

@@ -193,7 +193,7 @@ impl NoxxApp {
                         .bg(linear_gradient(
                             180.0,
                             linear_color_stop(c(PANEL).opacity(0.15), 0.0),
-                            linear_color_stop(c(PANEL), (fade * 1.8).clamp(0.4, 1.0)),
+                            linear_color_stop(c(PANEL).opacity(0.0), (fade * 1.8).clamp(0.4, 1.0)),
                         )),
                 )
         });

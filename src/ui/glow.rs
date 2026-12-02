@@ -54,6 +54,24 @@ fn to_bgra(img: &image::RgbaImage, bright: f32, sat: f32) -> (u32, u32, Vec<u8>)
     (w, h, out)
 }
 
+/// Fade the bottom of a BGRA image to transparent from `from` (0..1 of the
+/// height) down: banners then melt into whatever panel they sit on, see-through
+/// or not, without a hard edge (no masks at draw time in GPUI).
+pub fn fade_bottom((w, h, mut px): (u32, u32, Vec<u8>), from: f32) -> (u32, u32, Vec<u8>) {
+    for y in 0..h {
+        let t = y as f32 / (h.max(2) - 1) as f32;
+        let k = if t <= from { 1.0 } else { 1.0 - ((t - from) / (1.0 - from)).clamp(0.0, 1.0) };
+        let k = k * k * (3.0 - 2.0 * k);
+        for x in 0..w {
+            let i = ((y * w + x) * 4) as usize;
+            for c in &mut px[i..i + 4] {
+                *c = (*c as f32 * k).round() as u8;
+            }
+        }
+    }
+    (w, h, px)
+}
+
 /// The cover's accent (heaviest of 24 hue bins, weighted by saturation).
 pub fn auto_color(img: &image::RgbaImage) -> Option<AutoColor> {
     let mut bins = [(0.0f32, 0.0f32, 0.0f32, 0.0f32); 24];
@@ -114,7 +132,7 @@ pub fn bake(path: &str) -> Option<Baked> {
     let banner = img.thumbnail(160, 160).fast_blur(3.0).to_rgba8();
     Some(Baked {
         glow: to_bgra(&glow, 0.55, 1.25),
-        banner: to_bgra(&banner, 0.8, 1.1),
+        banner: fade_bottom(to_bgra(&banner, 0.8, 1.1), 0.38),
         auto: auto_color(&img.thumbnail(48, 48).to_rgba8()),
     })
 }
@@ -216,7 +234,14 @@ impl NoxxApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{auto_color, to_bgra};
+    use super::{auto_color, fade_bottom, to_bgra};
+
+    #[test]
+    fn banner_fades_out_at_the_bottom() {
+        let (_, _, px) = fade_bottom((1, 10, vec![200; 40]), 0.38);
+        assert_eq!(&px[0..4], &[200; 4]);
+        assert_eq!(&px[36..40], &[0; 4]);
+    }
 
     #[test]
     fn auto_colour_finds_the_dominant_hue() {

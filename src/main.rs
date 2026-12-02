@@ -65,7 +65,11 @@ fn main() {
         };
         gpui_kit::open_window(options, cx, |window, cx| {
             let state = state.clone();
-            cx.new(|cx| ui::NoxxApp::new(state, window, cx))
+            cx.new(|cx| {
+                let mut app = ui::NoxxApp::new(state, window, cx);
+                app.apply_demo(window, cx);
+                app
+            })
         })
         .expect("failed to open the window");
         cx.on_window_closed(|cx, _| {
