@@ -243,6 +243,12 @@ pub struct HomeFeed {
     pub jump_back: Vec<TrackRow>,
     /// No mixes made yet: the first-run card shows.
     pub mixes_pending: bool,
+    /// The first mixes are being made right now (the card shows progress, no button).
+    pub mixes_building: bool,
+    /// SoundCloud's own mixes for the signed-in account ("From SoundCloud").
+    pub sc_mixes: Vec<PlaylistCard>,
+    /// "Trending in your genres" / "Trending now".
+    pub trending_title: String,
 }
 
 #[derive(Clone, Debug, Default)]

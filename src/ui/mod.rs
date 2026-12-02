@@ -9,6 +9,7 @@ mod detail;
 mod discover;
 pub mod glow;
 mod home;
+pub mod images;
 mod library;
 mod lyrics_view;
 mod nowplaying;
@@ -180,6 +181,8 @@ pub struct NoxxApp {
     seek_preview: Option<f32>,
     seek_hover: Option<f32>,
     glow: glow::Glow,
+    /// Bounded cache for every remote / file image in the window.
+    images: Entity<images::Images>,
     look_key: u64,
     lyrics_hold: Option<Instant>,
     lyrics_seen: Option<String>,
@@ -272,6 +275,7 @@ impl NoxxApp {
             seek_preview: None,
             seek_hover: None,
             glow: glow::Glow::default(),
+            images: images::Images::new(cx),
             look_key: 0,
             lyrics_hold: None,
             lyrics_seen: None,
@@ -504,10 +508,13 @@ impl NoxxApp {
             Cmd::ImportPlaylist => self.open_modal(ModalKind::ImportPlaylist, window, cx),
             Cmd::StartRadio(t) => st.update(cx, |s, cx| s.start_radio(t, cx)),
             Cmd::GoArtist(t) => {
-                if let Some(id) = t.artist_id {
-                    self.go(Route::Artist(id), cx);
-                } else {
-                    self.info(format!("No artist page for {}", t.artist), cx);
+                // SoundCloud uploaders open by id; YouTube channels, local files and the
+                // rest open the SoundCloud profile of that name.
+                let named = !t.artist.trim().is_empty() && !t.artist.to_lowercase().starts_with("unknown");
+                match t.artist_id.filter(|id| t.source == Source::SoundCloud && id.bytes().all(|b| b.is_ascii_digit())) {
+                    Some(id) => self.go(Route::Artist(id), cx),
+                    None if named => self.go(Route::Artist(format!("name:{}", t.artist)), cx),
+                    None => self.info(format!("No artist page for {}", t.artist), cx),
                 }
             }
             Cmd::GoAlbum(t) => {
@@ -923,6 +930,7 @@ impl Render for NoxxApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dt = self.last_frame.elapsed().as_secs_f32();
         self.last_frame = Instant::now();
+        self.images.update(cx, |c, cx| c.begin_frame(window, cx));
         self.sync_glow(window, cx);
         self.sync_look(cx);
         let lay = self.layout(window, cx);
@@ -976,6 +984,7 @@ impl Render for NoxxApp {
         let _ = hand;
 
         div()
+            .image_cache(self.images.clone())
             .id("root")
             .track_focus(&self.focus)
             .key_context("Noxx")

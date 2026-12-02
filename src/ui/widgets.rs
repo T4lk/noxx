@@ -179,7 +179,7 @@ pub fn placeholder(size: f32, radius: f32) -> Div {
 /// (and if it fails).
 pub fn cover(src: Option<&str>, size: f32, radius: f32) -> AnyElement {
     match src {
-        Some(s) => img(image_source(s))
+        Some(s) => img(image_source(&super::images::sized(s, size)))
             .size(px(size))
             .flex_none()
             .rounded(rx(radius))
