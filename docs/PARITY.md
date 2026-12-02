@@ -98,7 +98,7 @@ Research notes the port is based on: `docs/port/backend.md`, `docs/port/ui.md`, 
 | Tray, minimize to tray (`system::tray`: Win32, ksni SNI on Linux; `system::window` hide/show) | 🟡 |
 | Single instance (`system::single_instance`: mutex + pipe on Windows, flock + unix socket elsewhere; forwards args) | 🟡 |
 | Taskbar thumbnail buttons (Windows) (`system::thumbbar`) | 🟡 |
-| Mini player window (record / wavy cover, progress ring, visualizer) | ⬜ |
+| Mini player window (`ui::mini`: 430x144 frameless always-on-top tool window sharing `AppState`; record cover, dotted progress ring, wavy ring, like/prev/next/seek, drag, Space/Esc, show-when-minimized, Position setting; wavy cover clip and live visualizer levels wait for the shaped-cover / spectrum work, idle line until then) | 🟡 |
 | Keep screen awake (`system::keepawake`; module done), pause on headphone disconnect (not started) | 🟡 |
 | Discord status in UI: Settings > Integrations on/off with live status (connected as X · showing Y / error · retrying), Customize Discord status (listening to, lines, big image, hover text, logo badge, time, listen button, extra button, show while paused, reset). Not yet: the live preview card | 🟡 |
 | Updater UI | ⬜ |

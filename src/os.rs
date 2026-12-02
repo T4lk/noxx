@@ -114,9 +114,8 @@ fn handle(
             None => log::warn!("unknown global shortcut action {id}"),
             // Window things: bring noxx up (the Tauri app emitted these to the page, which
             // only acted on them while it was visible).
-            Some(Shortcut::ShowWindow | Shortcut::Search | Shortcut::MiniPlayer) => {
-                show_window(window, sys, cx)
-            }
+            Some(Shortcut::ShowWindow | Shortcut::Search) => show_window(window, sys, cx),
+            Some(Shortcut::MiniPlayer) => crate::ui::mini::toggle(state, cx),
             Some(sc) => state.update(cx, |s, cx| match sc {
                 Shortcut::PlayPause => s.toggle_play(cx),
                 Shortcut::Next => s.next(cx),

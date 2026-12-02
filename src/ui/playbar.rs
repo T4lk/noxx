@@ -379,10 +379,11 @@ impl NoxxApp {
                     this.set_right(RightMode::Lyrics, cx)
                 }
             }));
+        let mini_open = super::mini::is_open(cx);
         let mini = self
-            .icon_btn("pb-mini", IconName::PictureInPicture2, 34.0, 17.0, false, cx)
-            .tooltip(tip("Mini player"))
-            .on_click(cx.listener(|this, _, _, cx| this.info("The mini player comes with the system integration", cx)));
+            .icon_btn("pb-mini", IconName::PictureInPicture2, 34.0, 17.0, mini_open, cx)
+            .tooltip(tip(if mini_open { "Close mini player" } else { "Mini player" }))
+            .on_click(cx.listener(|this, _, _, cx| super::mini::toggle(&this.state, cx)));
         let queue = self
             .icon_btn("pb-queue", IconName::ListMusic, 34.0, 17.0, right_mode == RightMode::Queue, cx)
             .tooltip(tip("Queue"))

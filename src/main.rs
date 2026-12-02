@@ -141,11 +141,25 @@ fn main() {
             });
         });
         os::wire(state.clone(), any_window, sys.clone(), sys_events, cx);
+        {
+            // The mini player's "Open noxx" brings this window back like the tray does.
+            let sys = sys.clone();
+            ui::mini::init(
+                state.clone(),
+                any_window,
+                move |cx| {
+                    let _ = any_window.update(cx, |_, window, cx| system::window::show(window, cx));
+                    sys.set_window_visible(true);
+                },
+                cx,
+            );
+        }
         // Saved player state (volume, queue, position...) and the Discord status.
         if let (Some(core), Some(track_of)) = (&core, track_of) {
             prefs_bridge::wire(state.clone(), core.clone(), track_of, cx);
         }
         cx.on_app_quit(move |cx| {
+            ui::mini::close(cx);
             if let Some(saver) = &saver {
                 let _ = any_window.update(cx, |_, window, _| saver.save_now(&system::window::WindowGeometry::of_window(window)));
             }
@@ -156,8 +170,11 @@ fn main() {
             async {}
         })
         .detach();
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
+        // Closing the main window quits (the mini player alone doesn't keep noxx running);
+        // closing the mini player never does.
+        let main_id = any_window.window_id();
+        cx.on_window_closed(move |cx, id| {
+            if id == main_id || cx.windows().is_empty() {
                 cx.quit();
             }
         })
