@@ -1,0 +1,1046 @@
+//! Plain view-model types the views render. No I/O, no GPUI: the backend
+//! (demo now, `noxx-core` later) fills these and the views only read them.
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+/// Where a track (or a search) comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum Source {
+    #[default]
+    SoundCloud,
+    YouTube,
+    YouTubeMusic,
+    Local,
+}
+
+impl Source {
+    pub const SEARCHABLE: [Source; 3] = [Source::SoundCloud, Source::YouTube, Source::YouTubeMusic];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Source::SoundCloud => "SoundCloud",
+            Source::YouTube => "YouTube",
+            Source::YouTubeMusic => "YouTube Music",
+            Source::Local => "My files",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Source::SoundCloud => "soundcloud",
+            Source::YouTube => "youtube",
+            Source::YouTubeMusic => "ytmusic",
+            Source::Local => "local",
+        }
+    }
+}
+
+/// One song as every list shows it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub struct TrackRow {
+    /// Unique across sources (`sc:123`, `yt:abc`, `local:/path`).
+    pub key: String,
+    pub title: String,
+    pub artist: String,
+    pub artist_id: Option<String>,
+    pub album: Option<String>,
+    pub duration_ms: u64,
+    /// URL or local path of the cover.
+    pub artwork: Option<String>,
+    pub source: Source,
+    pub liked: bool,
+    pub genre: Option<String>,
+    /// Share link ("Copy link").
+    pub url: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PlaylistKind {
+    /// The Likes collection.
+    Liked,
+    /// A SoundCloud (or other service) playlist.
+    Remote,
+    /// A playlist saved in noxx.
+    Local,
+    Album,
+    Mix,
+}
+
+/// A playlist as a card or library row.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlaylistCard {
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub artwork: Option<String>,
+    pub track_count: usize,
+    pub kind: PlaylistKind,
+    pub source: Source,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AlbumCard {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub year: Option<u16>,
+    pub artwork: Option<String>,
+    pub source: Source,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ArtistCard {
+    pub id: String,
+    pub name: String,
+    pub avatar: Option<String>,
+    pub followers: Option<u64>,
+    pub source: Source,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MixKind {
+    Daily,
+    Genre,
+    Era,
+    Artist,
+    Repeat,
+    Station,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MixCard {
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    /// Up to four covers (a 2x2 collage when there are four).
+    pub covers: Vec<String>,
+    pub kind: MixKind,
+    /// Band colour hue (0..360) for genre/era/artist mixes.
+    pub hue: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LyricsLine {
+    pub t_ms: u64,
+    /// Empty = instrumental gap ("• • •").
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub struct Lyrics {
+    pub synced: bool,
+    pub lines: Vec<LyricsLine>,
+    /// Unsynced text, one entry per line ('' = blank line).
+    pub plain: Vec<String>,
+    pub instrumental: bool,
+    pub custom: bool,
+    pub source: Option<String>,
+}
+
+impl Lyrics {
+    pub fn found(&self) -> bool {
+        !self.lines.is_empty() || !self.plain.is_empty() || self.instrumental
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Repeat {
+    #[default]
+    Off,
+    All,
+    One,
+}
+
+impl Repeat {
+    pub fn cycle(self) -> Repeat {
+        match self {
+            Repeat::Off => Repeat::All,
+            Repeat::All => Repeat::One,
+            Repeat::One => Repeat::Off,
+        }
+    }
+}
+
+/// The player: what plays, where, and the queue (app.js `player`).
+#[derive(Clone, Debug)]
+pub struct PlayerState {
+    pub current: Option<TrackRow>,
+    pub playing: bool,
+    /// Resolving / buffering.
+    pub loading: bool,
+    pub position_ms: u64,
+    /// When `position_ms` was last reported (positions are interpolated
+    /// between the backend's reports while playing).
+    pub position_at: std::time::Instant,
+    pub duration_ms: u64,
+    /// 0..=100 (gain = (v/100)^3 in the engine).
+    pub volume: f32,
+    /// Volume to come back to when unmuting.
+    pub last_volume: f32,
+    pub shuffle: bool,
+    pub repeat: Repeat,
+    /// The play context (the list a song was started from).
+    pub queue: Vec<TrackRow>,
+    /// Play order: indices into `queue`.
+    pub order: Vec<usize>,
+    /// Position in `order`.
+    pub queue_pos: usize,
+    /// "Play next" / "Add to queue" songs, played before the context goes on.
+    pub user_queue: Vec<TrackRow>,
+    /// Radio / My Wave seed label when the queue refills itself.
+    pub radio: Option<String>,
+    /// Shuffle state for the order (xorshift; deterministic in tests).
+    pub rng: u64,
+}
+
+impl Default for PlayerState {
+    fn default() -> Self {
+        PlayerState {
+            current: None,
+            playing: false,
+            loading: false,
+            position_ms: 0,
+            position_at: std::time::Instant::now(),
+            duration_ms: 0,
+            volume: 80.0,
+            last_volume: 80.0,
+            shuffle: false,
+            repeat: Repeat::Off,
+            queue: Vec::new(),
+            order: Vec::new(),
+            queue_pos: 0,
+            user_queue: Vec::new(),
+            radio: None,
+            rng: 0x9E37_79B9_7F4A_7C15,
+        }
+    }
+}
+
+impl PlayerState {
+    /// The position now, interpolated while playing.
+    pub fn position_now(&self) -> u64 {
+        if self.playing && !self.loading {
+            let p = self.position_ms + self.position_at.elapsed().as_millis() as u64;
+            if self.duration_ms > 0 {
+                p.min(self.duration_ms)
+            } else {
+                p
+            }
+        } else {
+            self.position_ms
+        }
+    }
+}
+
+/// Home feed (home.js sections).
+#[derive(Clone, Debug, Default)]
+pub struct HomeFeed {
+    pub quick_picks: Vec<PlaylistCard>,
+    pub made_for_you: Vec<MixCard>,
+    pub trending: Vec<TrackRow>,
+    pub artists: Vec<ArtistCard>,
+    pub jump_back: Vec<TrackRow>,
+    /// No mixes made yet: the first-run card shows.
+    pub mixes_pending: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SearchPage {
+    pub query: String,
+    pub source: Source,
+    pub tracks: Vec<TrackRow>,
+    /// YouTube Music albums row.
+    pub albums: Vec<AlbumCard>,
+    pub artists: Vec<ArtistCard>,
+    pub has_more: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DiscoverFeed {
+    pub wave: Vec<TrackRow>,
+    /// "Picked from what's trending…" line.
+    pub wave_basis: String,
+    pub for_you: Vec<PlaylistCard>,
+    pub stations: Vec<MixCard>,
+    pub artists: Vec<ArtistCard>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum DownloadState {
+    Queued,
+    Running { done: u64, total: u64 },
+    Done,
+    Failed(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct DownloadRow {
+    pub track: TrackRow,
+    pub state: DownloadState,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LibrarySnapshot {
+    pub likes: Vec<TrackRow>,
+    /// From SoundCloud.
+    pub playlists: Vec<PlaylistCard>,
+    /// Saved in noxx.
+    pub local_playlists: Vec<PlaylistCard>,
+    pub history: Vec<TrackRow>,
+    pub downloads: Vec<DownloadRow>,
+    pub local_files: Vec<TrackRow>,
+}
+
+/// A playlist, album or mix page.
+#[derive(Clone, Debug)]
+pub struct PlaylistPage {
+    pub card: PlaylistCard,
+    /// Small uppercase line above the title ("PLAYLIST", "ALBUM · 2013").
+    pub kicker: String,
+    pub description: Option<String>,
+    pub tracks: Vec<TrackRow>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ArtistPage {
+    pub artist: ArtistCard,
+    pub banner: Option<String>,
+    pub verified: bool,
+    pub popular: Vec<TrackRow>,
+    pub albums: Vec<AlbumCard>,
+    pub singles: Vec<AlbumCard>,
+    pub related: Vec<ArtistCard>,
+    pub bio: Option<String>,
+    pub following: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct AccountInfo {
+    pub signed_in: bool,
+    pub expired: bool,
+    pub name: Option<String>,
+    pub avatar: Option<String>,
+}
+
+// ---------------------------------------------------------------- prefs
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SearchPos {
+    Left,
+    Middle,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RailMode {
+    Icons,
+    Normal,
+    Wide,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MusicSources {
+    Both,
+    SoundCloud,
+    YouTube,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemeMode {
+    Dark,
+    Light,
+    /// Colours from the playing cover.
+    Auto,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NoxxLayout {
+    Minimal,
+    Full,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Fit {
+    Fit,
+    Zoom,
+    Stretch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NpCover {
+    Large,
+    Shaped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WordStyle {
+    Gradient,
+    Words,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LyricsEase {
+    InOut,
+    Quad,
+    Sine,
+    OutQuart,
+    OutSine,
+    Expo,
+    Linear,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MiniPos {
+    TopLeft,
+    TopCenter,
+    TopRight,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MiniCover {
+    Record,
+    Wavy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MiniViz {
+    Bars,
+    Wave,
+    Dots,
+    Off,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Enhancer {
+    HqMusic3,
+    Glyphs7B,
+    Fyro11,
+}
+
+impl Enhancer {
+    pub fn label(self) -> &'static str {
+        match self {
+            Enhancer::HqMusic3 => "hqmusic-3",
+            Enhancer::Glyphs7B => "glyphs-7B",
+            Enhancer::Fyro11 => "fyro1.1",
+        }
+    }
+}
+
+/// The Audio panel (fx.js): enhancer, EQ, effects, tempo and pitch.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SoundPrefs {
+    pub enhancer_on: bool,
+    pub enhancer: Enhancer,
+    /// −50..50 each.
+    pub vocal: f32,
+    pub air: f32,
+    pub bass: f32,
+    /// 3-band tone (200 Hz low shelf / 1 kHz peak / 4 kHz high shelf), dB ±12.
+    pub tone: [f32; 3],
+    /// 10 peaking bands (32 Hz … 16 kHz), dB ±12.
+    pub bands: [f32; 10],
+    /// 0..100 each.
+    pub distortion: f32,
+    pub echo: f32,
+    pub reverb: f32,
+    /// 0.5..2 (keeps pitch).
+    pub speed: f32,
+    /// 0.5..2 (tape: speed and pitch together).
+    pub speed_pitch: f32,
+    /// Semitones −12..12.
+    pub pitch: f32,
+    pub normalize: bool,
+    /// Last applied preset key.
+    pub preset: String,
+    pub smooth_presets: bool,
+    pub persist: bool,
+}
+
+impl Default for SoundPrefs {
+    fn default() -> Self {
+        SoundPrefs {
+            enhancer_on: false,
+            enhancer: Enhancer::HqMusic3,
+            vocal: 0.0,
+            air: 0.0,
+            bass: 0.0,
+            tone: [0.0; 3],
+            bands: [0.0; 10],
+            distortion: 0.0,
+            echo: 0.0,
+            reverb: 0.0,
+            speed: 1.0,
+            speed_pitch: 1.0,
+            pitch: 0.0,
+            normalize: false,
+            preset: "default".into(),
+            smooth_presets: true,
+            persist: false,
+        }
+    }
+}
+
+impl SoundPrefs {
+    pub const BANDS_HZ: [u32; 10] = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+
+    /// Everything that changes the sound, for the footer ("Default sound"
+    /// or "High Quality · Normalize · …").
+    pub fn summary(&self) -> String {
+        let mut parts = Vec::new();
+        if self.enhancer_on {
+            parts.push("High Quality");
+        }
+        if self.normalize {
+            parts.push("Normalize");
+        }
+        if self.speed != 1.0 || self.speed_pitch != 1.0 || self.pitch != 0.0 {
+            parts.push("Speed / pitch");
+        }
+        if self.distortion > 0.0 || self.echo > 0.0 || self.reverb > 0.0 {
+            parts.push("Effects");
+        }
+        if self.tone.iter().chain(self.bands.iter()).any(|v| *v != 0.0) {
+            parts.push("EQ");
+        }
+        if parts.is_empty() {
+            "Default sound".into()
+        } else {
+            parts.join(" · ")
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        let d = SoundPrefs::default();
+        self.enhancer_on == d.enhancer_on
+            && self.tone == d.tone
+            && self.bands == d.bands
+            && self.distortion == 0.0
+            && self.echo == 0.0
+            && self.reverb == 0.0
+            && self.speed == 1.0
+            && self.speed_pitch == 1.0
+            && self.pitch == 0.0
+            && !self.normalize
+    }
+
+    /// Built-in presets (fx.js:29-36): (key, label).
+    pub const PRESETS: [(&'static str, &'static str); 6] = [
+        ("default", "Default"),
+        ("speedup", "Speed up (original pitch)"),
+        ("speedup_tape", "Speed up (tape pitch)"),
+        ("slowed", "Slowed + reverb"),
+        ("nightcore", "Nightcore"),
+        ("distortion", "Distortion hard"),
+    ];
+
+    pub fn apply_preset(&mut self, key: &str) {
+        let keep = (self.smooth_presets, self.persist);
+        let mut n = SoundPrefs {
+            preset: key.to_string(),
+            ..SoundPrefs::default()
+        };
+        match key {
+            "speedup" => n.speed = 1.35,
+            "speedup_tape" => n.speed_pitch = 1.30,
+            "slowed" => {
+                n.speed_pitch = 0.82;
+                n.reverb = 65.0;
+                n.echo = 15.0;
+            }
+            "nightcore" => {
+                n.speed_pitch = 1.25;
+                n.reverb = 20.0;
+            }
+            "distortion" => n.distortion = 75.0,
+            _ => {}
+        }
+        (n.smooth_presets, n.persist) = keep;
+        *self = n;
+    }
+}
+
+/// One rebindable action (ui.md §6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Shortcut {
+    PlayPause,
+    Next,
+    Prev,
+    SeekFwd,
+    SeekBack,
+    VolUp,
+    VolDown,
+    Mute,
+    Like,
+    Shuffle,
+    Repeat,
+    Search,
+    Back,
+    Forward,
+    ShowWindow,
+    MiniPlayer,
+}
+
+impl Shortcut {
+    pub const ALL: [Shortcut; 16] = [
+        Shortcut::PlayPause,
+        Shortcut::Next,
+        Shortcut::Prev,
+        Shortcut::SeekFwd,
+        Shortcut::SeekBack,
+        Shortcut::VolUp,
+        Shortcut::VolDown,
+        Shortcut::Mute,
+        Shortcut::Like,
+        Shortcut::Shuffle,
+        Shortcut::Repeat,
+        Shortcut::Search,
+        Shortcut::Back,
+        Shortcut::Forward,
+        Shortcut::ShowWindow,
+        Shortcut::MiniPlayer,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Shortcut::PlayPause => "Play / Pause",
+            Shortcut::Next => "Next track",
+            Shortcut::Prev => "Previous track",
+            Shortcut::SeekFwd => "Seek forward 5 s",
+            Shortcut::SeekBack => "Seek back 5 s",
+            Shortcut::VolUp => "Volume up",
+            Shortcut::VolDown => "Volume down",
+            Shortcut::Mute => "Mute / Unmute",
+            Shortcut::Like => "Like current song",
+            Shortcut::Shuffle => "Shuffle",
+            Shortcut::Repeat => "Repeat",
+            Shortcut::Search => "Search",
+            Shortcut::Back => "Go back",
+            Shortcut::Forward => "Go forward",
+            Shortcut::ShowWindow => "Show noxx",
+            Shortcut::MiniPlayer => "Mini player",
+        }
+    }
+
+    /// Default in-app binding, in GPUI keystroke syntax ("" = none).
+    pub fn default_keys(self) -> &'static [&'static str] {
+        match self {
+            Shortcut::PlayPause => &["space"],
+            Shortcut::Next => &["ctrl-right"],
+            Shortcut::Prev => &["ctrl-left"],
+            Shortcut::SeekFwd => &["right"],
+            Shortcut::SeekBack => &["left"],
+            Shortcut::VolUp => &["ctrl-up"],
+            Shortcut::VolDown => &["ctrl-down"],
+            Shortcut::Mute => &["m"],
+            Shortcut::Like => &["l"],
+            Shortcut::Shuffle => &["h"],
+            Shortcut::Repeat => &["r"],
+            Shortcut::Search => &["/", "ctrl-f"],
+            Shortcut::Back => &["alt-left"],
+            Shortcut::Forward => &["alt-right"],
+            Shortcut::ShowWindow | Shortcut::MiniPlayer => &[],
+        }
+    }
+
+    /// Works while typing in a field.
+    pub fn while_typing(self) -> bool {
+        matches!(self, Shortcut::Back | Shortcut::Forward | Shortcut::Search)
+    }
+}
+
+/// A "Don't play this" entry.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Blocked {
+    Song { key: String, title: String, artist: String },
+    Artist { name: String },
+}
+
+/// Every setting from docs/port/ui.md §5, with the Tauri app's names and
+/// defaults (the backend persists this; the views edit it).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Prefs {
+    // Interface
+    pub ui_scale: f32,
+    pub search_pos: SearchPos,
+    pub no_hand_cursor: bool,
+    pub autoplay: bool,
+    pub search_history: bool,
+    pub resume_session: bool,
+    pub docked_shell: bool,
+    pub rail: RailMode,
+    pub m3_cover: bool,
+    pub music_sources: MusicSources,
+    pub np_cover: NpCover,
+    pub np_tint: bool,
+    pub np_show_next: bool,
+    pub np_show_artist: bool,
+    pub np_show_credits: bool,
+    pub np_glow: bool,
+    pub np_glow_intensity: f32,
+    pub bar_wave: bool,
+    pub viz_opacity: f32,
+    pub viz_smooth: f32,
+    pub viz_sens: f32,
+    pub tvk_viz: bool,
+    pub tvk_viz_lyrics: bool,
+    pub mini_pos: MiniPos,
+    pub mini_cover: MiniCover,
+    pub mini_viz: MiniViz,
+    pub mini_on_minimize: bool,
+    pub perf_mode: bool,
+    // Theme
+    pub theme_mode: ThemeMode,
+    pub palette_style: String,
+    pub accent: u32,
+    /// 0 = black and white.
+    pub intensity: f32,
+    pub brightness: f32,
+    pub highlight: bool,
+    pub font_scale: f32,
+    pub radius: f32,
+    pub ui_alpha: f32,
+    pub text_alpha: f32,
+    /// look-noxx "Background and glass".
+    pub noxx_blur: f32,
+    pub noxx_glass: f32,
+    pub noxx_glow: f32,
+    pub noxx_dim: f32,
+    pub noxx_layout: NoxxLayout,
+    pub mesh: bool,
+    pub mesh_follow: bool,
+    pub mesh_cover: bool,
+    // Banners
+    pub banners: bool,
+    pub track_banners: bool,
+    pub banner_media: Option<String>,
+    pub banner_fit: Fit,
+    pub banner_blur: f32,
+    pub banner_opacity: f32,
+    pub banner_fade: f32,
+    pub bg_media: Option<String>,
+    pub bg_opacity: f32,
+    pub bg_blur: f32,
+    pub cover_bg: bool,
+    pub cover_bg_brightness: f32,
+    pub ui_alpha_auto: bool,
+    pub clip_fx: bool,
+    // Tracks
+    pub wavy_progress: bool,
+    pub progress_knob: bool,
+    pub progress_bg: bool,
+    /// Seconds, 0..12.
+    pub crossfade: f32,
+    pub search_artists: bool,
+    pub show_local: bool,
+    pub pause_on_unplug: bool,
+    pub keep_awake: bool,
+    pub blocked: Vec<Blocked>,
+    // Lyrics
+    pub lyrics_translate: bool,
+    pub lyrics_lang: String,
+    pub lyrics_auto_translate: bool,
+    pub lyrics_ease: LyricsEase,
+    pub lyrics_speed: f32,
+    pub lyrics_word_style: WordStyle,
+    pub lyrics_tight: f32,
+    pub lyrics_online: bool,
+    pub lyrics_karaoke: bool,
+    pub lyrics_autoscroll: bool,
+    pub lyrics_sweep: bool,
+    /// Global offset, ms ("+" shows lines sooner).
+    pub lyrics_offset_ms: i64,
+    /// Per-song offsets by track key.
+    pub lyrics_offsets: HashMap<String, i64>,
+    // Integrations
+    pub album_version: bool,
+    pub discord_rpc: bool,
+    // Storage
+    pub song_cache: bool,
+    pub cache_limit_gb: f32,
+    pub auto_likes: bool,
+    pub auto_likes_max: u32,
+    pub music_folder: Option<String>,
+    pub download_folder: Option<String>,
+    // Advanced
+    pub albums_in_search: bool,
+    pub home_ambient: bool,
+    pub my_wave: bool,
+    pub jump_back: bool,
+    pub reduce_motion: bool,
+    pub tray_on_close: bool,
+    pub media_keys: bool,
+    pub multi_instance: bool,
+    pub updates_auto: bool,
+    // Sound
+    pub sound: SoundPrefs,
+    pub sleep_minutes: Option<u32>,
+    // Keys: action → in-app combos (GPUI keystroke syntax) and system-wide.
+    pub keys: HashMap<Shortcut, Vec<String>>,
+    pub global_keys: HashMap<Shortcut, String>,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs {
+            ui_scale: 100.0,
+            search_pos: SearchPos::Middle,
+            no_hand_cursor: true,
+            autoplay: true,
+            search_history: true,
+            resume_session: true,
+            docked_shell: true,
+            rail: RailMode::Normal,
+            m3_cover: false,
+            music_sources: MusicSources::Both,
+            np_cover: NpCover::Large,
+            np_tint: true,
+            np_show_next: true,
+            np_show_artist: true,
+            np_show_credits: true,
+            np_glow: !cfg!(target_os = "linux"),
+            np_glow_intensity: 60.0,
+            bar_wave: false,
+            viz_opacity: 85.0,
+            viz_smooth: 70.0,
+            viz_sens: 100.0,
+            tvk_viz: true,
+            tvk_viz_lyrics: false,
+            mini_pos: MiniPos::TopRight,
+            mini_cover: MiniCover::Record,
+            mini_viz: MiniViz::Bars,
+            mini_on_minimize: false,
+            perf_mode: false,
+            theme_mode: ThemeMode::Dark,
+            palette_style: "classic".into(),
+            accent: 0xB69DF8,
+            intensity: 0.0,
+            brightness: 50.0,
+            highlight: true,
+            font_scale: 100.0,
+            radius: 16.0,
+            ui_alpha: 100.0,
+            text_alpha: 100.0,
+            noxx_blur: 24.0,
+            noxx_glass: 84.0,
+            noxx_glow: 60.0,
+            noxx_dim: 0.0,
+            noxx_layout: NoxxLayout::Minimal,
+            mesh: false,
+            mesh_follow: true,
+            mesh_cover: false,
+            banners: true,
+            track_banners: true,
+            banner_media: None,
+            banner_fit: Fit::Zoom,
+            banner_blur: 3.0,
+            banner_opacity: 100.0,
+            banner_fade: 38.0,
+            bg_media: None,
+            bg_opacity: 100.0,
+            bg_blur: 0.0,
+            cover_bg: true,
+            cover_bg_brightness: 30.0,
+            ui_alpha_auto: true,
+            clip_fx: true,
+            wavy_progress: false,
+            progress_knob: true,
+            progress_bg: true,
+            crossfade: 4.0,
+            search_artists: true,
+            show_local: true,
+            pause_on_unplug: true,
+            keep_awake: false,
+            blocked: Vec::new(),
+            lyrics_translate: false,
+            lyrics_lang: "en".into(),
+            lyrics_auto_translate: false,
+            lyrics_ease: LyricsEase::InOut,
+            lyrics_speed: 1.0,
+            lyrics_word_style: WordStyle::Gradient,
+            lyrics_tight: 2.0,
+            lyrics_online: true,
+            lyrics_karaoke: true,
+            lyrics_autoscroll: true,
+            lyrics_sweep: true,
+            lyrics_offset_ms: 0,
+            lyrics_offsets: HashMap::new(),
+            album_version: true,
+            discord_rpc: true,
+            song_cache: true,
+            cache_limit_gb: 3.0,
+            auto_likes: false,
+            auto_likes_max: 250,
+            music_folder: None,
+            download_folder: None,
+            albums_in_search: true,
+            home_ambient: true,
+            my_wave: true,
+            jump_back: true,
+            reduce_motion: false,
+            tray_on_close: true,
+            media_keys: true,
+            multi_instance: false,
+            updates_auto: true,
+            sound: SoundPrefs::default(),
+            sleep_minutes: None,
+            keys: Shortcut::ALL
+                .iter()
+                .map(|s| (*s, s.default_keys().iter().map(|k| k.to_string()).collect()))
+                .collect(),
+            global_keys: HashMap::new(),
+        }
+    }
+}
+
+impl Prefs {
+    /// Lyrics offset for a song: global + per-song, ms.
+    pub fn lyrics_offset(&self, key: &str) -> i64 {
+        self.lyrics_offset_ms + self.lyrics_offsets.get(key).copied().unwrap_or(0)
+    }
+
+    /// Nudge an offset by `delta_ms` (±250), clamped ±30 s; zero entries go.
+    pub fn nudge_lyrics_offset(&mut self, key: Option<&str>, delta_ms: i64) {
+        match key {
+            Some(k) => {
+                let v = (self.lyrics_offsets.get(k).copied().unwrap_or(0) + delta_ms)
+                    .clamp(-30_000, 30_000);
+                if v == 0 {
+                    self.lyrics_offsets.remove(k);
+                } else {
+                    if self.lyrics_offsets.len() >= 500 && !self.lyrics_offsets.contains_key(k) {
+                        if let Some(first) = self.lyrics_offsets.keys().next().cloned() {
+                            self.lyrics_offsets.remove(&first);
+                        }
+                    }
+                    self.lyrics_offsets.insert(k.to_string(), v);
+                }
+            }
+            None => {
+                self.lyrics_offset_ms = (self.lyrics_offset_ms + delta_ms).clamp(-30_000, 30_000)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- formatting
+
+/// "3:48" / "1:02:05".
+pub fn fmt_time(ms: u64) -> String {
+    let s = ms / 1000;
+    let (h, m, s) = (s / 3600, (s / 60) % 60, s % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// "2 h 14 min" / "38 min".
+pub fn fmt_total(ms: u64) -> String {
+    let min = ms / 60_000;
+    if min >= 60 {
+        format!("{} h {} min", min / 60, min % 60)
+    } else {
+        format!("{min} min")
+    }
+}
+
+/// "1.2M" / "34K" / "812".
+pub fn fmt_count(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1e6)
+    } else if n >= 10_000 {
+        format!("{}K", n / 1000)
+    } else if n >= 1000 {
+        format!("{:.1}K", n as f64 / 1e3)
+    } else {
+        n.to_string()
+    }
+}
+
+/// "1 track" / "20 tracks".
+pub fn plural(n: usize, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {many}")
+    }
+}
+
+/// The home greeting by hour (night < 5, morning < 12, afternoon < 18, evening).
+pub fn greeting(hour: u32) -> &'static str {
+    match hour {
+        0..5 => "Good night",
+        5..12 => "Good morning",
+        12..18 => "Good afternoon",
+        _ => "Good evening",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_format() {
+        assert_eq!(fmt_time(0), "0:00");
+        assert_eq!(fmt_time(228_000), "3:48");
+        assert_eq!(fmt_time(3_725_000), "1:02:05");
+        assert_eq!(fmt_total(8_040_000), "2 h 14 min");
+        assert_eq!(fmt_total(600_000), "10 min");
+        assert_eq!(fmt_count(1_234_567), "1.2M");
+        assert_eq!(fmt_count(34_500), "34K");
+        assert_eq!(fmt_count(812), "812");
+    }
+
+    #[test]
+    fn greetings_by_hour() {
+        assert_eq!(greeting(2), "Good night");
+        assert_eq!(greeting(9), "Good morning");
+        assert_eq!(greeting(14), "Good afternoon");
+        assert_eq!(greeting(21), "Good evening");
+    }
+
+    #[test]
+    fn offsets_nudge_and_clear() {
+        let mut p = Prefs::default();
+        p.nudge_lyrics_offset(Some("sc:1"), 250);
+        p.nudge_lyrics_offset(None, -500);
+        assert_eq!(p.lyrics_offset("sc:1"), -250);
+        p.nudge_lyrics_offset(Some("sc:1"), -250);
+        assert!(p.lyrics_offsets.is_empty());
+        p.nudge_lyrics_offset(None, -40_000);
+        assert_eq!(p.lyrics_offset_ms, -30_000);
+    }
+
+    #[test]
+    fn presets_and_summary() {
+        let mut s = SoundPrefs::default();
+        assert_eq!(s.summary(), "Default sound");
+        assert!(s.is_default());
+        s.apply_preset("slowed");
+        assert_eq!(s.speed_pitch, 0.82);
+        assert_eq!(s.summary(), "Speed / pitch · Effects");
+        s.bands[3] = 2.0;
+        assert!(s.summary().ends_with("EQ"));
+        s.apply_preset("default");
+        assert!(s.is_default());
+    }
+
+    #[test]
+    fn prefs_serde_round_trip() {
+        let p = Prefs::default();
+        let s = serde_json::to_string(&p).unwrap();
+        let back: Prefs = serde_json::from_str(&s).unwrap();
+        assert_eq!(p, back);
+    }
+
+    #[test]
+    fn every_shortcut_has_a_name() {
+        assert_eq!(Shortcut::ALL.len(), 16);
+        let bound = Shortcut::ALL.iter().filter(|s| !s.default_keys().is_empty()).count();
+        assert_eq!(bound, 14);
+    }
+}

@@ -1,0 +1,325 @@
+#![allow(dead_code)]
+//! noxx palette and metrics, with the user's appearance applied at runtime.
+//!
+//! Colours are named by their noxx-dark value (`c(PANEL)`); the active theme,
+//! accent and background remap those values when drawn, so a theme switch
+//! restyles every view without threading a palette through the code.
+//! Lengths go through [`px`] (UI scale), [`tx`] (UI scale × font size) and
+//! [`rx`] (UI scale × corner style).
+
+use gpui_kit::{Hsla, Pixels, Rgba, rgb, rgba};
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+pub const GROUND: u32 = 0x0C0C0D;
+pub const PANEL: u32 = 0x121213;
+pub const RAISED: u32 = 0x19191B;
+pub const FIELD: u32 = 0x151517;
+pub const HOVER: u32 = 0x222224;
+pub const HIGHEST: u32 = 0x2E2E31;
+/// One step above HIGHEST (scrollbar hover, pressed fills on raised).
+pub const BRIGHT: u32 = 0x3A3A3D;
+pub const BRIGHTER: u32 = 0x46464A;
+pub const TEXT: u32 = 0xECECF0;
+pub const DIM: u32 = 0x8B8B91;
+pub const MUTE: u32 = 0x6A6A70;
+pub const ACCENT: u32 = 0xE2E2E8;
+pub const ACCENT_HOVER: u32 = 0xF2F2F6;
+pub const ACCENT_PRESS: u32 = 0xCFCFD6;
+/// Text on the accent. Its own value (not GROUND's) so it can be remapped
+/// to whatever contrasts with a custom accent.
+pub const ON_ACCENT: u32 = 0x0C0C0E;
+pub const DANGER: u32 = 0xF07A7A;
+pub const WARN: u32 = 0xE8C580;
+pub const CLOSE_HOVER: u32 = 0xE81123;
+/// Popups: menus, dropdowns (noxx's --nx-pop).
+pub const POP: u32 = 0x222225;
+/// Community-limited accounts.
+pub const LIMITED: u32 = 0xF0A35E;
+/// Quiet "all good" (Steam running).
+pub const OK: u32 = 0x7FCB9A;
+/// Ring on popups: on-surface at 8%.
+pub const RING: u32 = 0xECECF014;
+/// Modal scrim.
+pub const SCRIM: u32 = 0x00000099;
+/// Hairline divider: on-surface at 11%.
+pub const SEP: u32 = 0xECECF01C;
+
+/// Top bar (window chrome + search).
+pub const TOPBAR_H: f32 = 58.0;
+pub const CARD_R: f32 = 16.0;
+/// The playbar card (look-noxx 88 px at the web app's 0.9 zoom).
+pub const NOW_H: f32 = 80.0;
+/// The right panel (now playing / queue / lyrics).
+pub const RIGHT_W: f32 = 306.0;
+/// The right panel hides below this window width.
+pub const RIGHT_MIN_WINDOW: f32 = 1100.0;
+/// Uniform track row height (64 px row + 4 px gap at 0.9 zoom).
+pub const TRACK_ROW_H: f32 = 61.0;
+pub const GAP: f32 = 10.0;
+
+pub const RAIL_DEFAULT: f32 = 184.0;
+pub const RAIL_MIN: f32 = 64.0;
+pub const RAIL_MAX: f32 = 280.0;
+/// Below this the rail shows icons only.
+pub const RAIL_ICONS: f32 = 120.0;
+pub const DETAIL_DEFAULT: f32 = 340.0;
+pub const DETAIL_MIN: f32 = 300.0;
+pub const LIST_MIN: f32 = 440.0;
+
+/// Theme presets: (key, label).
+pub const THEMES: [(&str, &str); 3] = [
+    ("noxx", "noxx dark"),
+    ("oled", "OLED black"),
+    ("graphite", "Graphite"),
+];
+
+/// Accent presets: (key, label, colour).
+pub const ACCENTS: [(&str, &str, u32); 8] = [
+    ("noxx", "noxx white", 0xE2E2E8),
+    ("blue", "Blue", 0x8AB4F8),
+    ("violet", "Violet", 0xB39DFF),
+    ("green", "Mint", 0x7FCB9A),
+    ("amber", "Amber", 0xE8C580),
+    ("rose", "Rose", 0xF28FAD),
+    ("coral", "Coral", 0xF49B7A),
+    ("cyan", "Cyan", 0x6FD3E0),
+];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Density {
+    Compact,
+    Comfortable,
+    Spacious,
+}
+
+#[derive(Clone)]
+struct Look {
+    map: HashMap<u32, (u32, f32)>,
+    scale: f32,
+    font: f32,
+    radius: f32,
+    density: Density,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Look {
+            map: HashMap::new(),
+            scale: 1.0,
+            font: 1.0,
+            radius: 1.0,
+            density: Density::Comfortable,
+        }
+    }
+}
+
+thread_local! {
+    static LOOK: RefCell<Look> = RefCell::new(Look::default());
+}
+
+/// What the user picked, resolved.
+pub struct Appearance<'a> {
+    pub theme: &'a str,
+    pub accent: u32,
+    pub scale: f32,
+    pub font: f32,
+    pub radius: f32,
+    pub density: Density,
+    /// A background image shows through translucent panels.
+    pub see_through: bool,
+    /// Panel opacity while see-through (noxx "Card opacity", 0.4..1).
+    pub glass: f32,
+    /// Colour-mode token overrides ([`crate::palette::overrides`]).
+    pub overrides: &'a [(u32, u32)],
+}
+
+fn lum(hex: u32) -> f32 {
+    let ch = |s: u32| {
+        let v = ((hex >> s) & 0xFF) as f32 / 255.0;
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0)
+}
+
+fn mix_hex(a: u32, b: u32, t: f32) -> u32 {
+    let ch = |s: u32| {
+        let x = ((a >> s) & 0xFF) as f32;
+        let y = ((b >> s) & 0xFF) as f32;
+        ((x + (y - x) * t).round() as u32) & 0xFF
+    };
+    ch(16) << 16 | ch(8) << 8 | ch(0)
+}
+
+/// Text colour that reads on `accent` (WCAG contrast, dark preferred).
+pub fn on_accent(accent: u32) -> u32 {
+    let l = lum(accent);
+    let dark = (l + 0.05) / (lum(0x0C0C0D) + 0.05);
+    let light = (1.05) / (l + 0.05);
+    if dark >= light { 0x0C0C0D } else { 0xFFFFFF }
+}
+
+/// Install the look. Called whenever an appearance setting changes.
+pub fn apply(a: &Appearance<'_>) {
+    let base: [(u32, u32); 11] = match a.theme {
+        "oled" => [
+            (GROUND, 0x000000),
+            (PANEL, 0x0A0A0B),
+            (RAISED, 0x141416),
+            (FIELD, 0x0F0F10),
+            (HOVER, 0x1C1C1F),
+            (POP, 0x1C1C1F),
+            (HIGHEST, 0x28282C),
+            (BRIGHT, 0x343439),
+            (BRIGHTER, 0x404046),
+            (DIM, 0x8B8B91),
+            (MUTE, 0x66666C),
+        ],
+        "graphite" => [
+            (GROUND, 0x1A1B1E),
+            (PANEL, 0x222327),
+            (RAISED, 0x2A2B30),
+            (FIELD, 0x25262A),
+            (HOVER, 0x33343A),
+            (POP, 0x2E2F35),
+            (HIGHEST, 0x3E3F46),
+            (BRIGHT, 0x4A4B53),
+            (BRIGHTER, 0x56575F),
+            (DIM, 0x9C9DA6),
+            (MUTE, 0x7A7B84),
+        ],
+        _ => [
+            (GROUND, GROUND),
+            (PANEL, PANEL),
+            (RAISED, RAISED),
+            (FIELD, FIELD),
+            (HOVER, HOVER),
+            (POP, POP),
+            (HIGHEST, HIGHEST),
+            (BRIGHT, BRIGHT),
+            (BRIGHTER, BRIGHTER),
+            (DIM, DIM),
+            (MUTE, MUTE),
+        ],
+    };
+    let mut map: HashMap<u32, (u32, f32)> = base.iter().map(|&(k, v)| (k, (v, 1.0))).collect();
+    if a.theme == "graphite" {
+        map.insert(TEXT, (0xE8E9EE, 1.0));
+    }
+    let on = on_accent(a.accent);
+    map.insert(ACCENT, (a.accent, 1.0));
+    map.insert(ACCENT_HOVER, (mix_hex(a.accent, 0xFFFFFF, 0.3), 1.0));
+    map.insert(ACCENT_PRESS, (mix_hex(a.accent, 0x000000, 0.1), 1.0));
+    map.insert(ON_ACCENT, (on, 1.0));
+    for &(k, v) in a.overrides {
+        map.insert(k, (v, 1.0));
+    }
+    if a.see_through {
+        let g = a.glass.clamp(0.2, 1.0);
+        for (k, alpha) in [(PANEL, g), (FIELD, (g + 0.06).min(1.0)), (RAISED, (g + 0.08).min(1.0))] {
+            if let Some(e) = map.get_mut(&k) {
+                e.1 = alpha;
+            }
+        }
+    }
+    LOOK.with(|l| {
+        *l.borrow_mut() = Look {
+            map,
+            scale: a.scale.clamp(0.8, 1.3),
+            font: a.font.clamp(0.85, 1.2),
+            radius: a.radius,
+            density: a.density,
+        }
+    });
+}
+
+fn mapped(hex: u32) -> (u32, f32) {
+    LOOK.with(|l| l.borrow().map.get(&hex).copied().unwrap_or((hex, 1.0)))
+}
+
+pub fn c(hex: u32) -> Hsla {
+    let (v, a) = mapped(hex);
+    let mut col: Rgba = rgb(v);
+    col.a = a;
+    col.into()
+}
+
+pub fn ca(hex_rgba: u32) -> Hsla {
+    let (v, a) = mapped(hex_rgba >> 8);
+    let mut col: Rgba = rgba(v << 8 | (hex_rgba & 0xFF));
+    col.a *= a;
+    col.into()
+}
+
+/// The theme's ground, as a plain value.
+pub fn ground_hex() -> u32 {
+    mapped(GROUND).0
+}
+
+/// The current accent, as a plain value (for the settings preview).
+pub fn accent_hex() -> u32 {
+    mapped(ACCENT).0
+}
+
+pub fn scale() -> f32 {
+    LOOK.with(|l| l.borrow().scale)
+}
+
+/// A length, at the user's UI scale.
+pub fn px(v: f32) -> Pixels {
+    gpui_kit::px(v * scale())
+}
+
+/// A text size: UI scale × font size.
+pub fn tx(v: f32) -> Pixels {
+    LOOK.with(|l| {
+        let l = l.borrow();
+        gpui_kit::px(v * l.scale * l.font)
+    })
+}
+
+/// A corner radius: UI scale × corner style.
+pub fn rx(v: f32) -> Pixels {
+    LOOK.with(|l| {
+        let l = l.borrow();
+        gpui_kit::px(v * l.scale * l.radius)
+    })
+}
+
+pub fn density() -> Density {
+    LOOK.with(|l| l.borrow().density)
+}
+
+/// List row height (unscaled; pass through [`px`]).
+pub fn row_h() -> f32 {
+    match density() {
+        Density::Compact => 46.0,
+        Density::Comfortable => 58.0,
+        Density::Spacious => 68.0,
+    }
+}
+
+/// List avatar size and its corner radius (unscaled).
+pub fn row_avatar() -> (f32, f32) {
+    match density() {
+        Density::Compact => (34.0, 9.0),
+        Density::Comfortable => (44.0, 12.0),
+        Density::Spacious => (52.0, 14.0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contrast_picks_readable_text() {
+        assert_eq!(on_accent(0xE2E2E8), 0x0C0C0D);
+        assert_eq!(on_accent(0x1E3A8A), 0xFFFFFF);
+        assert_eq!(on_accent(0xE8C580), 0x0C0C0D);
+    }
+}

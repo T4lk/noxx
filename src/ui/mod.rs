@@ -1,0 +1,1135 @@
+//! The main window: one root view (`NoxxApp`) with its views split across
+//! `impl NoxxApp` blocks in the files of this module (the switcher's layout).
+//! The model lives in the `AppState` entity; views read it and call its
+//! methods, never the backend directly.
+
+pub mod actions;
+mod chrome;
+mod detail;
+mod discover;
+pub mod glow;
+mod home;
+mod library;
+mod lyrics_view;
+mod nowplaying;
+mod overlay;
+mod playbar;
+mod right;
+mod search;
+pub mod settings;
+mod sound;
+mod tracks;
+pub mod widgets;
+
+use crate::app_state::{AppEvent, AppState, Load, PageKey, ToastKind};
+use crate::assets::INTER_FAMILY;
+use crate::model::*;
+use crate::motion::{self, Fades};
+use crate::theme::*;
+#[allow(unused_imports)]
+use crate::theme::{px, rx, tx};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+use overlay::{Item, Menu, Modal, ModalKind, Toast};
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+pub type BoundsCell = Rc<Cell<Bounds<Pixels>>>;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LibTab {
+    Likes,
+    Playlists,
+    History,
+    Downloads,
+    Files,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SettingsTab {
+    Interface,
+    Theme,
+    Banners,
+    Tracks,
+    Sound,
+    Integrations,
+    Storage,
+    Advanced,
+    About,
+    CustomThemes,
+}
+
+/// Where the main panel is.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Route {
+    Home,
+    Search,
+    Discover,
+    Library(LibTab),
+    /// A playlist page ("likes" = Liked Songs).
+    Playlist(String),
+    Album(String),
+    Mix(String),
+    Artist(String),
+    NowPlaying,
+    Settings(SettingsTab),
+}
+
+/// What the right panel shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RightMode {
+    /// Cover, title and "Up next".
+    NowPlaying,
+    Lyrics,
+    /// The whole queue, reorderable.
+    Queue,
+}
+
+/// Which list a track row belongs to (a click plays that list from the row).
+#[derive(Clone, PartialEq, Debug)]
+pub enum ListSrc {
+    Likes,
+    History,
+    Files,
+    Search,
+    Trending,
+    Page(PageKey),
+    ArtistPopular(String),
+    JumpBack,
+}
+
+/// A held slider (settings, volume, seek, EQ).
+#[derive(Clone)]
+pub struct SliderDrag {
+    pub key: SharedString,
+    pub lo: f32,
+    pub hi: f32,
+    pub step: f32,
+    pub vertical: bool,
+    pub live: Rc<dyn Fn(&mut NoxxApp, f32, &mut Context<NoxxApp>)>,
+    pub commit: Option<Rc<dyn Fn(&mut NoxxApp, f32, &mut Context<NoxxApp>)>>,
+    pub last: f32,
+}
+
+/// A menu command.
+#[derive(Clone)]
+pub enum Cmd {
+    PlayNext(TrackRow),
+    AddToQueue(TrackRow),
+    ToggleLike(TrackRow),
+    AddToPlaylist { id: String, name: String, track: TrackRow },
+    NewPlaylist(Option<TrackRow>),
+    StartRadio(TrackRow),
+    GoArtist(TrackRow),
+    GoAlbum(TrackRow),
+    Download(TrackRow),
+    CopyLink(TrackRow),
+    BlockSong(TrackRow),
+    BlockArtist(String),
+    PlayUpcoming(usize),
+    RemoveUpcoming(usize),
+    SetSource(Source),
+    Go(Route),
+    Prefs(Rc<dyn Fn(&mut Prefs)>),
+    Sleep(Option<u32>),
+    SleepEnd,
+    ImportPlaylist,
+    SignIn,
+    SignOut,
+    Search(String),
+    ClearRecent,
+    ShowShortcuts,
+    EditLyricsOffset(i64),
+    RenamePlaylist(String, String),
+    DeletePlaylist(String, String),
+    RemoveFromPlaylist(String, String),
+    DownloadAll(Vec<TrackRow>),
+}
+
+pub struct NoxxApp {
+    pub(crate) state: Entity<AppState>,
+    focus: FocusHandle,
+    route: Route,
+    back: Vec<Route>,
+    fwd: Vec<Route>,
+    view_gen: u64,
+    hover: Option<SharedString>,
+    pressed: Option<SharedString>,
+    fades: Fades,
+    search: Entity<InputState>,
+    modal_input: Entity<InputState>,
+    search_open: bool,
+    menu: Option<Menu>,
+    menu_seq: u64,
+    modal: Option<Modal>,
+    modal_seq: u64,
+    toasts: Vec<Toast>,
+    toast_seq: u64,
+    list_scroll: UniformListScrollHandle,
+    page_scroll: ScrollHandle,
+    right_scroll: ScrollHandle,
+    lyrics_scroll: ScrollHandle,
+    right: RightMode,
+    tv: bool,
+    tv_fullscreened: bool,
+    cells: HashMap<SharedString, BoundsCell>,
+    drag: Option<SliderDrag>,
+    seek_preview: Option<f32>,
+    seek_hover: Option<f32>,
+    glow: glow::Glow,
+    look_key: u64,
+    lyrics_hold: Option<Instant>,
+    lyrics_seen: Option<String>,
+    rebinding: Option<Shortcut>,
+    last_frame: Instant,
+    /// The last settings tab (the sidebar's Settings reopens it).
+    pub(crate) settings_tab: SettingsTab,
+    /// My Wave coverflow: the card in the middle.
+    pub(crate) wave_focus: usize,
+    wave_wheel_at: Instant,
+    _subs: Vec<Subscription>,
+}
+
+impl NoxxApp {
+    pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("What do you want to play?"));
+        let modal_input = cx.new(|cx| InputState::new(window, cx));
+        let subs = vec![
+            cx.observe(&state, |_, _, cx| cx.notify()),
+            cx.subscribe(&state, |this: &mut Self, _, ev: &AppEvent, cx| match ev {
+                AppEvent::Toast(t, k) => this.toast(t.clone(), *k, cx),
+                AppEvent::PrefsChanged => cx.notify(),
+                AppEvent::TrackChanged => {
+                    this.lyrics_hold = None;
+                    cx.notify();
+                }
+            }),
+            cx.subscribe_in(&search, window, |this: &mut Self, s, ev: &InputEvent, window, cx| match ev {
+                InputEvent::PressEnter { .. } => {
+                    let q = s.read(cx).value().to_string();
+                    this.run_search(q, window, cx);
+                }
+                InputEvent::Change => {
+                    let q = s.read(cx).value().to_string();
+                    this.search_open = q.is_empty();
+                    this.search_typed(q, cx);
+                }
+                InputEvent::Focus => {
+                    this.search_open = s.read(cx).value().is_empty();
+                    cx.notify();
+                }
+                InputEvent::Blur => {
+                    // Let a click on a recent search land first.
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(Duration::from_millis(150)).await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.search_open = false;
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+            }),
+            cx.subscribe_in(&modal_input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = ev {
+                    this.confirm_modal(window, cx);
+                }
+            }),
+        ];
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let me = NoxxApp {
+            state,
+            focus,
+            route: Route::Home,
+            back: Vec::new(),
+            fwd: Vec::new(),
+            view_gen: 0,
+            hover: None,
+            pressed: None,
+            fades: Fades::default(),
+            search,
+            modal_input,
+            search_open: false,
+            menu: None,
+            menu_seq: 0,
+            modal: None,
+            modal_seq: 0,
+            toasts: Vec::new(),
+            toast_seq: 0,
+            list_scroll: UniformListScrollHandle::new(),
+            page_scroll: ScrollHandle::new(),
+            right_scroll: ScrollHandle::new(),
+            lyrics_scroll: ScrollHandle::new(),
+            right: RightMode::NowPlaying,
+            tv: false,
+            tv_fullscreened: false,
+            cells: HashMap::new(),
+            drag: None,
+            seek_preview: None,
+            seek_hover: None,
+            glow: glow::Glow::default(),
+            look_key: 0,
+            lyrics_hold: None,
+            lyrics_seen: None,
+            rebinding: None,
+            last_frame: Instant::now(),
+            settings_tab: SettingsTab::Interface,
+            wave_focus: 0,
+            wave_wheel_at: Instant::now(),
+            _subs: subs,
+        };
+        let prefs = me.state.read(cx).prefs.clone();
+        actions::bind_keys(&prefs, cx);
+        me
+    }
+
+    /// Debug builds: `NOXX_DEMO=play,search:daft punk,settings:theme …`
+    /// opens screens at start for screenshots (like the switcher's
+    /// `NOXX_SWITCHER_DEMO`). Items run in order.
+    pub fn apply_demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !cfg!(debug_assertions) {
+            return;
+        }
+        let Ok(spec) = std::env::var("NOXX_DEMO") else { return };
+        for item in spec.split(',').map(str::trim) {
+            let (k, arg) = item.split_once(':').unwrap_or((item, ""));
+            match k {
+                "play" => {
+                    // Wait for the demo library, then play the likes.
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(Duration::from_millis(300)).await;
+                        let _ = this.update(cx, |this, cx| {
+                            let likes = this.state.read(cx).likes().to_vec();
+                            this.state.update(cx, |s, cx| s.play_list(likes, 3, None, cx));
+                        });
+                    })
+                    .detach();
+                }
+                "search" => self.run_search(arg.to_string(), window, cx),
+                "source" => {
+                    let src = match arg {
+                        "youtube" => Source::YouTube,
+                        "ytmusic" => Source::YouTubeMusic,
+                        _ => Source::SoundCloud,
+                    };
+                    self.state.update(cx, |s, cx| s.set_search_source(src, cx));
+                }
+                "home" => self.go(Route::Home, cx),
+                "discover" => self.go(Route::Discover, cx),
+                "wave" => self.wave_focus = arg.parse().unwrap_or(0),
+                "likes" => self.go(Route::Library(LibTab::Likes), cx),
+                "playlists" => self.go(Route::Library(LibTab::Playlists), cx),
+                "history" => self.go(Route::Library(LibTab::History), cx),
+                "files" => self.go(Route::Library(LibTab::Files), cx),
+                "downloads" => self.go(Route::Library(LibTab::Downloads), cx),
+                "playlist" => self.go(Route::Playlist(arg.to_string()), cx),
+                "album" => self.go(Route::Album(arg.to_string()), cx),
+                "artist" => self.go(Route::Artist(arg.to_string()), cx),
+                "np" => self.go(Route::NowPlaying, cx),
+                "lyrics" => self.set_right(RightMode::Lyrics, cx),
+                "queue" => self.set_right(RightMode::Queue, cx),
+                "tv" => self.set_tv(true, window, cx),
+                "settings" => {
+                    let tab = settings::TABS
+                        .iter()
+                        .find(|t| t.1.to_lowercase().starts_with(&arg.to_lowercase()))
+                        .map(|t| t.0)
+                        .unwrap_or(SettingsTab::Interface);
+                    self.go(Route::Settings(tab), cx)
+                }
+                "modal" => match arg {
+                    "import" => self.open_modal(ModalKind::ImportPlaylist, window, cx),
+                    "shortcuts" => self.open_modal(ModalKind::Shortcuts, window, cx),
+                    _ => self.open_modal(ModalKind::CreatePlaylist(None), window, cx),
+                },
+                other => log::warn!("NOXX_DEMO: unknown item {other}"),
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ navigation
+
+    pub fn go(&mut self, route: Route, cx: &mut Context<Self>) {
+        if route == self.route {
+            return;
+        }
+        let old = std::mem::replace(&mut self.route, route);
+        self.back.push(old);
+        if self.back.len() > 100 {
+            self.back.remove(0);
+        }
+        self.fwd.clear();
+        self.entered(cx);
+    }
+
+    pub fn go_back(&mut self, cx: &mut Context<Self>) {
+        if let Some(r) = self.back.pop() {
+            let cur = std::mem::replace(&mut self.route, r);
+            self.fwd.push(cur);
+            self.entered(cx);
+        }
+    }
+
+    pub fn go_forward(&mut self, cx: &mut Context<Self>) {
+        if let Some(r) = self.fwd.pop() {
+            let cur = std::mem::replace(&mut self.route, r);
+            self.back.push(cur);
+            self.entered(cx);
+        }
+    }
+
+    /// A page was entered: reset scroll, replay the page animation, load data.
+    fn entered(&mut self, cx: &mut Context<Self>) {
+        self.view_gen += 1;
+        self.menu = None;
+        self.page_scroll.set_offset(point(gpui_kit::px(0.0), gpui_kit::px(0.0)));
+        self.list_scroll
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(point(gpui_kit::px(0.0), gpui_kit::px(0.0)));
+        let route = self.route.clone();
+        self.state.update(cx, |s, cx| match &route {
+            Route::Playlist(id) if id != "likes" => s.ensure_page(&PageKey::Playlist(id.clone()), cx),
+            Route::Album(id) => s.ensure_page(&PageKey::Album(id.clone()), cx),
+            Route::Mix(id) => s.ensure_page(&PageKey::Mix(id.clone()), cx),
+            Route::Artist(id) => s.ensure_artist(id, cx),
+            _ => {}
+        });
+        cx.notify();
+    }
+
+    fn run_search(&mut self, q: String, window: &mut Window, cx: &mut Context<Self>) {
+        let q = q.trim().to_string();
+        if q.is_empty() {
+            return;
+        }
+        self.search_open = false;
+        self.search
+            .update(cx, |s, cx| s.set_value(q.clone(), window, cx));
+        self.state.update(cx, |s, cx| s.search(&q, cx));
+        if self.route != Route::Search {
+            self.go(Route::Search, cx);
+        }
+        cx.notify();
+    }
+
+    /// Typing searches after a pause (380 ms, 2+ characters).
+    fn search_typed(&mut self, q: String, cx: &mut Context<Self>) {
+        cx.notify();
+        if q.trim().chars().count() < 2 {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(380)).await;
+            let _ = this.update(cx, |this, cx| {
+                let now = this.search.read(cx).value().to_string();
+                if now == q {
+                    this.state.update(cx, |s, cx| s.search(&q, cx));
+                    if this.route != Route::Search {
+                        this.go(Route::Search, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let h = self.search.read(cx).focus_handle(cx);
+        window.focus(&h, cx);
+        self.search_open = self.search.read(cx).value().is_empty();
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------ toasts
+
+    pub fn toast(&mut self, text: impl Into<SharedString>, kind: ToastKind, cx: &mut Context<Self>) {
+        let text: SharedString = text.into();
+        // Identical text restarts its timer instead of stacking.
+        self.toasts.retain(|t| t.text != text);
+        self.toast_seq += 1;
+        let id = self.toast_seq;
+        self.toasts.push(Toast {
+            id,
+            text,
+            kind,
+            leaving: false,
+        });
+        if self.toasts.len() > 3 {
+            self.toasts.remove(0);
+        }
+        let life = if kind == ToastKind::Error { 5000 } else { 3000 };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(life)).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(t) = this.toasts.iter_mut().find(|t| t.id == id) {
+                    t.leaving = true;
+                    cx.notify();
+                }
+            });
+            cx.background_executor()
+                .timer(Duration::from_millis(motion::FADE_MS + 20))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.toasts.retain(|t| t.id != id);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn info(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.toast(text, ToastKind::Info, cx);
+    }
+
+    // ------------------------------------------------------------ commands
+
+    pub fn run(&mut self, cmd: Cmd, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        let st = self.state.clone();
+        match cmd {
+            Cmd::PlayNext(t) => st.update(cx, |s, cx| s.add_to_queue(t, true, cx)),
+            Cmd::AddToQueue(t) => st.update(cx, |s, cx| s.add_to_queue(t, false, cx)),
+            Cmd::ToggleLike(t) => st.update(cx, |s, cx| s.toggle_like(&t, cx)),
+            Cmd::AddToPlaylist { id, name, track } => {
+                st.update(cx, |s, cx| s.add_to_playlist(&id, &name, &track, cx))
+            }
+            Cmd::NewPlaylist(t) => self.open_modal(ModalKind::CreatePlaylist(t), window, cx),
+            Cmd::ImportPlaylist => self.open_modal(ModalKind::ImportPlaylist, window, cx),
+            Cmd::StartRadio(t) => st.update(cx, |s, cx| s.start_radio(t, cx)),
+            Cmd::GoArtist(t) => {
+                if let Some(id) = t.artist_id {
+                    self.go(Route::Artist(id), cx);
+                } else {
+                    self.info(format!("No artist page for {}", t.artist), cx);
+                }
+            }
+            Cmd::GoAlbum(t) => {
+                let id = format!("album:{}", t.key.split(':').next_back().unwrap_or("0"));
+                self.go(Route::Album(id), cx);
+            }
+            Cmd::Download(t) => st.update(cx, |s, cx| s.download(vec![t], cx)),
+            Cmd::CopyLink(t) => match t.url {
+                Some(u) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(u));
+                    self.info("Link copied", cx);
+                }
+                None => self.info("This song has no link", cx),
+            },
+            Cmd::BlockSong(t) => st.update(cx, |s, cx| {
+                s.block(
+                    Blocked::Song {
+                        key: t.key.clone(),
+                        title: t.title.clone(),
+                        artist: t.artist.clone(),
+                    },
+                    cx,
+                )
+            }),
+            Cmd::BlockArtist(name) => st.update(cx, |s, cx| s.block(Blocked::Artist { name }, cx)),
+            Cmd::PlayUpcoming(ix) => st.update(cx, |s, cx| s.play_upcoming(ix, cx)),
+            Cmd::RemoveUpcoming(ix) => st.update(cx, |s, cx| s.remove_upcoming(ix, cx)),
+            Cmd::SetSource(src) => st.update(cx, |s, cx| s.set_search_source(src, cx)),
+            Cmd::Go(r) => self.go(r, cx),
+            Cmd::Prefs(f) => st.update(cx, |s, cx| s.update_prefs(cx, |p| f(p))),
+            Cmd::Sleep(None) => st.update(cx, |s, cx| s.set_sleep(None, cx)),
+            Cmd::Sleep(Some(min)) => st.update(cx, |s, cx| {
+                s.set_sleep(
+                    Some(crate::app_state::Sleep::At(
+                        Instant::now() + Duration::from_secs(min as u64 * 60),
+                    )),
+                    cx,
+                )
+            }),
+            Cmd::SleepEnd => st.update(cx, |s, cx| s.set_sleep(Some(crate::app_state::Sleep::EndOfTrack), cx)),
+            Cmd::SignIn => st.update(cx, |s, cx| s.sign_in(cx)),
+            Cmd::SignOut => st.update(cx, |s, cx| s.sign_out(cx)),
+            Cmd::Search(q) => self.run_search(q, window, cx),
+            Cmd::ClearRecent => st.update(cx, |s, cx| s.clear_recent_searches(cx)),
+            Cmd::ShowShortcuts => self.open_modal(ModalKind::Shortcuts, window, cx),
+            Cmd::RenamePlaylist(id, name) => self.open_modal(ModalKind::RenamePlaylist(id, name), window, cx),
+            Cmd::DeletePlaylist(id, name) => self.open_modal(ModalKind::DeletePlaylist(id, name), window, cx),
+            Cmd::RemoveFromPlaylist(id, key) => st.update(cx, |s, cx| s.remove_from_playlist(&id, &key, cx)),
+            Cmd::DownloadAll(list) => st.update(cx, |s, cx| s.download(list, cx)),
+            Cmd::EditLyricsOffset(d) => {
+                let key = st.read(cx).player.current.as_ref().map(|t| t.key.clone());
+                st.update(cx, |s, cx| s.update_prefs(cx, |p| p.nudge_lyrics_offset(key.as_deref(), d)));
+            }
+        }
+        cx.notify();
+    }
+
+    /// The track menu (app.js:888-902).
+    pub fn track_menu_items(&self, t: &TrackRow, upcoming: Option<usize>, cx: &App) -> Vec<Item> {
+        use gpui_kit::assets::IconName as I;
+        let st = self.state.read(cx);
+        let liked = st.is_liked(&t.key);
+        let mut playlists: Vec<Item> = st
+            .library
+            .ready()
+            .map(|l| {
+                l.local_playlists
+                    .iter()
+                    .map(|p| {
+                        Item::act(
+                            p.title.clone(),
+                            None,
+                            Cmd::AddToPlaylist {
+                                id: p.id.clone(),
+                                name: p.title.clone(),
+                                track: t.clone(),
+                            },
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !playlists.is_empty() {
+            playlists.push(Item::Sep);
+        }
+        playlists.push(Item::act("New playlist…", Some(I::Plus), Cmd::NewPlaylist(Some(t.clone()))));
+        let mut items = Vec::new();
+        if let Some(ix) = upcoming {
+            items.push(Item::act("Play now", Some(I::Play), Cmd::PlayUpcoming(ix)));
+        }
+        items.extend([
+            Item::act("Play next", Some(I::ListPlus), Cmd::PlayNext(t.clone())),
+            Item::act("Add to queue", Some(I::ListEnd), Cmd::AddToQueue(t.clone())),
+            Item::act(
+                if liked { "Remove from likes" } else { "Add to likes" },
+                Some(I::Heart),
+                Cmd::ToggleLike(t.clone()),
+            ),
+            Item::sub("Add to playlist", Some(I::ListMusic), playlists),
+        ]);
+        if let Some(ix) = upcoming {
+            items.push(Item::act("Remove from queue", Some(I::X), Cmd::RemoveUpcoming(ix)));
+        }
+        items.extend([
+            Item::Sep,
+            Item::act("Start radio", Some(I::Radio), Cmd::StartRadio(t.clone())),
+            Item::act("Go to artist", Some(I::User), Cmd::GoArtist(t.clone())),
+        ]);
+        if t.album.is_some() {
+            items.push(Item::act("Go to album", Some(I::Disc3), Cmd::GoAlbum(t.clone())));
+        }
+        if t.source != Source::Local {
+            items.push(Item::act("Download", Some(I::Download), Cmd::Download(t.clone())));
+        }
+        items.extend([
+            Item::Sep,
+            Item::act("Don't play this song", Some(I::Ban), Cmd::BlockSong(t.clone())),
+            Item::act(
+                format!("Don't play {}", t.artist),
+                Some(I::Ban),
+                Cmd::BlockArtist(t.artist.clone()),
+            ),
+            Item::Sep,
+            Item::act("Copy link", Some(I::Link), Cmd::CopyLink(t.clone())),
+        ]);
+        items
+    }
+
+    pub fn open_track_menu(
+        &mut self,
+        t: &TrackRow,
+        upcoming: Option<usize>,
+        pos: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let items = self.track_menu_items(t, upcoming, cx);
+        self.open_menu(pos, items, 230.0, cx);
+    }
+
+    pub fn open_menu(&mut self, pos: Point<Pixels>, items: Vec<Item>, width: f32, cx: &mut Context<Self>) {
+        self.menu_seq += 1;
+        self.menu = Some(Menu::new(pos, items, self.menu_seq, width));
+        cx.notify();
+    }
+
+    pub fn cell(&mut self, key: &str) -> BoundsCell {
+        self.cells
+            .entry(SharedString::from(key.to_string()))
+            .or_default()
+            .clone()
+    }
+
+    // ------------------------------------------------------------ hover/press
+
+    pub fn is_hover(&self, key: &str) -> bool {
+        self.hover.as_deref() == Some(key)
+    }
+
+    pub fn is_pressed(&self, key: &str) -> bool {
+        self.pressed.as_deref() == Some(key)
+    }
+
+    /// An element whose fill cross-fades between rest, hover and press (the
+    /// switcher's `surface`). The fill layer is already its first child.
+    pub fn surface(
+        &mut self,
+        key: impl Into<SharedString>,
+        rest: Hsla,
+        hover: Hsla,
+        press: Hsla,
+        radius: f32,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let key: SharedString = key.into();
+        let target = if self.is_pressed(&key) {
+            press
+        } else if self.is_hover(&key) {
+            hover
+        } else {
+            rest
+        };
+        let layer = self.fades.layer(&key, target, radius);
+        let k1 = key.clone();
+        let k2 = key.clone();
+        div()
+            .id(ElementId::Name(key))
+            .relative()
+            .rounded(rx(radius))
+            .on_hover(cx.listener(move |this, h: &bool, _w, cx| {
+                if *h {
+                    if this.hover.as_ref() != Some(&k1) {
+                        this.hover = Some(k1.clone());
+                        cx.notify();
+                    }
+                } else if this.hover.as_ref() == Some(&k1) {
+                    this.hover = None;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _w, cx| {
+                    this.pressed = Some(k2.clone());
+                    cx.notify();
+                }),
+            )
+            .child(layer)
+    }
+
+    // ------------------------------------------------------------ sliders
+
+    fn slider_to(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(d) = self.drag.clone() else { return };
+        let Some(cell) = self.cells.get(&d.key) else {
+            return;
+        };
+        let b = cell.get();
+        let frac = if d.vertical {
+            let h = f32::from(b.size.height).max(1.0);
+            1.0 - ((f32::from(pos.y) - f32::from(b.top())) / h)
+        } else {
+            let w = f32::from(b.size.width).max(1.0);
+            (f32::from(pos.x) - f32::from(b.left())) / w
+        }
+        .clamp(0.0, 1.0);
+        let mut v = d.lo + frac * (d.hi - d.lo);
+        if d.step > 0.0 {
+            v = (v / d.step).round() * d.step;
+        }
+        v = v.clamp(d.lo.min(d.hi), d.hi.max(d.lo));
+        if let Some(dd) = &mut self.drag {
+            dd.last = v;
+        }
+        (d.live)(self, v, cx);
+        cx.notify();
+    }
+
+    fn end_drag(&mut self, cx: &mut Context<Self>) {
+        if let Some(d) = self.drag.take() {
+            if let Some(c) = &d.commit {
+                c(self, d.last, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn begin_drag(&mut self, d: SliderDrag, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        self.drag = Some(d);
+        self.slider_to(pos, cx);
+    }
+
+    // ------------------------------------------------------------ look
+
+    /// Push the prefs (and the album colour in Auto mode) into the theme.
+    fn sync_look(&mut self, cx: &mut Context<Self>) {
+        let st = self.state.read(cx);
+        let p = &st.prefs;
+        let auto = p.theme_mode == ThemeMode::Auto;
+        let glow_on = self.glow.image.is_some() && p.cover_bg && p.noxx_glow > 0.0;
+        let see_through = glow_on || self.glow.bg.is_some();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        use std::hash::{Hash, Hasher};
+        (
+            p.theme_mode as u8,
+            p.accent,
+            p.intensity as u32,
+            p.brightness as u32,
+            &p.palette_style,
+            p.ui_scale as u32,
+            p.font_scale as u32,
+            p.radius as u32,
+            p.noxx_glass as u32,
+            see_through,
+            self.glow.auto.map(|a| (a.accent, a.light, a.intensity as u32)),
+        )
+            .hash(&mut h);
+        p.reduce_motion.hash(&mut h);
+        let key = h.finish();
+        if key == self.look_key {
+            return;
+        }
+        self.look_key = key;
+        let (accent, light, intensity, brightness) = match (auto, self.glow.auto) {
+            (true, Some(a)) => (a.accent, a.light, a.intensity, a.brightness),
+            (true, None) => (p.accent, false, 0.0, p.brightness),
+            _ => (p.accent, p.theme_mode == ThemeMode::Light, p.intensity, p.brightness),
+        };
+        let overrides = crate::palette::overrides(accent, light, intensity, brightness, &p.palette_style);
+        crate::theme::apply(&Appearance {
+            theme: "noxx",
+            accent: 0xE2E2E8,
+            scale: p.ui_scale / 100.0,
+            font: p.font_scale / 100.0,
+            radius: p.radius / 16.0,
+            density: Density::Comfortable,
+            see_through,
+            glass: p.noxx_glass / 100.0,
+            overrides: &overrides,
+        });
+        motion::set_style(if p.reduce_motion { "off" } else { "smooth" });
+        let reduce = p.reduce_motion;
+        cx.set_reduce_motion(reduce);
+    }
+
+    /// Escape: close the top-most thing.
+    pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.rebinding.take().is_some() {
+        } else if self.menu.is_some() {
+            self.menu = None;
+        } else if self.modal.is_some() {
+            self.close_modal(window, cx);
+        } else if self.tv {
+            self.set_tv(false, window, cx);
+        } else if self.search.read(cx).focus_handle(cx).is_focused(window) {
+            window.focus(&self.focus, cx);
+            self.search_open = false;
+        } else if self.route == Route::NowPlaying {
+            self.go_back(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn set_tv(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tv == on {
+            return;
+        }
+        self.tv = on;
+        self.view_gen += 1;
+        if on {
+            if let Some(t) = self.state.read(cx).player.current.clone() {
+                self.state.update(cx, |s, cx| s.ensure_lyrics(&t, cx));
+            }
+            if !window.is_fullscreen() {
+                window.toggle_fullscreen();
+                self.tv_fullscreened = true;
+            }
+        } else if self.tv_fullscreened {
+            self.tv_fullscreened = false;
+            if window.is_fullscreen() {
+                window.toggle_fullscreen();
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn set_right(&mut self, mode: RightMode, cx: &mut Context<Self>) {
+        self.right = if self.right == mode {
+            RightMode::NowPlaying
+        } else {
+            mode
+        };
+        if self.right == RightMode::Lyrics
+            && let Some(t) = self.state.read(cx).player.current.clone()
+        {
+            self.state.update(cx, |s, cx| s.ensure_lyrics(&t, cx));
+        }
+        cx.notify();
+    }
+
+    /// Layout numbers for this frame, in unscaled units.
+    fn layout(&self, window: &Window, cx: &App) -> Layout {
+        let k = crate::theme::scale();
+        let vp = window.viewport_size();
+        let (vw, vh) = (f32::from(vp.width) / k, f32::from(vp.height) / k);
+        let st = self.state.read(cx);
+        let icons = st.prefs.rail == RailMode::Icons || vw < 860.0;
+        let rail_w = if icons { 64.0 } else if st.prefs.rail == RailMode::Wide { 260.0 } else { 178.0 };
+        let right_w = if vw * k >= RIGHT_MIN_WINDOW && self.route != Route::NowPlaying {
+            RIGHT_W
+        } else {
+            0.0
+        };
+        let main_w = vw - 12.0 - rail_w - 8.0 - if right_w > 0.0 { right_w + 10.0 } else { 0.0 } - 12.0;
+        Layout {
+            vw,
+            vh,
+            rail_w,
+            icons,
+            right_w,
+            main_w: main_w.max(300.0),
+            body_h: vh - TOPBAR_H - NOW_H - 12.0 - 10.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Layout {
+    pub vw: f32,
+    pub vh: f32,
+    pub rail_w: f32,
+    pub icons: bool,
+    pub right_w: f32,
+    /// Main panel width.
+    pub main_w: f32,
+    /// Height of the panels between the top bar and the playbar.
+    pub body_h: f32,
+}
+
+impl Layout {
+    /// Inner width of the main panel's content (padding 28 each side).
+    pub fn content_w(&self) -> f32 {
+        self.main_w - 56.0
+    }
+}
+
+impl Render for NoxxApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let dt = self.last_frame.elapsed().as_secs_f32();
+        self.last_frame = Instant::now();
+        self.sync_glow(window, cx);
+        self.sync_look(cx);
+        let lay = self.layout(window, cx);
+
+        let main: AnyElement = match self.route.clone() {
+            Route::Home => self.home_view(lay, window, cx),
+            Route::Search => self.search_view(lay, window, cx),
+            Route::Discover => self.discover_view(lay, window, cx),
+            Route::Library(tab) => self.library_view(tab, lay, window, cx),
+            Route::Playlist(id) => self.playlist_view(&id, lay, window, cx),
+            Route::Album(id) => self.page_view(PageKey::Album(id), lay, window, cx),
+            Route::Mix(id) => self.page_view(PageKey::Mix(id), lay, window, cx),
+            Route::Artist(id) => self.artist_view(&id, lay, window, cx),
+            Route::NowPlaying => self.nowplaying_view(lay, dt, window, cx),
+            Route::Settings(tab) => self.settings_view(tab, lay, window, cx),
+        };
+        let epoch = self.view_gen;
+        let main = div()
+            .id("main")
+            .w(px(lay.main_w))
+            .h_full()
+            .flex_none()
+            .relative()
+            .rounded(rx(CARD_R))
+            .bg(c(PANEL))
+            .overflow_hidden()
+            .child(main)
+            .with_animation(("page", epoch), motion::anim(motion::PAGE_MS), |d, t| {
+                d.opacity(t).mt(px(4.0 * (1.0 - t)))
+            });
+
+        let mut body = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .pl(px(12.0))
+            .pr(px(12.0))
+            .pb(px(10.0))
+            .child(self.rail(lay, cx))
+            .child(div().w(px(8.0)).flex_none())
+            .child(main);
+        if lay.right_w > 0.0 {
+            body = body
+                .child(div().w(px(10.0)).flex_none())
+                .child(self.right_panel(lay, dt, window, cx));
+        }
+
+        let backdrop = self.backdrop_layer(lay, cx);
+        let dragging = self.drag.is_some();
+        let hand = !self.state.read(cx).prefs.no_hand_cursor;
+        let _ = hand;
+
+        div()
+            .id("root")
+            .track_focus(&self.focus)
+            .key_context("Noxx")
+            .size_full()
+            .relative()
+            .bg(c(GROUND))
+            .font_family(INTER_FAMILY)
+            .text_color(c(TEXT))
+            .text_size(tx(14.0))
+            .flex()
+            .flex_col()
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                // A release outside the window never reaches us: a move with
+                // the button up ends any drag.
+                if ev.pressed_button != Some(MouseButton::Left) {
+                    if this.drag.is_some() {
+                        this.end_drag(cx);
+                    }
+                    return;
+                }
+                if this.drag.is_some() {
+                    this.slider_to(ev.position, cx);
+                }
+            }))
+            .capture_any_mouse_up(cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                if this.pressed.take().is_some() {
+                    cx.notify();
+                }
+                this.end_drag(cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _, _, cx| this.go_back(cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|this, _, _, cx| this.go_forward(cx)),
+            )
+            .when(dragging, |d| d.cursor_pointer())
+            .capture_key_down(cx.listener(Self::on_key_capture))
+            .children(backdrop)
+            .child(self.top_bar(lay, window, cx))
+            .child(body)
+            .child(self.playbar(lay, window, cx))
+            .children(self.search_popup(lay, window, cx))
+            .children(self.toasts_layer())
+            .children(self.tv_layer(lay, dt, window, cx))
+            .children(self.menu_layer(window, cx))
+            .children(self.modal_layer(window, cx))
+            .map(|d| actions::on_actions(d, cx))
+    }
+}
+
+impl NoxxApp {
+    /// Keys that are not actions: rebinding a shortcut captures the next combo.
+    fn on_key_capture(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sc) = self.rebinding else { return };
+        let ks = &ev.keystroke;
+        if matches!(ks.key.as_str(), "shift" | "control" | "alt" | "platform" | "function") {
+            return;
+        }
+        cx.stop_propagation();
+        if ks.key == "escape" {
+            self.rebinding = None;
+            cx.notify();
+            return;
+        }
+        let combo = if ks.key == "backspace" {
+            None
+        } else {
+            Some(actions::combo_of(ks))
+        };
+        self.rebinding = None;
+        self.state.update(cx, |s, cx| {
+            s.update_prefs(cx, |p| {
+                if let Some(c) = &combo {
+                    // A combo moves from any other action to this one.
+                    for v in p.keys.values_mut() {
+                        v.retain(|k| k != c);
+                    }
+                }
+                p.keys.insert(sc, combo.into_iter().collect());
+            })
+        });
+        let prefs = self.state.read(cx).prefs.clone();
+        actions::bind_keys(&prefs, cx);
+        let _ = window;
+        cx.notify();
+    }
+
+    /// The glow (blurred cover) and background image behind the panels.
+    fn backdrop_layer(&mut self, lay: Layout, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let p = self.state.read(cx).prefs.clone();
+        let mut out = Vec::new();
+        let full = |el: AnyElement| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .overflow_hidden()
+                .child(el)
+                .into_any_element()
+        };
+        if let Some(bg) = &self.glow.bg {
+            out.push(full(
+                img(bg.clone())
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+                    .opacity(p.bg_opacity / 100.0)
+                    .into_any_element(),
+            ));
+        } else if p.cover_bg
+            && p.noxx_glow > 0.0
+            && let Some(g) = &self.glow.image
+        {
+            // Stretched to 130% of the window, centred.
+            let (w, h) = (lay.vw * 1.3, lay.vh * 1.3);
+            let seq = self.glow.seq;
+            out.push(full(
+                div()
+                    .absolute()
+                    .left(px(-(w - lay.vw) / 2.0))
+                    .top(px(-(h - lay.vh) / 2.0))
+                    .w(px(w))
+                    .h(px(h))
+                    .child(img(g.clone()).size_full().object_fit(ObjectFit::Fill))
+                    .with_animation(
+                        SharedString::from(format!("glow-{seq}")),
+                        motion::anim(200),
+                        move |d, t| d.opacity(t * (p.noxx_glow / 100.0) * 0.55),
+                    )
+                    .into_any_element(),
+            ));
+        }
+        if p.noxx_dim > 0.0 {
+            out.push(full(
+                div()
+                    .size_full()
+                    .bg(ca(0x000000FF).opacity(p.noxx_dim / 100.0))
+                    .into_any_element(),
+            ));
+        }
+        out
+    }
+
+    /// Library state helpers for views.
+    pub fn lib<'a>(&self, cx: &'a App) -> Option<&'a LibrarySnapshot> {
+        self.state.read(cx).library.ready()
+    }
+
+    pub fn loading_state<T>(l: &Load<T>) -> Option<AnyElement> {
+        match l {
+            Load::Loading => Some(widgets::centered_spinner("page-spin")),
+            Load::Failed(e) => Some(widgets::empty_state(
+                gpui_kit::assets::IconName::TriangleAlert,
+                "Couldn't load this",
+                Some(e.clone()),
+            )),
+            Load::Ready(_) => None,
+        }
+    }
+}

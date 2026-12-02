@@ -30,6 +30,10 @@ log.workspace = true
 env_logger = "0.11"
 serde.workspace = true
 serde_json.workspace = true
+# ui
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
+smallvec = "1"
+# /ui
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm"] }

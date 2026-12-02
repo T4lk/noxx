@@ -1,0 +1,735 @@
+//! Context menus (with submenus), modals and toasts: hand-rolled overlay
+//! layers on the root, like noxx-switcher's overlay.rs.
+
+use super::actions::combo_label;
+use super::widgets::{Kind, pop_shadow, tiny};
+use super::{Cmd, NoxxApp};
+use crate::app_state::ToastKind;
+use crate::assets::icon;
+use crate::model::{Shortcut, TrackRow};
+use crate::motion;
+use crate::theme::*;
+#[allow(unused_imports)]
+use crate::theme::{px, rx, tx};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::input::Input;
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+const ITEM_H: f32 = 32.0;
+const SEP_H: f32 = 9.0;
+const HEAD_H: f32 = 26.0;
+const PAD: f32 = 5.0;
+
+pub enum Item {
+    Act {
+        label: SharedString,
+        icon: Option<IconName>,
+        cmd: Cmd,
+        danger: bool,
+        check: bool,
+    },
+    Sub {
+        label: SharedString,
+        icon: Option<IconName>,
+        items: Vec<Item>,
+    },
+    Sep,
+    Head(SharedString),
+}
+
+impl Item {
+    pub fn act(label: impl Into<SharedString>, icon: Option<IconName>, cmd: Cmd) -> Item {
+        Item::Act {
+            label: label.into(),
+            icon,
+            cmd,
+            danger: false,
+            check: false,
+        }
+    }
+    pub fn sub(label: impl Into<SharedString>, icon: Option<IconName>, items: Vec<Item>) -> Item {
+        Item::Sub {
+            label: label.into(),
+            icon,
+            items,
+        }
+    }
+    pub fn checked(mut self, on: bool) -> Item {
+        if let Item::Act { check, .. } = &mut self {
+            *check = on;
+        }
+        self
+    }
+    #[allow(dead_code)]
+    pub fn danger(mut self) -> Item {
+        if let Item::Act { danger, .. } = &mut self {
+            *danger = true;
+        }
+        self
+    }
+    fn height(&self) -> f32 {
+        match self {
+            Item::Act { .. } | Item::Sub { .. } => ITEM_H,
+            Item::Sep => SEP_H,
+            Item::Head(_) => HEAD_H,
+        }
+    }
+}
+
+pub struct Menu {
+    pub pos: Point<Pixels>,
+    pub items: Vec<Item>,
+    pub epoch: u64,
+    pub width: f32,
+    pub hi: Option<usize>,
+    pub sub: Option<usize>,
+    pub sub_gen: u64,
+}
+
+impl Menu {
+    pub fn new(pos: Point<Pixels>, items: Vec<Item>, epoch: u64, width: f32) -> Self {
+        Self {
+            pos,
+            items,
+            epoch,
+            width,
+            hi: None,
+            sub: None,
+            sub_gen: 0,
+        }
+    }
+}
+
+fn list_height(items: &[Item]) -> f32 {
+    items.iter().map(Item::height).sum::<f32>() + PAD * 2.0
+}
+
+fn offset_of(items: &[Item], ix: usize) -> f32 {
+    PAD + items[..ix].iter().map(Item::height).sum::<f32>()
+}
+
+pub enum ModalKind {
+    /// New playlist; the song is added to it once made.
+    CreatePlaylist(Option<TrackRow>),
+    ImportPlaylist,
+    Shortcuts,
+    SignIn,
+    /// Rename a local playlist (id, current name).
+    RenamePlaylist(String, String),
+    /// Delete a local playlist (id, name).
+    DeletePlaylist(String, String),
+}
+
+pub struct Modal {
+    pub kind: ModalKind,
+    pub epoch: u64,
+}
+
+pub struct Toast {
+    pub id: u64,
+    pub text: SharedString,
+    pub kind: ToastKind,
+    pub leaving: bool,
+}
+
+enum Side {
+    Main,
+    Sub(usize),
+}
+
+impl NoxxApp {
+    fn menu_rows(
+        &mut self,
+        items: &[Item],
+        level: usize,
+        hi: Option<usize>,
+        open_sub: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        for (i, it) in items.iter().enumerate() {
+            match it {
+                Item::Sep => out.push(
+                    div()
+                        .h(px(SEP_H))
+                        .flex()
+                        .items_center()
+                        .px(px(6.0))
+                        .child(div().h(px(1.0)).w_full().bg(ca(SEP)))
+                        .into_any_element(),
+                ),
+                Item::Head(t) => out.push(
+                    div()
+                        .h(px(HEAD_H))
+                        .px(px(10.0))
+                        .flex()
+                        .items_end()
+                        .pb(px(5.0))
+                        .child(tiny(t.clone()))
+                        .into_any_element(),
+                ),
+                Item::Act {
+                    label,
+                    icon: glyph,
+                    cmd,
+                    danger,
+                    check,
+                } => {
+                    let on = hi == Some(i);
+                    let fg = if *danger { c(DANGER) } else { c(TEXT) };
+                    let cmd = cmd.clone();
+                    let key = format!("mi-{level}-{i}");
+                    let mut row = self
+                        .menu_fill(&key, on)
+                        .id(SharedString::from(key))
+                        .h(px(ITEM_H))
+                        .px(px(10.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .cursor_pointer()
+                        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                            if *h && let Some(m) = &mut this.menu {
+                                if level == 0 {
+                                    m.hi = Some(i);
+                                    m.sub = None;
+                                }
+                                cx.notify();
+                            }
+                        }))
+                        .on_click(cx.listener(move |this, _, w, cx| this.run(cmd.clone(), w, cx)));
+                    if let Some(g) = glyph {
+                        row = row.child(icon(*g, 15.0, if *danger { c(DANGER) } else { c(DIM) }));
+                    }
+                    row = row
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(tx(13.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(fg)
+                                .child(label.clone()),
+                        )
+                        .when(*check, |d| d.child(icon(IconName::Check, 14.0, c(TEXT))));
+                    out.push(row.into_any_element());
+                }
+                Item::Sub { label, icon: glyph, .. } => {
+                    let on = hi == Some(i) || open_sub == Some(i);
+                    let key = format!("mi-{level}-{i}");
+                    let mut row = self
+                        .menu_fill(&key, on)
+                        .id(SharedString::from(key))
+                        .h(px(ITEM_H))
+                        .px(px(10.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .cursor_pointer()
+                        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                            if *h && let Some(m) = &mut this.menu {
+                                m.hi = Some(i);
+                                if m.sub != Some(i) {
+                                    m.sub = Some(i);
+                                    m.sub_gen += 1;
+                                }
+                                cx.notify();
+                            }
+                        }));
+                    if let Some(g) = glyph {
+                        row = row.child(icon(*g, 15.0, c(DIM)));
+                    }
+                    row = row
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(tx(13.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(c(TEXT))
+                                .child(label.clone()),
+                        )
+                        .child(icon(IconName::ChevronRight, 14.0, c(MUTE)));
+                    out.push(row.into_any_element());
+                }
+            }
+        }
+        out
+    }
+
+    /// A menu row's fill, cross-faded (highlight = noxx `--nx-hi`).
+    fn menu_fill(&mut self, key: &str, on: bool) -> Div {
+        let layer = self
+            .fades
+            .layer(key, if on { c(HIGHEST) } else { c(POP).opacity(0.0) }, 8.0);
+        div().relative().rounded(rx(8.0)).child(layer)
+    }
+
+    fn menu_panel(&mut self, side: Side, at: Point<Pixels>, width: f32, max_h: f32, cx: &mut Context<Self>) -> AnyElement {
+        let Some(m) = self.menu.as_ref() else {
+            return div().into_any_element();
+        };
+        let (epoch, rows) = match side {
+            Side::Main => {
+                let (hi, sub) = (m.hi, m.sub);
+                let epoch = SharedString::from(format!("menu-{}", m.epoch));
+                let items = std::mem::take(&mut self.menu.as_mut().expect("menu").items);
+                let rows = self.menu_rows(&items, 0, hi, sub, cx);
+                self.menu.as_mut().expect("menu").items = items;
+                (epoch, rows)
+            }
+            Side::Sub(s) => {
+                let epoch = SharedString::from(format!("sub-{}-{}", m.epoch, m.sub_gen));
+                let mut items = Vec::new();
+                if let Some(Item::Sub { items: sub, .. }) = self.menu.as_mut().expect("menu").items.get_mut(s) {
+                    items = std::mem::take(sub);
+                }
+                let rows = self.menu_rows(&items, 1, None, None, cx);
+                if let Some(Item::Sub { items: sub, .. }) = self.menu.as_mut().expect("menu").items.get_mut(s) {
+                    *sub = items;
+                }
+                (epoch, rows)
+            }
+        };
+        div()
+            .id(epoch.clone())
+            .absolute()
+            .left(at.x)
+            .top(at.y)
+            .w(px(width))
+            .max_h(gpui_kit::px(max_h))
+            .overflow_y_scroll()
+            .p(px(PAD))
+            .rounded(rx(12.0))
+            .bg(c(POP))
+            .shadow(pop_shadow())
+            .flex()
+            .flex_col()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .children(rows)
+            .with_animation(epoch, motion::anim(motion::MENU_MS), |d, t| {
+                d.opacity(t).mt(px(4.0 * (1.0 - t)))
+            })
+            .into_any_element()
+    }
+
+    pub(super) fn menu_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let m = self.menu.as_ref()?;
+        let vp = window.viewport_size();
+        let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
+        let k = crate::theme::scale();
+        let w = m.width * k;
+        let max_h = vh - 16.0;
+        let h = (list_height(&m.items) * k).min(max_h);
+        let x = f32::from(m.pos.x).min(vw - w - 8.0).max(8.0);
+        let y = f32::from(m.pos.y).min(vh - h - 8.0).max(8.0);
+        let sub = m.sub.and_then(|s| match &m.items[s] {
+            Item::Sub { items, .. } => Some((s, list_height(items) * k)),
+            _ => None,
+        });
+        let sub_y = sub.map(|(s, sh)| {
+            let top = y + (offset_of(&m.items, s) - PAD) * k;
+            top.min(vh - sh - 8.0).max(8.0)
+        });
+        let sub_w = 220.0 * k;
+        let sub_x = if x + w + sub_w - 4.0 > vw - 8.0 {
+            x - sub_w + 4.0
+        } else {
+            x + w - 4.0
+        };
+        let p = gpui_kit::px;
+        let width = m.width;
+        let main = self.menu_panel(Side::Main, point(p(x), p(y)), width, max_h, cx);
+        let subp = sub.map(|(s, _)| {
+            self.menu_panel(Side::Sub(s), point(p(sub_x), p(sub_y.unwrap_or(y))), 220.0, max_h, cx)
+        });
+        Some(
+            div()
+                .id("menu-layer")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.menu = None;
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _, _, cx| {
+                        this.menu = None;
+                        cx.notify();
+                    }),
+                )
+                .child(main)
+                .children(subp)
+                .into_any_element(),
+        )
+    }
+
+    // ------------------------------------------------------------ modals
+
+    pub fn open_modal(&mut self, kind: ModalKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.modal_seq += 1;
+        self.menu = None;
+        let (value, placeholder) = match &kind {
+            ModalKind::CreatePlaylist(_) => ("", "My playlist"),
+            ModalKind::ImportPlaylist => ("", "https://soundcloud.com/… or a Spotify / YouTube link"),
+            ModalKind::RenamePlaylist(_, name) => (name.as_str(), "Playlist name"),
+            _ => ("", ""),
+        };
+        let (value, placeholder) = (value.to_string(), placeholder.to_string());
+        let has_input = matches!(
+            kind,
+            ModalKind::CreatePlaylist(_) | ModalKind::ImportPlaylist | ModalKind::RenamePlaylist(..)
+        );
+        self.modal = Some(Modal {
+            kind,
+            epoch: self.modal_seq,
+        });
+        if has_input {
+            self.modal_input.update(cx, |s, cx| {
+                s.set_value(value.clone(), window, cx);
+                s.set_placeholder(placeholder.clone(), window, cx);
+            });
+            let h = self.modal_input.read(cx).focus_handle(cx);
+            window.focus(&h, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.modal = None;
+        self.rebinding = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    pub fn confirm_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(m) = self.modal.take() else { return };
+        let text = self.modal_input.read(cx).value().trim().to_string();
+        match m.kind {
+            ModalKind::CreatePlaylist(t) => {
+                let name = if text.is_empty() { "My playlist".to_string() } else { text };
+                self.state.update(cx, |s, cx| s.create_playlist(name, t, cx));
+            }
+            ModalKind::ImportPlaylist => {
+                if text.is_empty() {
+                    self.modal = Some(m);
+                    return;
+                }
+                self.state.update(cx, |s, cx| s.import_playlist(text, cx));
+            }
+            ModalKind::SignIn => self.state.update(cx, |s, cx| s.sign_in(cx)),
+            ModalKind::RenamePlaylist(id, _) => {
+                if !text.is_empty() {
+                    self.state.update(cx, |s, cx| s.rename_playlist(&id, text, cx));
+                }
+            }
+            ModalKind::DeletePlaylist(id, _) => {
+                self.state.update(cx, |s, cx| s.delete_playlist(&id, cx));
+                if self.route == super::Route::Playlist(id) {
+                    self.go_back(cx);
+                }
+            }
+            ModalKind::Shortcuts => {}
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn modal_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let m = self.modal.as_ref()?;
+        let epoch = m.epoch;
+        let (title, body, ok, input, width): (&str, Option<String>, Option<&str>, bool, f32) = match &m.kind {
+            ModalKind::CreatePlaylist(t) => (
+                "New playlist",
+                Some(match t {
+                    Some(t) => format!("Make a playlist and add “{}” to it.", t.title),
+                    None => "Give your playlist a name.".to_string(),
+                }),
+                Some("Create"),
+                true,
+                420.0,
+            ),
+            ModalKind::ImportPlaylist => (
+                "Import a playlist",
+                Some(
+                    "Paste a link to a SoundCloud, YouTube, YouTube Music, Spotify or Apple Music playlist. \
+                     noxx finds each song and saves the playlist here."
+                        .to_string(),
+                ),
+                Some("Import"),
+                true,
+                460.0,
+            ),
+            ModalKind::SignIn => (
+                "Connect SoundCloud",
+                Some(
+                    "Sign in to sync your likes and playlists. Your likes sync on launch and every 30 minutes."
+                        .to_string(),
+                ),
+                Some("Open sign-in"),
+                false,
+                420.0,
+            ),
+            ModalKind::Shortcuts => ("Keyboard shortcuts", None, None, false, 560.0),
+            ModalKind::RenamePlaylist(..) => ("Rename playlist", None, Some("Rename"), true, 420.0),
+            ModalKind::DeletePlaylist(_, name) => (
+                "Delete playlist?",
+                Some(format!("“{name}” will be deleted. The songs stay in your library.")),
+                Some("Delete"),
+                false,
+                420.0,
+            ),
+        };
+        let shortcuts = matches!(m.kind, ModalKind::Shortcuts);
+        let mut panel = div()
+            .id("modal")
+            .w(px(width))
+            .max_h(px(f32::from(window.viewport_size().height) / scale() * 0.84))
+            .bg(c(PANEL))
+            .rounded(rx(16.0))
+            .px(px(24.0))
+            .py(px(22.0))
+            .shadow(vec![
+                BoxShadow {
+                    color: ca(RING),
+                    offset: point(px(0.0), px(0.0)),
+                    blur_radius: px(0.0),
+                    spread_radius: px(1.0),
+                    inset: true,
+                },
+                BoxShadow {
+                    color: ca(0x000000B3),
+                    offset: point(px(0.0), px(24.0)),
+                    blur_radius: px(70.0),
+                    spread_radius: px(0.0),
+                    inset: false,
+                },
+            ])
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .text_size(tx(17.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(c(TEXT))
+                    .child(title.to_string()),
+            )
+            .children(body.map(|b| {
+                div()
+                    .text_size(tx(13.5))
+                    .line_height(tx(20.0))
+                    .text_color(c(DIM))
+                    .child(b)
+            }))
+            .when(input, |d| {
+                d.child(
+                    div()
+                        .key_context("NoxxInput")
+                        .mt(px(4.0))
+                        .h(px(38.0))
+                        .px(px(12.0))
+                        .rounded(rx(10.0))
+                        .bg(c(RAISED))
+                        .flex()
+                        .items_center()
+                        .text_size(tx(14.0))
+                        .child(Input::new(&self.modal_input).appearance(false)),
+                )
+            });
+        if shortcuts {
+            panel = panel.child(self.shortcuts_table(cx));
+        }
+        let cancel = self
+            .button(
+                "modal-cancel",
+                None,
+                Some(if ok.is_some() { "Cancel" } else { "Close" }.into()),
+                Kind::Raised,
+                36.0,
+                cx,
+            )
+            .on_click(cx.listener(|this, _, w, cx| this.close_modal(w, cx)));
+        let mut buttons = div().mt(px(10.0)).flex().justify_end().gap(px(8.0)).child(cancel);
+        if let Some(ok) = ok {
+            buttons = buttons.child(
+                self.button("modal-ok", None, Some(ok.to_string().into()), Kind::Accent, 36.0, cx)
+                    .on_click(cx.listener(|this, _, w, cx| this.confirm_modal(w, cx))),
+            );
+        }
+        let panel = panel.child(buttons).with_animation(
+            ("modal-pop", epoch),
+            motion::anim(motion::MODAL_MS),
+            |d, t| d.opacity(t).mt(px(8.0 * (1.0 - t))),
+        );
+        Some(
+            div()
+                .id("modal-scrim")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .occlude()
+                .bg(ca(SCRIM))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close_modal(w, cx)))
+                .child(panel)
+                .with_animation(("modal-scrim", epoch), motion::anim(120), |d, t| d.opacity(t))
+                .into_any_element(),
+        )
+    }
+
+    /// Shortcuts: action | in noxx (click, then press keys; Backspace clears).
+    fn shortcuts_table(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let keys = self.state.read(cx).prefs.keys.clone();
+        let mut col = div()
+            .id("shortcuts")
+            .flex()
+            .flex_col()
+            .max_h(px(440.0))
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .flex()
+                    .py(px(6.0))
+                    .child(div().flex_1().child(tiny("Action")))
+                    .child(div().w(px(180.0)).child(tiny("In noxx"))),
+            );
+        for sc in Shortcut::ALL {
+            if sc == Shortcut::ShowWindow {
+                continue;
+            }
+            let combos = keys.get(&sc).cloned().unwrap_or_default();
+            let listening = self.rebinding == Some(sc);
+            let label = if listening {
+                "Press keys…".to_string()
+            } else if combos.is_empty() {
+                "—".to_string()
+            } else {
+                combos.iter().map(|c| combo_label(c)).collect::<Vec<_>>().join("  or  ")
+            };
+            let key = format!("sc-{sc:?}");
+            let cell = self
+                .surface(
+                    key,
+                    if listening { c(ACCENT) } else { c(RAISED) },
+                    if listening { c(ACCENT) } else { c(HOVER) },
+                    c(HIGHEST),
+                    8.0,
+                    cx,
+                )
+                .w(px(180.0))
+                .h(px(30.0))
+                .px(px(10.0))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .text_size(tx(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(if listening { c(ON_ACCENT) } else { c(TEXT) })
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.rebinding = Some(sc);
+                    cx.notify();
+                }));
+            col = col.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .py(px(4.0))
+                    .border_b_1()
+                    .border_color(ca(SEP))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(tx(13.5))
+                            .text_color(c(TEXT))
+                            .child(sc.name()),
+                    )
+                    .child(cell),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .text_size(tx(12.5))
+                    .text_color(c(DIM))
+                    .child("Click a shortcut, then press the keys. Backspace clears it, Esc cancels. Esc closes menus and the full-screen lyrics; F opens them."),
+            )
+            .child(col)
+            .into_any_element()
+    }
+
+    // ------------------------------------------------------------ toasts
+
+    pub(super) fn toasts_layer(&self) -> Option<AnyElement> {
+        if self.toasts.is_empty() {
+            return None;
+        }
+        let mut col = div().flex().flex_col().items_center().gap(px(8.0));
+        for t in &self.toasts {
+            let err = t.kind == ToastKind::Error;
+            let body = div()
+                .max_w(px(560.0))
+                .px(px(16.0))
+                .py(px(10.0))
+                .rounded(rx(12.0))
+                .bg(if err { c(0x3A2023) } else { c(HOVER) })
+                .shadow(pop_shadow())
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(icon(
+                    if err { IconName::TriangleAlert } else { IconName::Check },
+                    15.0,
+                    if err { c(DANGER) } else { c(TEXT) },
+                ))
+                .child(
+                    div()
+                        .text_size(tx(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(c(TEXT))
+                        .child(t.text.clone()),
+                );
+            let el = if t.leaving {
+                body.with_animation(("toast-out", t.id), motion::anim(motion::FADE_MS), |d, t| {
+                    d.opacity(1.0 - t).mt(px(6.0 * t))
+                })
+                .into_any_element()
+            } else {
+                body.with_animation(("toast-in", t.id), motion::anim(motion::FADE_MS), |d, t| {
+                    d.opacity(t).mt(px(10.0 * (1.0 - t)))
+                })
+                .into_any_element()
+            };
+            col = col.child(el);
+        }
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(NOW_H + 30.0))
+                .flex()
+                .justify_center()
+                .child(col)
+                .into_any_element(),
+        )
+    }
+}

@@ -1,0 +1,153 @@
+//! Embedded assets: Inter for text, Lucide for icons (noxx-switcher's assets.rs).
+//!
+//! Only the Lucide icons listed here are compiled in; the component
+//! library's own default icons come from `gpui_kit::assets::Assets`.
+//! An icon missing from this list renders as nothing, so add every
+//! `IconName` a view uses.
+
+use gpui_kit::assets::{Assets, IconName, icon_assets};
+use gpui_kit::*;
+use std::borrow::Cow;
+
+icon_assets!(
+    pub AppIcons,
+    [
+        ArrowLeft,
+        ArrowRight,
+        AudioLines,
+        BadgeCheck,
+        Ban,
+        Brush,
+        Check,
+        ChevronDown,
+        ChevronLeft,
+        ChevronRight,
+        ChevronUp,
+        CirclePlay,
+        Clock,
+        Cloud,
+        Compass,
+        Copy,
+        Disc3,
+        Download,
+        Ellipsis,
+        Expand,
+        ExternalLink,
+        FileMusic,
+        Folder,
+        FolderOpen,
+        GripVertical,
+        HardDrive,
+        Headphones,
+        Heart,
+        House,
+        Image,
+        Import,
+        Info,
+        Keyboard,
+        Languages,
+        LayoutDashboard,
+        Library,
+        Link,
+        ListEnd,
+        ListMusic,
+        ListPlus,
+        LoaderCircle,
+        LogOut,
+        MicVocal,
+        Minus,
+        Moon,
+        Music,
+        Music2,
+        Palette,
+        Pause,
+        PictureInPicture2,
+        Play,
+        Plug,
+        Plus,
+        Puzzle,
+        Radio,
+        RefreshCw,
+        Repeat,
+        Repeat1,
+        RotateCcw,
+        Search,
+        Settings,
+        Shrink,
+        Shuffle,
+        SkipBack,
+        SkipForward,
+        SlidersHorizontal,
+        Sparkles,
+        Square,
+        Sun,
+        Timer,
+        Trash,
+        TriangleAlert,
+        Upload,
+        User,
+        Volume,
+        Volume1,
+        Volume2,
+        VolumeX,
+        X,
+        Zap
+    ]
+);
+
+pub struct AppAssets;
+
+impl AssetSource for AppAssets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if path == MARK {
+            return Ok(Some(Cow::Borrowed(include_bytes!(
+                "../brand/noxx-mark.svg"
+            ))));
+        }
+        if let Some(bytes) = AppIcons.load(path)? {
+            return Ok(Some(bytes));
+        }
+        Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut paths = Assets.list(path)?;
+        paths.extend(AppIcons.list(path)?);
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+}
+
+/// Inter 4.1 static weights (SIL OFL 1.1, see assets/fonts/OFL-Inter.txt).
+/// Static files, because DirectWrite does not pick weights out of the
+/// variable font when it is loaded from memory.
+pub const INTER: [&[u8]; 5] = [
+    include_bytes!("../assets/fonts/Inter-Regular.ttf"),
+    include_bytes!("../assets/fonts/Inter-Medium.ttf"),
+    include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/Inter-Bold.ttf"),
+    include_bytes!("../assets/fonts/Inter-ExtraBold.ttf"),
+];
+pub const INTER_FAMILY: &str = "Inter";
+
+/// The noxx mark (one path, `currentColor`).
+pub const MARK: &str = "brand/mark.svg";
+
+/// The mark at `size` px, tinted with `color`.
+pub fn mark(size: f32, color: Hsla) -> Svg {
+    svg()
+        .path(MARK)
+        .flex_none()
+        .size(crate::theme::px(size))
+        .text_color(color)
+}
+
+/// A Lucide icon at `size` px, tinted with `color`.
+pub fn icon(name: IconName, size: f32, color: Hsla) -> Svg {
+    svg()
+        .path(name.path())
+        .flex_none()
+        .size(crate::theme::px(size))
+        .text_color(color)
+}
