@@ -235,14 +235,21 @@ impl NoxxApp {
             }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
-                let signed = this.state.read(cx).account.signed_in;
-                if !signed {
+                let (signed, expired) = {
+                    let a = &this.state.read(cx).account;
+                    (a.signed_in, a.expired)
+                };
+                // "Connect" and "Reconnect" both mean: sign in again.
+                if !signed || expired {
                     this.open_modal(super::ModalKind::SignIn, window, cx);
                 } else {
                     let b = acct_cell.get();
                     let name = this.state.read(cx).account.name.clone().unwrap_or_default();
-                    let items = vec![
-                        Item::Head(name.into()),
+                    let mut items = Vec::new();
+                    if !name.trim().is_empty() {
+                        items.push(Item::Head(name.into()));
+                    }
+                    items.extend([
                         Item::act("Your likes", Some(IconName::Heart), Cmd::Go(Route::Library(LibTab::Likes))),
                         Item::act(
                             "Integrations",
@@ -251,7 +258,7 @@ impl NoxxApp {
                         ),
                         Item::Sep,
                         Item::act("Disconnect", Some(IconName::LogOut), Cmd::SignOut),
-                    ];
+                    ]);
                     this.open_menu(
                         point(b.right() - gpui_kit::px(220.0), b.bottom() + gpui_kit::px(6.0)),
                         items,
