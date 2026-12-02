@@ -58,7 +58,7 @@ pub enum DecCmd {
 }
 
 pub enum DecMsg {
-    Ready { cons: Consumer<f32>, src_rate: u32, duration: Option<f64>, seekable: bool },
+    Ready { cons: Consumer<f32>, src_rate: u32, seekable: bool },
     Error(String),
 }
 
@@ -244,7 +244,7 @@ impl Run {
     }
 
     fn seek(&mut self, pos: f64) -> Result<(), String> {
-        if pos <= 0.0 && !self.o.seekable {
+        if !self.o.seekable {
             return Err("stream is not seekable".into());
         }
         let seeked = self
@@ -334,7 +334,7 @@ pub fn run(
     if let Some(d) = o.duration {
         shared.set_duration(d);
     }
-    report(DecMsg::Ready { cons, src_rate: o.src_rate, duration: o.duration, seekable: o.seekable });
+    report(DecMsg::Ready { cons, src_rate: o.src_rate, seekable: o.seekable });
     let tb = o.tb;
     let mut r = Run {
         o,

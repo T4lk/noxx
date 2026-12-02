@@ -113,6 +113,11 @@ impl Renderer {
         self.play_env = self.play_env.to(1.0, PLAY_FADE_SECS * self.dev_rate as f32);
     }
 
+    /// Playing and not on the way to a pause.
+    pub fn wants_play(&self) -> bool {
+        self.playing && !self.pause_pending
+    }
+
     /// Fade out, then stop rendering. With a kernel the echo/reverb tails are flushed (user pause).
     pub fn pause(&mut self, flush: Option<Kernel>) {
         if !self.playing {

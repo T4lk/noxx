@@ -39,7 +39,7 @@ pub struct Compressor {
     knee_threshold_db: f32,
     db_threshold: f32,
     db_knee: f32,
-    ykneeThresholdDb: f32,
+    y_knee_threshold_db: f32,
     k: f32,
     // dynamics
     detector_average: f32,
@@ -66,7 +66,7 @@ impl Compressor {
             knee_threshold_db: 0.0,
             db_threshold: 0.0,
             db_knee: 0.0,
-            ykneeThresholdDb: 0.0,
+            y_knee_threshold_db: 0.0,
             k: 1.0,
             detector_average: 0.0,
             compressor_gain: 1.0,
@@ -116,7 +116,7 @@ impl Compressor {
             self.knee_curve(x, k)
         } else {
             let x_db = lin_to_db(x);
-            let y_db = self.ykneeThresholdDb + self.slope * (x_db - self.knee_threshold_db);
+            let y_db = self.y_knee_threshold_db + self.slope * (x_db - self.knee_threshold_db);
             db_to_lin(y_db)
         }
     }
@@ -166,7 +166,7 @@ impl Compressor {
             let k = self.k_at_slope(1.0 / ratio);
             self.knee_threshold_db = threshold + knee;
             self.knee_threshold = db_to_lin(self.knee_threshold_db);
-            self.ykneeThresholdDb = lin_to_db(self.knee_curve(self.knee_threshold, k));
+            self.y_knee_threshold_db = lin_to_db(self.knee_curve(self.knee_threshold, k));
             self.k = k;
         }
         self.k

@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub struct Output {
     _stream: cpal::Stream,
+    #[allow(dead_code)]
     pub rate: u32,
     pub name: String,
 }

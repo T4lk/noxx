@@ -191,10 +191,6 @@ impl VoiceRt {
         self.shared.duration().or(self.duration_hint)
     }
 
-    pub fn is_exhausted(&self) -> bool {
-        self.exhausted
-    }
-
     /// Something decoded is waiting (or the stream already ended): ready to start.
     pub fn is_ready(&self) -> bool {
         self.cons.slots() >= 2 * 2048 || self.shared.is_eof(self.generation)
