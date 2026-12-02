@@ -557,7 +557,9 @@ impl NoxxApp {
                     );
                 }),
             )
-            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+            // Only the volume slider takes the wheel (Tauri app.js:2977); every other
+            // slider lets it scroll the page, so scrolling past one never changes it.
+            .when(key == "volume", |d| d.on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
                 let dy = f32::from(ev.delta.pixel_delta(gpui_kit::px(20.0)).y);
                 if dy == 0.0 {
                     return;
@@ -567,7 +569,7 @@ impl NoxxApp {
                 let delta = (span / st).round().max(1.0) * st * dy.signum();
                 set(this, (value + delta).clamp(lo, hi), cx);
                 cx.stop_propagation();
-            }))
+            })))
             .child(
                 div()
                     .w_full()
