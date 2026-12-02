@@ -874,7 +874,13 @@ impl NoxxApp {
         let (vw, vh) = (f32::from(vp.width) / k, f32::from(vp.height) / k);
         let st = self.state.read(cx);
         let icons = st.prefs.rail == RailMode::Icons || vw < 860.0;
-        let rail_w = if icons { 64.0 } else if st.prefs.rail == RailMode::Wide { 260.0 } else { 178.0 };
+        let rail_w = if icons {
+            chrome::RAIL_ICONS_W
+        } else if st.prefs.rail == RailMode::Wide {
+            chrome::rail_wide_w(st.prefs.rail_wide_width)
+        } else {
+            chrome::RAIL_NORMAL_W
+        };
         let right_w = if vw * k >= RIGHT_MIN_WINDOW && self.route != Route::NowPlaying {
             RIGHT_W
         } else {

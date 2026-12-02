@@ -89,17 +89,83 @@ impl PlaybackState {
     }
 }
 
-/// A cover for souvlaki: URLs pass through, local paths become `file://` URLs in the form each
-/// backend reads (Windows strips `file://` and opens the rest as a path; MPRIS wants a URI).
-pub fn cover_url(cover: &str) -> String {
-    if cover.contains("://") {
-        return cover.to_string();
+/// A cover for souvlaki, or `None` when there is nothing it can load. `http(s)://` URLs pass
+/// through; local files (a plain path, `file://`, or the Tauri `asset://localhost/<path>` /
+/// `http(s)://asset.localhost/<path>` form old library entries carry) become `file://` URLs
+/// in the form each backend reads (Windows strips `file://` and opens the rest as a path;
+/// MPRIS wants a URI). A missing local file gives `None`: on Windows a cover that fails to
+/// load makes the whole metadata update fail.
+pub fn cover_url(cover: &str) -> Option<String> {
+    match cover_source(cover.trim())? {
+        Ok(url) => Some(url),
+        Err(path) => std::path::Path::new(&path).is_file().then(|| file_url(&path)),
     }
+}
+
+/// `Ok(url)` for a web URL, `Err(path)` for a local file, `None` for anything else
+/// (`data:` URLs, relative paths, unknown schemes).
+fn cover_source(cover: &str) -> Option<Result<String, String>> {
+    let lower = cover.to_ascii_lowercase();
+    for prefix in ["asset://localhost/", "http://asset.localhost/", "https://asset.localhost/"] {
+        if lower.starts_with(prefix) {
+            let decoded = percent_decode(&cover[prefix.len()..]);
+            // Unix paths lose their leading "/" in this form.
+            let path = if drive_path(&decoded) || decoded.starts_with('/') { decoded } else { format!("/{decoded}") };
+            return Some(Err(native_path(&path)));
+        }
+    }
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return Some(Ok(cover.to_string()));
+    }
+    if lower.starts_with("file://") {
+        let rest = percent_decode(&cover["file://".len()..]);
+        // file:///C:/x -> C:/x ; file:///home/x -> /home/x ; file://C:\x -> C:\x
+        let rest = match rest.strip_prefix('/') {
+            Some(r) if drive_path(r) => r.to_string(),
+            _ => rest,
+        };
+        return Some(Err(native_path(&rest)));
+    }
+    if cover.contains("://") || lower.starts_with("data:") {
+        return None;
+    }
+    (cover.starts_with('/') || drive_path(cover)).then(|| Err(native_path(cover)))
+}
+
+/// `C:\...` or `C:/...`.
+fn drive_path(p: &str) -> bool {
+    let b = p.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+}
+
+fn native_path(p: &str) -> String {
+    if cfg!(windows) { p.replace('/', "\\") } else { p.to_string() }
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Some(v) = s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn file_url(path: &str) -> String {
     if cfg!(windows) {
-        format!("file://{cover}")
+        format!("file://{path}")
     } else {
         let mut out = String::from("file://");
-        for b in cover.bytes() {
+        for b in path.bytes() {
             match b {
                 b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
                 _ => out.push_str(&format!("%{b:02X}")),
@@ -285,17 +351,30 @@ impl State {
             return;
         }
         let (Some(c), Some(np)) = (self.controls.as_mut(), self.now.as_ref()) else { return };
-        let cover = np.cover.as_deref().filter(|c| !c.is_empty()).map(cover_url);
-        let md = MediaMetadata {
-            title: Some(&np.title),
-            artist: Some(&np.artist),
-            album: np.album.as_deref(),
-            cover_url: cover.as_deref(),
-            duration: np.duration,
-        };
-        if let Err(e) = c.set_metadata(md) {
-            log::warn!("[system] media metadata: {e:?}");
+        let cover = np.cover.as_deref().and_then(cover_url);
+        // SMTC keeps fields that are not set, so an album-less track would show the last
+        // track's album: always send one.
+        fn md<'a>(np: &'a NowPlaying, cover: Option<&'a str>) -> MediaMetadata<'a> {
+            MediaMetadata {
+                title: Some(&np.title),
+                artist: Some(&np.artist),
+                album: Some(np.album.as_deref().unwrap_or("")),
+                cover_url: cover,
+                duration: np.duration,
+            }
         }
+        if let Err(e) = c.set_metadata(md(np, cover.as_deref())) {
+            log::warn!("[system] media metadata: {e:?}");
+            // Windows fails the whole update when the cover can't be loaded (bad URL, file
+            // gone, offline): send the rest without it.
+            if cover.is_some() {
+                if let Err(e) = c.set_metadata(md(np, None)) {
+                    log::warn!("[system] media metadata (no cover): {e:?}");
+                }
+            }
+        }
+        // `set_metadata` re-sends the timeline with the last position it was given; the
+        // position that goes with this track follows in `push_playback`.
     }
 
     fn push_playback(&mut self) {
@@ -315,11 +394,38 @@ mod tests {
 
     #[test]
     fn cover_urls() {
-        assert_eq!(cover_url("https://i1.sndcdn.com/a-t500x500.jpg"), "https://i1.sndcdn.com/a-t500x500.jpg");
-        if cfg!(windows) {
-            assert_eq!(cover_url(r"C:\covers\a b.jpg"), r"file://C:\covers\a b.jpg");
-        } else {
-            assert_eq!(cover_url("/home/u/covers/a b#1.jpg"), "file:///home/u/covers/a%20b%231.jpg");
+        let web = "https://i1.sndcdn.com/a-t500x500.jpg";
+        assert_eq!(cover_url(web).as_deref(), Some(web));
+        assert_eq!(cover_url(""), None);
+        assert_eq!(cover_url("data:image/png;base64,AAAA"), None);
+        assert_eq!(cover_url("covers/a.jpg"), None, "relative");
+        assert_eq!(cover_url("noxx-cover://x"), None);
+        // A local file that is gone must not break the metadata.
+        assert_eq!(cover_url("/definitely/not/here.jpg"), None);
+        assert_eq!(cover_url("asset://localhost/C%3A/definitely/not/here.jpg"), None);
+
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("a b#1.jpg");
+        std::fs::write(&f, b"x").unwrap();
+        let p = f.to_string_lossy().into_owned();
+        let fwd = p.replace('\\', "/");
+        let enc: String = fwd
+            .bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'.' | b'-' | b'_' => (b as char).to_string(),
+                _ => format!("%{b:02X}"),
+            })
+            .collect();
+        let want = if cfg!(windows) { format!("file://{p}") } else { file_url(&p) };
+        assert_eq!(cover_url(&p).as_deref(), Some(want.as_str()), "plain path");
+        let asset = format!("asset://localhost/{}", enc.trim_start_matches('/'));
+        assert_eq!(cover_url(&asset).as_deref(), Some(want.as_str()), "{asset}");
+        let asset_http = format!("http://asset.localhost/{}", enc.trim_start_matches('/'));
+        assert_eq!(cover_url(&asset_http).as_deref(), Some(want.as_str()));
+        let file = format!("file:///{}", enc.trim_start_matches('/'));
+        assert_eq!(cover_url(&file).as_deref(), Some(want.as_str()), "{file}");
+        if !cfg!(windows) {
+            assert_eq!(file_url("/home/u/covers/a b#1.jpg"), "file:///home/u/covers/a%20b%231.jpg");
         }
     }
 

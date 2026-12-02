@@ -35,7 +35,8 @@ fn main() {
 
     // A second launch hands its arguments to the running noxx and exits.
     let argv: Vec<String> = std::env::args().collect();
-    let instance = match system::single_instance::acquire(&argv, true) {
+    let single = !system::paths::early_multi_instance();
+    let instance = match system::single_instance::acquire(&argv, single) {
         Ok(system::single_instance::Startup::Forwarded) => return,
         Ok(system::single_instance::Startup::Primary(g)) => Some(g),
         Ok(system::single_instance::Startup::Disabled) => None,
@@ -89,22 +90,12 @@ fn main() {
         let (sys, sys_events) = system::start(system::SystemConfig { instance, ..Default::default() });
 
         // The saved window size and place, when it is still on a connected display.
-        let monitors: Vec<(f32, f32, f32, f32)> = cx
-            .displays()
-            .iter()
-            .map(|d| {
-                let b = d.bounds();
-                (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))
-            })
-            .collect();
         let saver = system::window::GeometrySaver::main();
         let saved = system::window::state_file()
             .and_then(|f| system::window::load_geometry(&f, system::window::MAIN_LABEL))
-            .filter(|g| g.sane() && g.visible_on(&monitors));
-        let window_bounds = match saved {
-            Some(g) => g.window_bounds(),
-            None => WindowBounds::Windowed(Bounds::centered(None, size(px(DEFAULT_W), px(DEFAULT_H)), cx)),
-        };
+            .filter(|g| g.sane());
+        let (window_bounds, display_id) = system::window::initial_bounds(saved, cx)
+            .unwrap_or_else(|| (WindowBounds::Windowed(Bounds::centered(None, size(px(DEFAULT_W), px(DEFAULT_H)), cx)), None));
         let options = WindowOptions {
             window_bounds: Some(window_bounds),
             titlebar: Some(TitlebarOptions {
@@ -114,6 +105,7 @@ fn main() {
             }),
             window_min_size: Some(size(px(MIN_W), px(MIN_H))),
             window_decorations: Some(WindowDecorations::Client),
+            display_id,
             app_id: Some("noxx".into()),
             ..Default::default()
         };

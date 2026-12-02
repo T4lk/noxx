@@ -12,7 +12,7 @@ use gpui_kit::*;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SEEK_STEP_MS: i64 = 5_000;
 const VOLUME_STEP: f32 = 5.0;
@@ -40,8 +40,12 @@ fn show_window(window: AnyWindowHandle, sys: &SystemHandle, cx: &mut App) {
     sys.set_window_visible(true);
 }
 
+/// Tray "Show / Hide noxx": a hidden or minimized window comes back, a shown one hides.
 fn toggle_window(window: AnyWindowHandle, sys: &SystemHandle, cx: &mut App) {
-    let visible = sys.hwnd().map(system::window::is_visible).unwrap_or(true);
+    let visible = sys
+        .hwnd()
+        .map(|h| system::window::is_visible(h) && !system::window::is_minimized(h))
+        .unwrap_or(true);
     if visible {
         let _ = window.update(cx, |_, window, cx| system::window::hide(window, cx));
         sys.set_window_visible(false);
@@ -59,7 +63,15 @@ fn handle(
     cx: &mut App,
 ) {
     match ev {
-        SystemEvent::SecondInstance(_) => show_window(window, sys, cx),
+        // Like the Tauri app (tauri-plugin-single-instance -> show_main): bring the window
+        // back. It never opened files or links from the command line, so the arguments are
+        // only logged.
+        SystemEvent::SecondInstance(args) => {
+            if !args.is_empty() {
+                log::info!("second launch with {args:?}");
+            }
+            show_window(window, sys, cx)
+        }
         SystemEvent::Tray(a) => match a {
             TrayAction::Show => show_window(window, sys, cx),
             TrayAction::ToggleWindow => toggle_window(window, sys, cx),
@@ -99,7 +111,12 @@ fn handle(
             }),
         },
         SystemEvent::Hotkey(id) => match shortcut_of(&id) {
-            Some(Shortcut::ShowWindow) | None => show_window(window, sys, cx),
+            None => log::warn!("unknown global shortcut action {id}"),
+            // Window things: bring noxx up (the Tauri app emitted these to the page, which
+            // only acted on them while it was visible).
+            Some(Shortcut::ShowWindow | Shortcut::Search | Shortcut::MiniPlayer) => {
+                show_window(window, sys, cx)
+            }
             Some(sc) => state.update(cx, |s, cx| match sc {
                 Shortcut::PlayPause => s.toggle_play(cx),
                 Shortcut::Next => s.next(cx),
@@ -119,12 +136,105 @@ fn handle(
 }
 
 /// What was last pushed to the OS, so position ticks don't re-send everything.
-#[derive(Default, PartialEq)]
 struct Pushed {
     key: Option<String>,
     playing: bool,
     duration_ms: u64,
     keep_awake: bool,
+    /// Position sent with the last playback state, and when.
+    position_ms: u64,
+    position_at: Instant,
+}
+
+impl Default for Pushed {
+    fn default() -> Self {
+        Self {
+            key: None,
+            playing: false,
+            duration_ms: 0,
+            keep_awake: false,
+            position_ms: 0,
+            position_at: Instant::now(),
+        }
+    }
+}
+
+/// A position this far from where the OS thinks playback is means a seek (or a stall).
+const DRIFT_MS: u64 = 1_500;
+/// While playing, the position is re-sent this often so the OS timeline stays right.
+const REFRESH: Duration = Duration::from_secs(5);
+
+/// What the OS media session needs re-sending.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ToSync {
+    metadata: bool,
+    playback: bool,
+}
+
+/// Pure decision for [`sync`]: `now_ms` is the player's position now, `since_push` the time
+/// since the last playback state went out.
+fn what_to_sync(
+    last: &Pushed,
+    key: &Option<String>,
+    playing: bool,
+    duration_ms: u64,
+    now_ms: u64,
+    since_push: Duration,
+) -> ToSync {
+    let metadata = *key != last.key || (duration_ms != last.duration_ms && duration_ms > 0);
+    let expected = if last.playing {
+        last.position_ms + since_push.as_millis() as u64
+    } else {
+        last.position_ms
+    };
+    let drift = now_ms.abs_diff(expected) > DRIFT_MS;
+    let refresh = playing && since_push >= REFRESH;
+    ToSync {
+        metadata,
+        playback: metadata || playing != last.playing || drift || refresh,
+    }
+}
+
+/// Mirrors the player into the OS media session, thumbnail buttons, tray and keep-awake.
+fn sync(state: &Entity<AppState>, sys: &SystemHandle, last: &mut Pushed, cx: &App) {
+    let s = state.read(cx);
+    let p = &s.player;
+    let key = p.current.as_ref().map(|t| t.key.clone());
+    let now_ms = p.position_now();
+    let todo = what_to_sync(last, &key, p.playing, p.duration_ms, now_ms, last.position_at.elapsed());
+    if todo.metadata {
+        match &p.current {
+            Some(t) => {
+                sys.set_now_playing(NowPlaying {
+                    title: t.title.clone(),
+                    artist: t.artist.clone(),
+                    album: t.album.clone(),
+                    cover: t.artwork.clone(),
+                    duration: (p.duration_ms > 0).then(|| Duration::from_millis(p.duration_ms)),
+                });
+                sys.set_tray_tooltip(&format!("{} — {}", t.title, t.artist));
+            }
+            None => sys.set_tray_tooltip("noxx"),
+        }
+        last.key = key;
+        last.duration_ms = p.duration_ms;
+    }
+    if todo.playback {
+        let position = Some(Duration::from_millis(now_ms));
+        sys.set_playback(match (&p.current, p.playing) {
+            (None, _) => PlaybackState::Stopped,
+            (Some(_), true) => PlaybackState::Playing { position },
+            (Some(_), false) => PlaybackState::Paused { position },
+        });
+        last.playing = p.playing;
+        last.position_ms = now_ms;
+        last.position_at = Instant::now();
+    }
+    let awake = s.prefs.keep_awake && p.playing;
+    if awake != last.keep_awake {
+        sys.set_keep_awake(awake);
+        last.keep_awake = awake;
+    }
 }
 
 /// Starts draining `events` and mirrors the player into the OS media session, tray,
@@ -148,15 +258,26 @@ pub fn wire(
         .detach();
     }
 
-    // Prefs -> hotkeys, media session on/off
+    // Prefs -> hotkeys, media session on/off (only when they change: registering blocks
+    // on the hotkey thread).
+    let applied: Rc<RefCell<Option<(bool, BTreeMap<String, String>)>>> = Rc::default();
     let apply_prefs = {
         let sys = sys.clone();
         move |p: &Prefs| {
-            sys.set_media_enabled(p.media_keys);
-            let failed = sys.set_hotkeys(&hotkey_map(p));
-            for (action, why) in failed {
-                log::warn!("global shortcut {action}: {why}");
+            let want = (p.media_keys, hotkey_map(p));
+            let mut applied = applied.borrow_mut();
+            if applied.as_ref() == Some(&want) {
+                return;
             }
+            if applied.as_ref().map(|a| a.0) != Some(want.0) {
+                sys.set_media_enabled(want.0);
+            }
+            if applied.as_ref().map(|a| &a.1) != Some(&want.1) {
+                for (action, why) in sys.set_hotkeys(&want.1) {
+                    log::warn!("global shortcut {action}: {why}");
+                }
+            }
+            *applied = Some(want);
         }
     };
     apply_prefs(&state.read(cx).prefs);
@@ -167,46 +288,82 @@ pub fn wire(
     })
     .detach();
 
-    // App -> OS
+    // App -> OS: on every change, plus a tick that catches seeks and keeps the OS timeline
+    // in step while playing.
     let pushed = Rc::new(RefCell::new(Pushed::default()));
-    cx.observe(&state, move |state, cx| {
-        let s = state.read(cx);
-        let p = &s.player;
-        let mut last = pushed.borrow_mut();
-        let key = p.current.as_ref().map(|t| t.key.clone());
-        if key != last.key || (p.duration_ms != last.duration_ms && p.duration_ms > 0) {
-            match &p.current {
-                Some(t) => {
-                    sys.set_now_playing(NowPlaying {
-                        title: t.title.clone(),
-                        artist: t.artist.clone(),
-                        album: t.album.clone(),
-                        cover: t.artwork.clone(),
-                        duration: (p.duration_ms > 0).then(|| Duration::from_millis(p.duration_ms)),
-                    });
-                    sys.set_tray_tooltip(&format!("{} — {}", t.title, t.artist));
-                }
-                None => sys.set_tray_tooltip("noxx"),
-            }
-        }
-        if key != last.key || p.playing != last.playing {
-            let position = Some(Duration::from_millis(p.position_now()));
-            sys.set_playback(match (&p.current, p.playing) {
-                (None, _) => PlaybackState::Stopped,
-                (Some(_), true) => PlaybackState::Playing { position },
-                (Some(_), false) => PlaybackState::Paused { position },
-            });
-        }
-        let awake = s.prefs.keep_awake && p.playing;
-        if awake != last.keep_awake {
-            sys.set_keep_awake(awake);
-        }
-        *last = Pushed {
-            key,
-            playing: p.playing,
-            duration_ms: p.duration_ms,
-            keep_awake: awake,
-        };
+    {
+        let (pushed, sys) = (pushed.clone(), sys.clone());
+        cx.observe(&state, move |state, cx| sync(&state, &sys, &mut pushed.borrow_mut(), cx))
+            .detach();
+    }
+    cx.spawn(async move |cx| loop {
+        cx.background_executor().timer(Duration::from_secs(1)).await;
+        cx.update(|cx| sync(&state, &sys, &mut pushed.borrow_mut(), cx));
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: the gpui glob brings a `test` macro that shadows the built-in one.
+    use super::{Prefs, Pushed, Shortcut, ToSync, action_id, hotkey_map, shortcut_of, what_to_sync};
+    use std::time::Duration;
+
+    #[test]
+    fn hotkey_action_ids_round_trip() {
+        for s in Shortcut::ALL {
+            assert_eq!(shortcut_of(&action_id(s)), Some(s));
+        }
+        assert_eq!(shortcut_of("nope"), None);
+    }
+
+    #[test]
+    fn hotkey_map_skips_empty_and_parses() {
+        let mut p = Prefs::default();
+        p.global_keys.insert(Shortcut::PlayPause, "Ctrl+Alt+P".into());
+        p.global_keys.insert(Shortcut::Next, "ctrl-alt-right".into());
+        p.global_keys.insert(Shortcut::Prev, "  ".into());
+        let m = hotkey_map(&p);
+        assert_eq!(m.len(), 2);
+        for (id, combo) in &m {
+            assert!(shortcut_of(id).is_some(), "{id}");
+            assert!(crate::system::hotkeys::parse_accelerator(combo).is_ok(), "{combo}");
+        }
+    }
+
+    fn pushed(key: &str, playing: bool, pos: u64) -> Pushed {
+        Pushed {
+            key: Some(key.into()),
+            playing,
+            duration_ms: 200_000,
+            position_ms: pos,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn sync_decisions() {
+        let k = Some("a".to_string());
+        let s = Duration::from_secs;
+        // Nothing changed, playing along as expected.
+        let last = pushed("a", true, 10_000);
+        assert_eq!(what_to_sync(&last, &k, true, 200_000, 12_000, s(2)), ToSync::default());
+        // A seek while playing.
+        let t = what_to_sync(&last, &k, true, 200_000, 90_000, s(2));
+        assert_eq!(t, ToSync { metadata: false, playback: true });
+        // A seek while paused.
+        let paused = pushed("a", false, 10_000);
+        assert!(what_to_sync(&paused, &k, false, 200_000, 50_000, s(30)).playback);
+        assert_eq!(what_to_sync(&paused, &k, false, 200_000, 10_000, s(30)), ToSync::default());
+        // Pause / resume.
+        assert!(what_to_sync(&last, &k, false, 200_000, 12_000, s(2)).playback);
+        // Song change, and the duration arriving later.
+        assert_eq!(
+            what_to_sync(&last, &Some("b".into()), true, 0, 0, s(2)),
+            ToSync { metadata: true, playback: true }
+        );
+        assert!(what_to_sync(&last, &k, true, 180_000, 12_000, s(2)).metadata);
+        // Periodic refresh while playing.
+        assert!(what_to_sync(&last, &k, true, 200_000, 15_000, s(5)).playback);
+    }
 }

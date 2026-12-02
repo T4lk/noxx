@@ -163,6 +163,9 @@ impl SystemHandle {
         if let Some(h) = hwnd {
             thumbbar::install(h, self.inner.tx.clone());
         }
+        if let Some(t) = self.inner.tray.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            t.set_main_window(hwnd);
+        }
     }
 
     /// The main window's HWND, once attached.
