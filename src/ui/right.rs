@@ -203,13 +203,14 @@ impl NoxxApp {
                 .left_0()
                 .w(px(w))
                 .h(px(h))
-                .child(img(b).size_full().object_fit(fit).opacity(alpha))
+                .child(img(b).size_full().object_fit(fit).opacity(alpha).rounded_t(rx(CARD_R)))
                 .child(
                     div()
                         .absolute()
                         .top_0()
                         .left_0()
                         .size_full()
+                        .rounded_t(rx(CARD_R))
                         .bg(linear_gradient(
                             180.0,
                             linear_color_stop(c(PANEL).opacity(0.15), 0.0),
