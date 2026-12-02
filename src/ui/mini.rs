@@ -20,7 +20,7 @@
 //! closes it ([`close`] from `on_app_quit`).
 
 use super::images::{self, Images};
-use super::widgets::{image_source, tip};
+use super::widgets::tip;
 use crate::app_state::{AppEvent, AppState};
 use crate::assets::INTER_FAMILY;
 use crate::model::{MiniCover, MiniPos, MiniViz};
@@ -28,20 +28,48 @@ use crate::theme::{ACCENT, c};
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use smallvec::SmallVec;
 use std::cell::Cell;
 use std::f32::consts::{PI, TAU};
 use std::rc::Rc;
-use std::time::Instant;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Window size (mini.html's design base; the Tauri window was exactly this).
 pub const W: f32 = 430.0;
 pub const H: f32 = 144.0;
 /// Distance from the display's top edge and side.
 const MARGIN: f32 = 16.0;
-/// Record: one turn every 9 s while playing.
+/// Record: one turn every 9 s while playing (mini.html:34 `animation: spin 9s linear infinite`).
 const RECORD_TURN_S: f32 = 9.0;
-/// Wavy cover: the waves turn this fast while playing (rad/s).
+/// Wavy cover: the waves turn this fast while playing (rad/s, mini.html:120).
 const WAVE_SPEED: f32 = 0.12;
+/// Record disc / art label / hole (mini.html:33-37).
+const DISC_PX: f32 = 92.0;
+const LABEL_PX: f32 = 62.0;
+const HOLE_PX: f32 = 14.0;
+/// Wavy cover box and its cookie clip `cookie(48, 45, 3.2, phase)` (mini.html:38, :123).
+const WAVY_PX: f32 = 96.0;
+const WAVY_R: f32 = 45.0;
+const WAVY_AMP: f32 = 3.2;
+/// Its `drop-shadow(0 6px 14px rgba(0,0,0,.45))` (mini.html:38): σ = blur / 2.
+const WAVY_SHADOW_Y: f32 = 6.0;
+const WAVY_SHADOW_SIGMA: f32 = 7.0;
+const WAVY_SHADOW_A: f32 = 0.45;
+/// Waves of the cookie (mini.html:110 `WAVES = 12`).
+const WAVES: f32 = 12.0;
+/// Visualizer level easing per 60 Hz rAF frame: up .55, down .18, idle .06 when paused or
+/// when no levels came for 400 ms (mini.html:175-180).
+const EASE_UP: f32 = 0.55;
+const EASE_DOWN: f32 = 0.18;
+const IDLE: f32 = 0.06;
+const STALE: Duration = Duration::from_millis(400);
+/// The main window sent new levels every 33 ms (features/mini.js:47).
+const LEVELS_EVERY: Duration = Duration::from_millis(33);
+/// Visualizer bands (mini.html:153, features/mini.js:64).
+const BANDS: usize = 48;
+/// Art background before / without a cover (mini.html:36 `.art`, :38 `.wavy`: #2a2a2e).
+const ART_BG: [u8; 4] = [0x2E, 0x2A, 0x2A, 0xFF]; // BGRA
 
 // mini.html colours (only the accent follows the theme there too).
 const CARD: u32 = 0x161619F0;
@@ -230,6 +258,43 @@ fn focus_main(cx: &mut App) {
 
 // ------------------------------------------------------------------ the view
 
+/// What a cover sprite is made from: the cover style, the art (None = the #2a2a2e fill)
+/// and the art's size in device pixels.
+#[derive(Clone, PartialEq, Debug)]
+struct ArtKey {
+    mode: MiniCover,
+    url: Option<String>,
+    n: u32,
+}
+
+/// One rasterised cover frame: the record's turned label, or the wavy cover cut to its
+/// cookie with its shadow. `at` is the angle (record) or wave phase (wavy) it shows.
+struct Sprite {
+    key: ArtKey,
+    at: f32,
+    img: Arc<RenderImage>,
+    /// Sprite side in device pixels.
+    n: u32,
+}
+
+/// GPUI can neither rotate an image nor clip it to a path, so the turning record label and
+/// the cookie-clipped wavy cover are rasterised on a worker (anti-aliased, straight-alpha
+/// BGRA) from a cover-fit copy of the art, one frame ahead of the display, and drawn 1:1
+/// on the device-pixel grid.
+#[derive(Default)]
+struct Covers {
+    /// Cover-fit square art (`key.n`² BGRA) and what it was made from.
+    art: Option<(ArtKey, Arc<Vec<u8>>)>,
+    /// Art being prepared.
+    loading: Option<ArtKey>,
+    shown: Option<Sprite>,
+    /// Rendered for the next frame (swapped in by the frame loop).
+    next: Option<Sprite>,
+    job: bool,
+    /// Replaced sprites: dropped from the atlas on the next render.
+    old: Vec<Arc<RenderImage>>,
+}
+
 pub struct MiniPlayer {
     state: Entity<AppState>,
     focus: FocusHandle,
@@ -239,12 +304,24 @@ pub struct MiniPlayer {
     hover_disc: bool,
     hover_info: bool,
     hover_bar: bool,
-    /// Bumped when the cover is hovered, so the play/pause hint fades in each time.
+    /// Bumped on every hover change of the cover, so the play/pause hint fades each way.
     hint_gen: u64,
     /// Record angle and wave phase (radians), advanced while playing.
     spin: f32,
     phase: f32,
-    last: Instant,
+    /// Eased visualizer levels and their latest targets (mini.html `st.levels` / `st.target`).
+    levels: [f32; BANDS],
+    target: [f32; BANDS],
+    /// When targets last arrived (None = never).
+    last_levels: Option<Instant>,
+    /// Levels still easing (keeps the frame loop alive after a pause until the idle line).
+    levels_moving: bool,
+    covers: Covers,
+    /// Frame loop (vsync-driven, see [`MiniPlayer::tick`]).
+    looping: bool,
+    last_frame: Instant,
+    last_vsync: Instant,
+    vsync_gap: Duration,
     bar: Rc<Cell<Bounds<Pixels>>>,
     _subs: Vec<Subscription>,
 }
@@ -267,20 +344,7 @@ impl MiniPlayer {
                 }
             }),
         ];
-        // Ring, time and record move smoothly while playing; when paused the state
-        // observer repaints on change.
-        cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(crate::motion::frame()).await;
-            let alive = this.update(cx, |this, cx| {
-                if this.state.read(cx).player.playing {
-                    cx.notify();
-                }
-            });
-            if alive.is_err() {
-                break;
-            }
-        })
-        .detach();
+        let now = Instant::now();
         Self {
             state,
             focus,
@@ -292,7 +356,15 @@ impl MiniPlayer {
             hint_gen: 0,
             spin: 0.0,
             phase: 0.0,
-            last: Instant::now(),
+            levels: [0.0; BANDS],
+            target: [0.0; BANDS],
+            last_levels: None,
+            levels_moving: true,
+            covers: Covers::default(),
+            looping: false,
+            last_frame: now,
+            last_vsync: now,
+            vsync_gap: Duration::from_micros(16_667),
             bar: Rc::new(Cell::new(Bounds::default())),
             _subs: subs,
         }
@@ -328,103 +400,328 @@ impl MiniPlayer {
                 }
             })
     }
+
+    // ---------------------------------------------- frame loop
+
+    /// Something moves: the record / waves / ring / time while playing, or the levels still
+    /// falling to the idle line after a pause. Nothing at all while the window is hidden.
+    fn wants_frames(&self, window: &Window, cx: &App) -> bool {
+        let visible = match crate::system::window::hwnd_of(window) {
+            Some(h) => crate::system::window::is_visible(h) && !crate::system::window::is_minimized(h),
+            None => window.is_visible(),
+        };
+        let s = self.state.read(cx);
+        visible && (s.player.playing || (s.prefs.mini_viz != MiniViz::Off && self.levels_moving))
+    }
+
+    /// Starts the frame loop if something moves (Tauri drew on every `requestAnimationFrame`,
+    /// mini.html:167-168; here at the frame-rate setting, [`crate::motion::frame`]).
+    fn ensure_loop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.looping || !self.wants_frames(window, cx) {
+            return;
+        }
+        self.looping = true;
+        let now = Instant::now();
+        // The first tick after a pause must not jump.
+        self.last_frame = now;
+        self.last_vsync = now;
+        Self::next_vsync(cx.entity().downgrade(), window);
+    }
+
+    fn next_vsync(this: WeakEntity<Self>, window: &Window) {
+        window.on_next_frame(move |window, cx| {
+            let Some(view) = this.upgrade() else { return };
+            if view.update(cx, |v, cx| v.tick(window, cx)) {
+                Self::next_vsync(this, window);
+            }
+        });
+    }
+
+    /// One vsync. Returns whether the loop goes on. Advances the motion only once a frame
+    /// interval has passed, so a 144 Hz display still draws at the chosen rate; repaints
+    /// only this window's view.
+    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.wants_frames(window, cx) {
+            self.looping = false;
+            return false;
+        }
+        let now = Instant::now();
+        self.vsync_gap = now - self.last_vsync;
+        self.last_vsync = now;
+        let interval = crate::motion::frame();
+        let elapsed = now - self.last_frame;
+        if !frame_due(elapsed, interval, self.vsync_gap) {
+            return true;
+        }
+        self.last_frame = now;
+        let dt = elapsed.as_secs_f32().min(0.25);
+        let (playing, loading, viz) = {
+            let s = self.state.read(cx);
+            (s.player.playing, s.player.loading, s.prefs.mini_viz)
+        };
+        if playing {
+            self.spin = (self.spin + dt * TAU / RECORD_TURN_S) % TAU;
+            self.phase = (self.phase + dt * WAVE_SPEED) % TAU;
+        }
+        // Levels: new targets at the Tauri rate, eased every frame.
+        if viz != MiniViz::Off {
+            if playing && !loading && self.last_levels.is_none_or(|t| now - t >= LEVELS_EVERY) {
+                let spec = self.state.read(cx).backend().spectrum();
+                if spec.len() >= BANDS {
+                    bands(&spec, &mut self.target);
+                    self.last_levels = Some(now);
+                }
+            }
+            let stale = !playing || self.last_levels.is_none_or(|t| now - t > STALE);
+            self.levels_moving = ease_levels(&mut self.levels, &self.target, stale, dt);
+        }
+        // The cover frame rendered for this moment; start the one for the next.
+        if let Some(next) = self.covers.next.take() {
+            if let Some(old) = self.covers.shown.replace(next) {
+                self.covers.old.push(old.img);
+            }
+        }
+        if playing {
+            let ahead = interval.as_secs_f32();
+            let at = match self.state.read(cx).prefs.mini_cover {
+                MiniCover::Record => (self.spin + ahead * TAU / RECORD_TURN_S) % TAU,
+                MiniCover::Wavy => (self.phase + ahead * WAVE_SPEED) % TAU,
+            };
+            self.render_cover(at, cx);
+        }
+        cx.notify();
+        true
+    }
+
+    // ---------------------------------------------- cover sprites
+
+    /// The art the cover is made from: the real cover once prepared, the #2a2a2e fill
+    /// until then (as the Tauri `background` shows while the image loads).
+    fn sync_art(&mut self, want: &ArtKey, window: &mut Window, cx: &mut Context<Self>) -> Option<(ArtKey, Arc<Vec<u8>>)> {
+        if let Some((k, a)) = &self.covers.art
+            && k == want
+        {
+            return Some((k.clone(), a.clone()));
+        }
+        let solid = |n: u32| Arc::new(ART_BG.repeat((n * n) as usize));
+        let Some(url) = want.url.clone() else {
+            let a = solid(want.n);
+            self.covers.art = Some((want.clone(), a.clone()));
+            return Some((want.clone(), a));
+        };
+        let fill = ArtKey { url: None, ..want.clone() };
+        if self.covers.loading.as_ref() != Some(want) {
+            let logical = match want.mode {
+                MiniCover::Record => LABEL_PX,
+                MiniCover::Wavy => WAVY_PX,
+            };
+            let src = images::sized(&url, logical);
+            let res = if src.starts_with("http://") || src.starts_with("https://") {
+                Resource::Uri(SharedUri::from(src))
+            } else {
+                std::path::PathBuf::from(src).into()
+            };
+            match self.images.update(cx, |c, cx| c.load(&res, window, cx)) {
+                Some(Ok(img)) => {
+                    let sz = img.size(0);
+                    let (w, h) = (sz.width.0.max(0) as u32, sz.height.0.max(0) as u32);
+                    if let Some(bytes) = img.as_bytes(0).map(|b| b.to_vec()) {
+                        self.covers.loading = Some(want.clone());
+                        let (key, n) = (want.clone(), want.n);
+                        let task = cx.background_executor().spawn(async move { cover_fit(w, h, &bytes, n) });
+                        cx.spawn(async move |this, cx| {
+                            let art = task.await;
+                            let _ = this.update(cx, |this, cx| {
+                                if this.covers.loading.as_ref() != Some(&key) {
+                                    return;
+                                }
+                                this.covers.loading = None;
+                                let art = art.unwrap_or_else(|| ART_BG.repeat((key.n * key.n) as usize));
+                                this.covers.art = Some((key, Arc::new(art)));
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                    }
+                }
+                // Failed: keep the fill for this cover.
+                Some(Err(_)) => {
+                    let a = solid(want.n);
+                    self.covers.art = Some((want.clone(), a.clone()));
+                    return Some((want.clone(), a));
+                }
+                // Still downloading: the image cache repaints the window when it lands.
+                None => {}
+            }
+        }
+        Some((fill.clone(), solid(fill.n)))
+    }
+
+    /// Rasterises the cover at angle / phase `at` on a worker. While the frame loop runs the
+    /// result waits in `next` for the following tick; otherwise it is shown at once.
+    fn render_cover(&mut self, at: f32, cx: &mut Context<Self>) {
+        let Some((key, art)) = self.covers.art.clone() else { return };
+        if self.covers.job {
+            return;
+        }
+        self.covers.job = true;
+        let k = key.clone();
+        let task = cx.background_executor().spawn(async move {
+            match k.mode {
+                MiniCover::Record => (k.n, raster_label(&art, k.n, at)),
+                MiniCover::Wavy => raster_wavy(&art, k.n, k.n as f32 / WAVY_PX, at),
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let (n, px) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.covers.job = false;
+                let Some(img) = bgra_image(n, px) else { return };
+                let sprite = Sprite { key, at, img, n };
+                if this.looping {
+                    if let Some(old) = this.covers.next.replace(sprite) {
+                        this.covers.old.push(old.img);
+                    }
+                } else {
+                    if let Some(old) = this.covers.shown.replace(sprite) {
+                        this.covers.old.push(old.img);
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
 }
 
 impl Render for MiniPlayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.images.update(cx, |c, cx| c.begin_frame(window, cx));
-        let s = self.state.read(cx);
-        let p = &s.player;
-        let playing = p.playing;
-        let now_ms = p.position_now();
-        let dur_ms = if p.duration_ms > 0 { p.duration_ms } else { p.current.as_ref().map(|t| t.duration_ms).unwrap_or(0) };
-        let frac = if dur_ms > 0 { (now_ms as f32 / dur_ms as f32).clamp(0.0, 1.0) } else { 0.0 };
-        let (title, artist, art) = match &p.current {
-            Some(t) => (t.title.clone(), t.artist.clone(), t.artwork.clone()),
-            None => ("Nothing playing".to_string(), "noxx".to_string(), None),
-        };
-        let liked = p.current.as_ref().is_some_and(|t| s.is_liked(&t.key));
-        let cover_mode = s.prefs.mini_cover;
-        let viz = s.prefs.mini_viz;
-        let accent = c(ACCENT);
-
-        let dt = self.last.elapsed().as_secs_f32().min(0.5);
-        self.last = Instant::now();
-        if playing {
-            self.spin = (self.spin + dt * TAU / RECORD_TURN_S) % TAU;
-            self.phase = (self.phase + dt * WAVE_SPEED) % TAU;
+        for old in self.covers.old.drain(..) {
+            let _ = window.drop_image(old);
         }
-        let (spin, phase, hint_gen) = (self.spin, self.phase, self.hint_gen);
+        let (playing, now_ms, dur_ms, title, artist, art, liked, cover_mode, viz) = {
+            let s = self.state.read(cx);
+            let p = &s.player;
+            let dur_ms = if p.duration_ms > 0 { p.duration_ms } else { p.current.as_ref().map(|t| t.duration_ms).unwrap_or(0) };
+            let (title, artist, art) = match &p.current {
+                Some(t) => (t.title.clone(), t.artist.clone(), t.artwork.clone()),
+                None => ("Nothing playing".to_string(), "noxx".to_string(), None),
+            };
+            let liked = p.current.as_ref().is_some_and(|t| s.is_liked(&t.key));
+            (p.playing, p.position_now(), dur_ms, title, artist, art, liked, s.prefs.mini_cover, s.prefs.mini_viz)
+        };
+        let frac = if dur_ms > 0 { (now_ms as f32 / dur_ms as f32).clamp(0.0, 1.0) } else { 0.0 };
+        let accent = c(ACCENT);
+        let sf = window.scale_factor().max(0.5);
+
+        // ---------------------------------------------- cover sprite for this frame
+        let logical = match cover_mode {
+            MiniCover::Record => LABEL_PX,
+            MiniCover::Wavy => WAVY_PX,
+        };
+        let want = ArtKey { mode: cover_mode, url: art.clone(), n: (logical * sf).round().max(1.0) as u32 };
+        let art_key = self.sync_art(&want, window, cx).map(|(k, _)| k);
+        let at_now = match cover_mode {
+            MiniCover::Record => self.spin,
+            MiniCover::Wavy => self.phase,
+        };
+        let stale_sprite = match (&self.covers.shown, &art_key) {
+            (Some(s), Some(k)) => &s.key != k || (!self.looping && s.at != at_now),
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        if stale_sprite {
+            // A new cover / style / scale, or a still frame: render it now, shown when done.
+            self.covers.next = None;
+            let looping = std::mem::replace(&mut self.looping, false);
+            self.render_cover(at_now, cx);
+            self.looping = looping;
+        }
+        let sprite = self
+            .covers
+            .shown
+            .as_ref()
+            .filter(|s| art_key.as_ref().is_some_and(|k| s.key.mode == k.mode && s.key.n == k.n))
+            .map(|s| (s.img.clone(), s.n, s.at));
+        // The ring's waves follow the cover frame on screen, so the two never drift apart.
+        let phase = match (cover_mode, &sprite) {
+            (MiniCover::Wavy, Some((_, _, at))) => *at,
+            _ => self.phase,
+        };
+        let hint_gen = self.hint_gen;
 
         // ---------------------------------------------- cover: record or wavy, with the ring
         let ring = canvas(|_, _, _| (), move |b, _, window, _| {
             let ctr = b.center();
-            let pts = match cover_mode {
-                MiniCover::Record => outline(f32::from(ctr.x), f32::from(ctr.y), 58.0, 0.0, 0.0),
-                MiniCover::Wavy => outline(f32::from(ctr.x), f32::from(ctr.y), 56.5, 3.6, phase),
-            };
-            paint_ring(&pts, frac, accent, window);
+            let (x, y) = (f32::from(ctr.x), f32::from(ctr.y));
+            match cover_mode {
+                // <circle r=58> rotated -90°, dots `0 7` (mini.html:26, :81).
+                MiniCover::Record => paint_ring(&outline(x, y, 58.0, 0.0, 0.0), frac, 7.0, accent, window),
+                // cookie(62, 56.5, 3.6) with pathLength 1000, dots `0 17` (mini.html:29, :125).
+                MiniCover::Wavy => {
+                    let pts = outline(x, y, 56.5, 3.6, phase);
+                    let total = path_len(&pts);
+                    paint_ring(&pts, frac, total * 17.0 / 1000.0, accent, window)
+                }
+            }
         })
         .absolute()
         .top_0()
         .left_0()
         .size_full();
 
-        let art_img = |size: f32| -> AnyElement {
-            match &art {
-                Some(a) => img(image_source(&images::sized(a, size)))
-                    .size(px(size))
-                    .flex_none()
-                    .rounded_full()
-                    .object_fit(ObjectFit::Cover)
-                    .with_fallback(move || div().size(px(size)).rounded_full().bg(rgb(0x2A2A2E)).into_any_element())
-                    .into_any_element(),
-                None => div().size(px(size)).flex_none().rounded_full().bg(rgb(0x2A2A2E)).into_any_element(),
-            }
+        let sprite_el = move |box_px: f32| {
+            canvas(|_, _, _| (), move |b, _, window, _| {
+                let Some((img, n, _)) = sprite.clone() else { return };
+                let sf = window.scale_factor().max(0.5);
+                let ctr = b.center();
+                let side = n as f32 / sf;
+                // Snap to the device-pixel grid so the sprite is drawn 1:1 (no resampling blur).
+                let ox = ((f32::from(ctr.x) - side / 2.0) * sf).round() / sf;
+                let oy = ((f32::from(ctr.y) - side / 2.0) * sf).round() / sf;
+                let bounds = Bounds { origin: point(px(ox), px(oy)), size: size(px(side), px(side)) };
+                let _ = window.paint_image(bounds, bounds, Corners::default(), img, 0, false);
+            })
+            .absolute()
+            .top_0()
+            .left_0()
+            .size(px(box_px))
         };
-        let shadow = vec![BoxShadow {
-            color: hsla(0.0, 0.0, 0.0, 0.45),
-            offset: point(px(0.0), px(6.0)),
-            blur_radius: px(18.0),
-            spread_radius: px(0.0),
-            inset: false,
-        }];
         let cover: AnyElement = match cover_mode {
-            // A light record turning once every 9 s, the cover as its label, a hole in the middle.
-            // GPUI can't rotate an image, so the turn shows in the grooves' sheen.
+            // A light record turning once every 9 s with its art label, a hole in the middle
+            // (mini.html:33-37). Disc and hole are round, so only the label is rotated.
             MiniCover::Record => div()
-                .size(px(92.0))
+                .size(px(DISC_PX))
                 .rounded_full()
                 .bg(col(DISC))
-                .shadow(shadow)
+                .shadow(vec![BoxShadow {
+                    // `box-shadow: 0 6px 18px rgba(0,0,0,.45)` (mini.html:34).
+                    color: hsla(0.0, 0.0, 0.0, 0.45),
+                    offset: point(px(0.0), px(6.0)),
+                    blur_radius: px(18.0),
+                    spread_radius: px(0.0),
+                    inset: false,
+                }])
                 .relative()
-                .flex()
-                .items_center()
-                .justify_center()
+                .child(sprite_el(DISC_PX))
                 .child(
-                    canvas(|_, _, _| (), move |b, _, window, _| paint_grooves(b, spin, window))
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full(),
-                )
-                .child(art_img(62.0))
-                .child(
+                    // 14 px, #f1f1f3 with `inset 0 0 0 4px #141416` (mini.html:37).
                     div()
                         .absolute()
-                        .top(px(39.0))
-                        .left(px(39.0))
-                        .size(px(14.0))
+                        .top(px((DISC_PX - HOLE_PX) / 2.0))
+                        .left(px((DISC_PX - HOLE_PX) / 2.0))
+                        .size(px(HOLE_PX))
                         .rounded_full()
                         .bg(col(DISC))
                         .border(px(4.0))
                         .border_color(rgb(0x141416)),
                 )
                 .into_any_element(),
-            // TODO(shaped cover): clip this to the 12-wave "cookie" (r 45 ± 3.2, turning with
-            // `phase`) once the main window's shaped-cover work lands; a round cover until then
-            // (the ring around it is already wavy).
-            MiniCover::Wavy => div().rounded_full().shadow(shadow).child(art_img(96.0)).into_any_element(),
+            // The art cut to the turning cookie with its shape-following shadow, both baked
+            // into the sprite (mini.html:38, :117-124). The sprite overflows the 96 px box by
+            // the shadow's reach, centred on it.
+            MiniCover::Wavy => div().relative().size(px(WAVY_PX)).child(sprite_el(WAVY_PX)).into_any_element(),
         };
         let play_glyph = if playing { IconName::Pause } else { IconName::Play };
         let hint = div()
@@ -436,6 +733,7 @@ impl Render for MiniPlayer {
             .items_center()
             .justify_center()
             .child(svg().path(play_glyph.path()).size(px(16.0)).text_color(gpui_kit::white()));
+        let hover_disc = self.hover_disc;
         let disc_box = div()
             .id("mini-disc")
             .relative()
@@ -447,7 +745,7 @@ impl Render for MiniPlayer {
             .cursor_pointer()
             .tooltip(tip("Play / pause"))
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                if *h && !this.hover_disc {
+                if *h != this.hover_disc {
                     this.hint_gen += 1;
                 }
                 this.hover_disc = *h;
@@ -456,9 +754,11 @@ impl Render for MiniPlayer {
             .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.toggle_play(cx))))
             .child(ring)
             .child(cover)
-            .when(self.hover_disc, |d| {
-                // mini.html: opacity .15 s.
-                d.child(hint.with_animation(("mini-hint", hint_gen), crate::motion::anim(150), |d, t| d.opacity(t)))
+            .when(hint_gen > 0, |d| {
+                // `transition: opacity .15s` both ways (mini.html:44-47).
+                d.child(hint.with_animation(("mini-hint", hint_gen), crate::motion::anim(150), move |d, t| {
+                    d.opacity(if hover_disc { t } else { 1.0 - t })
+                }))
             });
 
         // ---------------------------------------------- title card
@@ -524,13 +824,11 @@ impl Render for MiniPlayer {
             .child(ctrls);
 
         // ---------------------------------------------- time | visualizer | length
-        // The live spectrum (bins 0..47 of the engine's 128-point FFT, as Tauri); paused or
-        // loading draws the Tauri idle line (level .06), lit left of the progress.
-        let lv = levels(&self.state, cx);
+        let lv = self.levels;
         let viz_el: AnyElement = if viz == MiniViz::Off {
             div().flex_1().into_any_element()
         } else {
-            canvas(|_, _, _| (), move |b, _, window, _| paint_viz(b, viz, lv.as_deref(), frac, accent, window))
+            canvas(|_, _, _| (), move |b, _, window, _| paint_viz(b, viz, &lv, frac, accent, window))
                 .flex_1()
                 .min_w_0()
                 .h(px(18.0))
@@ -589,6 +887,10 @@ impl Render for MiniPlayer {
 
         let side = div().flex_1().min_w_0().flex().flex_col().gap(px(7.0)).child(info).child(viz_card).child(bar);
 
+        self.ensure_loop(window, cx);
+
+        // The root is see-through (no background): only the cards, the cover and its ring
+        // draw anything (mini.html:21 `background: transparent`).
         div()
             .image_cache(self.images.clone())
             .id("mini-root")
@@ -617,21 +919,51 @@ impl Render for MiniPlayer {
     }
 }
 
-/// 48 levels in 0..1 while playing (the viz card in `render`).
-fn levels(state: &Entity<AppState>, cx: &App) -> Option<Vec<f32>> {
-    let st = state.read(cx);
-    if !st.player.playing || st.player.loading {
-        return None;
-    }
-    let spec = st.backend().spectrum();
-    (spec.len() >= 48).then(|| spec[..48].to_vec())
-}
-
 /// "m:ss".
 pub fn fmt_time(ms: u64) -> String {
     let s = ms / 1000;
     format!("{}:{:02}", s / 60, s % 60)
 }
+
+// ------------------------------------------------------------------ frame pacing & levels
+
+/// Whether a vsync `elapsed` after the last drawn frame should draw the next one at
+/// `interval`: due once less than half a vsync early, so a 60 fps rate on a 60 Hz display
+/// draws every vsync and on a 144 Hz display every second one (even pacing, no beat).
+fn frame_due(elapsed: Duration, interval: Duration, vsync_gap: Duration) -> bool {
+    let half = (vsync_gap / 2).clamp(Duration::from_millis(1), Duration::from_millis(8));
+    elapsed + half >= interval
+}
+
+/// The 48 bands from the engine's 64 bins: `freq[floor(i/48 · floor(64·.75))]`, as bytes
+/// (`getByteFrequencyData` / 255) (features/mini.js:63-65, mini.html:205).
+fn bands(spec: &[f32], out: &mut [f32; BANDS]) {
+    let used = ((spec.len() as f32) * 0.75).floor() as usize;
+    for (i, o) in out.iter_mut().enumerate() {
+        let v = spec.get(i * used / BANDS).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+        *o = (v * 255.0).floor() / 255.0;
+    }
+}
+
+/// mini.html:175-180: every band eases toward its target (or the .06 idle line when stale),
+/// .55 of the way up / .18 down per 60 Hz frame; scaled for other frame lengths so the motion
+/// is the same at any rate. Returns whether any band is still visibly moving.
+fn ease_levels(levels: &mut [f32; BANDS], target: &[f32; BANDS], stale: bool, dt: f32) -> bool {
+    let frames = (dt * 60.0).max(0.0);
+    let k = |rate: f32| 1.0 - (1.0 - rate).powf(frames);
+    let (up, down) = (k(EASE_UP), k(EASE_DOWN));
+    let mut moving = false;
+    for (l, t) in levels.iter_mut().zip(target) {
+        let goal = if stale { IDLE } else { *t };
+        *l += (goal - *l) * if goal > *l { up } else { down };
+        if (goal - *l).abs() > 0.002 {
+            moving = true;
+        }
+    }
+    moving || !stale
+}
+
+// ------------------------------------------------------------------ ring
 
 /// A closed outline starting at the top and going clockwise: a circle (`amp` 0) or the
 /// 12-wave cookie of mini.html (`r + amp·cos(12·(a − phase))`).
@@ -640,10 +972,39 @@ pub fn outline(cx: f32, cy: f32, r: f32, amp: f32, phase: f32) -> Vec<(f32, f32)
     (0..=N)
         .map(|i| {
             let a = -PI / 2.0 + (i as f32 / N as f32) * TAU;
-            let rr = r + amp * (12.0 * (a - phase)).cos();
+            let rr = r + amp * (WAVES * (a - phase)).cos();
             (cx + rr * a.cos(), cy + rr * a.sin())
         })
         .collect()
+}
+
+fn path_len(pts: &[(f32, f32)]) -> f32 {
+    pts.windows(2).map(|w| ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt()).sum()
+}
+
+/// Where `stroke-dasharray: 0 <spacing>` puts its round dots along a path of `total` length:
+/// at 0, spacing, 2·spacing… up to the end (the browser draws a zero dash that lands on
+/// the end too).
+fn dot_positions(total: f32, spacing: f32) -> Vec<f32> {
+    if total <= 0.0 || spacing <= 0.0 {
+        return Vec::new();
+    }
+    let n = (total / spacing + 1e-4).floor() as usize;
+    (0..=n).map(|k| k as f32 * spacing).filter(|d| *d <= total + 1e-3).collect()
+}
+
+/// The point `dist` along the polyline.
+fn point_at(pts: &[(f32, f32)], dist: f32) -> (f32, f32) {
+    let mut walked = 0.0;
+    for w in pts.windows(2) {
+        let l = ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt();
+        if walked + l >= dist {
+            let t = if l > 0.0 { (dist - walked) / l } else { 0.0 };
+            return (w[0].0 + (w[1].0 - w[0].0) * t, w[0].1 + (w[1].1 - w[0].1) * t);
+        }
+        walked += l;
+    }
+    pts[pts.len() - 1]
 }
 
 fn round_dot(x: f32, y: f32, d: f32, color: Hsla, window: &mut Window) {
@@ -660,110 +1021,86 @@ fn stroke(width: f32) -> PathBuilder {
     }))
 }
 
-/// The dotted ring (dots ~7 px apart) with the accent arc over the played part.
-fn paint_ring(pts: &[(f32, f32)], frac: f32, accent: Hsla, window: &mut Window) {
-    let seg: Vec<f32> = pts.windows(2).map(|w| ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt()).collect();
-    let total: f32 = seg.iter().sum();
+/// The dotted ring (2.4 px dots, `--faint`) with the 3 px accent arc over the played part
+/// (mini.html:26-27). The arc's round cap shows as a dot at the top even at 0 (Tauri's
+/// `max(.01, p)` dash / zero-length dash do the same).
+fn paint_ring(pts: &[(f32, f32)], frac: f32, spacing: f32, accent: Hsla, window: &mut Window) {
+    let total = path_len(pts);
     if total <= 0.0 {
         return;
     }
-    // Dots.
-    let n = (total / 7.0).round().max(1.0) as usize;
-    let step = total / n as f32;
-    let (mut next, mut walked) = (0.0f32, 0.0f32);
-    for (i, l) in seg.iter().enumerate() {
-        while next < walked + l && next < total - step * 0.5 {
-            let t = if *l > 0.0 { (next - walked) / l } else { 0.0 };
-            let (x, y) = (pts[i].0 + (pts[i + 1].0 - pts[i].0) * t, pts[i].1 + (pts[i + 1].1 - pts[i].1) * t);
-            round_dot(x, y, 2.4, col(FAINT), window);
-            next += step;
-        }
-        walked += l;
+    for d in dot_positions(total, spacing) {
+        let (x, y) = point_at(pts, d);
+        round_dot(x, y, 2.4, col(FAINT), window);
     }
-    // Played arc.
-    if frac <= 0.0 {
-        return;
-    }
-    let goal = total * frac.min(1.0);
-    let mut b = stroke(3.0);
-    b.move_to(point(px(pts[0].0), px(pts[0].1)));
-    let mut walked = 0.0f32;
+    let goal = total * frac.clamp(0.0, 1.0);
     let mut end = pts[0];
-    for (i, l) in seg.iter().enumerate() {
-        if walked + l >= goal {
-            let t = if *l > 0.0 { (goal - walked) / l } else { 0.0 };
-            end = (pts[i].0 + (pts[i + 1].0 - pts[i].0) * t, pts[i].1 + (pts[i + 1].1 - pts[i].1) * t);
+    if goal > 0.0 {
+        let mut b = stroke(3.0);
+        b.move_to(point(px(pts[0].0), px(pts[0].1)));
+        let mut walked = 0.0f32;
+        for w in pts.windows(2) {
+            let l = ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt();
+            if walked + l >= goal {
+                let t = if l > 0.0 { (goal - walked) / l } else { 0.0 };
+                end = (w[0].0 + (w[1].0 - w[0].0) * t, w[0].1 + (w[1].1 - w[0].1) * t);
+                b.line_to(point(px(end.0), px(end.1)));
+                break;
+            }
+            walked += l;
+            end = w[1];
             b.line_to(point(px(end.0), px(end.1)));
-            break;
         }
-        walked += l;
-        end = pts[i + 1];
-        b.line_to(point(px(end.0), px(end.1)));
+        if let Ok(path) = b.build() {
+            window.paint_path(path, accent);
+        }
     }
-    if let Ok(path) = b.build() {
-        window.paint_path(path, accent);
-    }
-    // Round caps (in case the tessellator's caps are square).
+    // Round caps (the tessellator's caps may be square).
     round_dot(pts[0].0, pts[0].1, 3.0, accent, window);
     round_dot(end.0, end.1, 3.0, accent, window);
 }
 
-/// Faint grooves on the record and two darker sheens that turn with it.
-fn paint_grooves(b: Bounds<Pixels>, spin: f32, window: &mut Window) {
-    let ctr = b.center();
-    let (cx_, cy_) = (f32::from(ctr.x), f32::from(ctr.y));
-    for r in [35.0f32, 38.5, 42.0] {
-        let pts = outline(cx_, cy_, r, 0.0, 0.0);
-        let mut p = PathBuilder::stroke(px(0.7));
-        p.move_to(point(px(pts[0].0), px(pts[0].1)));
-        for q in &pts[1..] {
-            p.line_to(point(px(q.0), px(q.1)));
-        }
-        if let Ok(path) = p.build() {
-            window.paint_path(path, hsla(0.0, 0.0, 0.0, 0.07));
-        }
-    }
-    for k in 0..2 {
-        let start = spin + k as f32 * PI;
-        let mut p = stroke(3.0);
-        for i in 0..=16 {
-            let a = start + (i as f32 / 16.0) * 0.7;
-            let pt = point(px(cx_ + 39.0 * a.cos()), px(cy_ + 39.0 * a.sin()));
-            if i == 0 {
-                p.move_to(pt)
-            } else {
-                p.line_to(pt)
-            }
-        }
-        if let Ok(path) = p.build() {
-            window.paint_path(path, hsla(0.0, 0.0, 0.0, 0.10));
-        }
-    }
+// ------------------------------------------------------------------ visualizer
+
+/// The Wave style's polyline: 48 points spread over the full width, alternately above and
+/// below the middle by the band level (mini.html:190-193). Never clamped: the played /
+/// unplayed split is a clip ([`wave_clips`]).
+fn wave_points(x0: f32, y0: f32, w: f32, h: f32, levels: &[f32]) -> Vec<(f32, f32)> {
+    let n = levels.len();
+    levels
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let x = x0 + i as f32 / (n.max(2) - 1) as f32 * w;
+            let a = l * (h / 2.0 - 1.0) * if i % 2 == 1 { -1.0 } else { 1.0 };
+            (x, y0 + h / 2.0 + a)
+        })
+        .collect()
 }
 
-/// mini.html's visualizer styles; `levels` None = idle (every band at .06).
-fn paint_viz(b: Bounds<Pixels>, style: MiniViz, levels: Option<&[f32]>, frac: f32, accent: Hsla, window: &mut Window) {
-    const N: usize = 48;
-    const IDLE: f32 = 0.06;
+/// The two clip rectangles the wave is stroked through: `[0, p]` lit, `[p, 1]` dim
+/// (mini.html:188-189), as (x from, x to, lit).
+fn wave_clips(x0: f32, w: f32, frac: f32) -> [(f32, f32, bool); 2] {
+    let split = x0 + w * frac.clamp(0.0, 1.0);
+    [(x0, split, true), (split, x0 + w, false)]
+}
+
+/// mini.html's visualizer styles (mini.html:181-213) over the eased levels.
+fn paint_viz(b: Bounds<Pixels>, style: MiniViz, levels: &[f32; BANDS], frac: f32, accent: Hsla, window: &mut Window) {
     let (x0, y0) = (f32::from(b.origin.x), f32::from(b.origin.y));
     let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
     if w <= 0.0 || h <= 0.0 {
         return;
     }
-    let level = |i: usize| -> f32 {
-        match levels {
-            Some(l) if !l.is_empty() => l[(i * l.len() / N).min(l.len() - 1)].clamp(0.0, 1.0),
-            _ => IDLE,
-        }
-    };
+    let level = |i: usize| levels[i.min(BANDS - 1)].clamp(0.0, 1.0);
     let dim = hsla(0.0, 0.0, 1.0, 0.28);
     match style {
         MiniViz::Off => {}
         MiniViz::Bars => {
-            let bw = w / N as f32;
-            for i in 0..N {
+            let bw = w / BANDS as f32;
+            for i in 0..BANDS {
                 let bh = (level(i) * h).max(2.0);
-                let color = if i as f32 / N as f32 <= frac { accent } else { dim };
+                let color = if i as f32 / BANDS as f32 <= frac { accent } else { dim };
                 let r = Bounds {
                     origin: point(px(x0 + i as f32 * bw + bw * 0.18), px(y0 + (h - bh) / 2.0)),
                     size: size(px(bw * 0.64), px(bh)),
@@ -772,27 +1109,21 @@ fn paint_viz(b: Bounds<Pixels>, style: MiniViz, levels: Option<&[f32]>, frac: f3
             }
         }
         MiniViz::Wave => {
-            let split = x0 + w * frac;
-            for (from, to, color) in [(x0, split, accent), (split, x0 + w, dim)] {
-                if to - from < 0.5 {
+            let pts = wave_points(x0, y0, w, h, levels);
+            for (from, to, lit) in wave_clips(x0, w, frac) {
+                if to - from <= 0.0 {
                     continue;
                 }
                 let mut p = stroke(1.6);
-                let mut started = false;
-                for i in 0..N {
-                    let x = x0 + i as f32 / (N - 1) as f32 * w;
-                    let a = level(i) * (h / 2.0 - 1.0) * if i % 2 == 1 { -1.0 } else { 1.0 };
-                    let (x, y) = (x.clamp(from, to), y0 + h / 2.0 + a);
-                    if started {
-                        p.line_to(point(px(x), px(y)));
-                    } else {
-                        p.move_to(point(px(x), px(y)));
-                        started = true;
-                    }
+                p.move_to(point(px(pts[0].0), px(pts[0].1)));
+                for q in &pts[1..] {
+                    p.line_to(point(px(q.0), px(q.1)));
                 }
-                if let Ok(path) = p.build() {
-                    window.paint_path(path, color);
-                }
+                let Ok(path) = p.build() else { continue };
+                // Generous vertically: the round joins may poke past the canvas like Tauri's
+                // `rect(from·W, 0, …, H)` clip would cut them; keep that exact rectangle.
+                let mask = ContentMask { bounds: Bounds { origin: point(px(from), px(y0)), size: size(px(to - from), px(h)) } };
+                window.with_content_mask(Some(mask), |window| window.paint_path(path, if lit { accent } else { dim }));
             }
         }
         MiniViz::Dots => {
@@ -800,7 +1131,7 @@ fn paint_viz(b: Bounds<Pixels>, style: MiniViz, levels: Option<&[f32]>, frac: f3
             let rows = 4usize;
             let rh = h / rows as f32;
             for cidx in 0..cols {
-                let v = level(cidx * N / cols);
+                let v = level(cidx * BANDS / cols);
                 let on = (v * rows as f32).round() as usize;
                 for r in 0..rows {
                     let color = if r < on {
@@ -819,10 +1150,159 @@ fn paint_viz(b: Bounds<Pixels>, style: MiniViz, levels: Option<&[f32]>, frac: f3
     }
 }
 
+// ------------------------------------------------------------------ cover rasterising
+
+fn bgra_image(n: u32, bgra: Vec<u8>) -> Option<Arc<RenderImage>> {
+    let buf = image::RgbaImage::from_raw(n, n, bgra)?;
+    let frames: SmallVec<[image::Frame; 1]> = SmallVec::from_elem(image::Frame::new(buf), 1);
+    Some(Arc::new(RenderImage::new(frames)))
+}
+
+/// `background: center / cover` into an `n`×`n` square: the middle square of the image,
+/// resampled once (channel order kept).
+fn cover_fit(w: u32, h: u32, bgra: &[u8], n: u32) -> Option<Vec<u8>> {
+    if w == 0 || h == 0 || n == 0 || bgra.len() < (w * h * 4) as usize {
+        return None;
+    }
+    let img = image::RgbaImage::from_raw(w, h, bgra[..(w * h * 4) as usize].to_vec())?;
+    let s = w.min(h);
+    let sq = image::imageops::crop_imm(&img, (w - s) / 2, (h - s) / 2, s, s).to_image();
+    Some(image::imageops::resize(&sq, n, n, image::imageops::FilterType::CatmullRom).into_raw())
+}
+
+/// Bilinear sample of an `n`×`n` BGRA image at pixel-space (x, y) (pixel centres at +.5).
+fn sample(img: &[u8], n: u32, x: f32, y: f32) -> [f32; 4] {
+    let max = n as f32 - 1.0;
+    let (fx, fy) = ((x - 0.5).clamp(0.0, max), (y - 0.5).clamp(0.0, max));
+    let (x0, y0) = (fx.floor() as u32, fy.floor() as u32);
+    let (x1, y1) = ((x0 + 1).min(n - 1), (y0 + 1).min(n - 1));
+    let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+    let px = |x: u32, y: u32, c: usize| img[((y * n + x) * 4) as usize + c] as f32;
+    let mut out = [0.0; 4];
+    for (c, o) in out.iter_mut().enumerate() {
+        let top = px(x0, y0, c) * (1.0 - tx) + px(x1, y0, c) * tx;
+        let bot = px(x0, y1, c) * (1.0 - tx) + px(x1, y1, c) * tx;
+        *o = top * (1.0 - ty) + bot * ty;
+    }
+    out
+}
+
+/// The record's art label turned clockwise by `angle` (CSS `rotate`), cut to its circle
+/// with an anti-aliased edge (`border-radius: 50%`). `n`² straight-alpha BGRA.
+fn raster_label(art: &[u8], n: u32, angle: f32) -> Vec<u8> {
+    let mut out = vec![0u8; (n * n * 4) as usize];
+    let c = n as f32 / 2.0;
+    let (sin, cos) = angle.sin_cos();
+    for y in 0..n {
+        for x in 0..n {
+            let (dx, dy) = (x as f32 + 0.5 - c, y as f32 + 0.5 - c);
+            let cov = (c - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0.0, 1.0);
+            // Inverse rotation: where this pixel came from in the upright art.
+            let (sx, sy) = (c + cos * dx + sin * dy, c - sin * dx + cos * dy);
+            let s = sample(art, n, sx, sy);
+            let i = ((y * n + x) * 4) as usize;
+            out[i] = s[0].round() as u8;
+            out[i + 1] = s[1].round() as u8;
+            out[i + 2] = s[2].round() as u8;
+            out[i + 3] = (s[3] * cov).round() as u8;
+        }
+    }
+    out
+}
+
+/// Standard normal CDF (Abramowitz & Stegun 7.1.26 erf, |error| < 1.5e-7).
+fn phi(x: f32) -> f32 {
+    let z = x / std::f32::consts::SQRT_2;
+    let t = 1.0 / (1.0 + 0.327_591_1 * z.abs());
+    let y = 1.0 - (((((1.061_405_4 * t - 1.453_152_0) * t) + 1.421_413_7) * t - 0.284_496_74) * t + 0.254_829_6) * t * (-z * z).exp();
+    0.5 * (1.0 + if z >= 0.0 { y } else { -y })
+}
+
+/// Logical margin around the 96 px wavy box for its shadow (offset 6 + 3.5σ).
+const WAVY_PAD: f32 = WAVY_SHADOW_Y + 3.5 * WAVY_SHADOW_SIGMA;
+
+/// Coverage (0..1) of the cookie `WAVY_R + WAVY_AMP·cos(12(a − phase))` at logical offset
+/// (lx, ly) from its centre, anti-aliased over one device pixel (`sf` px per logical px)
+/// using the outline's true distance (radial gap over the slope).
+fn cookie_cover(lx: f32, ly: f32, phase: f32, sf: f32) -> f32 {
+    let d = (lx * lx + ly * ly).sqrt();
+    if d < WAVY_R - WAVY_AMP - 1.0 {
+        return 1.0;
+    }
+    if d > WAVY_R + WAVY_AMP + 1.0 {
+        return 0.0;
+    }
+    let a = ly.atan2(lx);
+    let k = WAVES * (a - phase);
+    let r = WAVY_R + WAVY_AMP * k.cos();
+    let dr = -WAVES * WAVY_AMP * k.sin();
+    let sdf = (r - d) / (1.0 + (dr / d.max(1e-3)).powi(2)).sqrt();
+    (sdf * sf + 0.5).clamp(0.0, 1.0)
+}
+
+/// Alpha of the wavy cover's `drop-shadow(0 6px 14px rgba(0,0,0,.45))` at logical offset
+/// (lx, ly) from the cover's centre. A Gaussian blur of a near-circular shape is, to well
+/// under a pixel, the normal CDF of the distance to its outline, with the 12 waves damped
+/// by the blur's response at their wavelength, exp(−(σ·12/r)²/2).
+fn cookie_shadow(lx: f32, ly: f32, phase: f32) -> f32 {
+    let s = WAVY_SHADOW_SIGMA;
+    let amp = WAVY_AMP * (-(s * WAVES / WAVY_R).powi(2) / 2.0).exp();
+    let (x, y) = (lx, ly - WAVY_SHADOW_Y);
+    let d = (x * x + y * y).sqrt();
+    if d > WAVY_R + amp + 4.0 * s {
+        return 0.0;
+    }
+    if d < WAVY_R - amp - 4.0 * s {
+        return WAVY_SHADOW_A;
+    }
+    let r = WAVY_R + amp * (WAVES * (y.atan2(x) - phase)).cos();
+    WAVY_SHADOW_A * phi((r - d) / s)
+}
+
+/// The wavy cover at wave phase `phase`: the art (`na`² BGRA, the 96 px box at `sf`) cut to
+/// the cookie, over its shape shadow, on a transparent square with room for the shadow.
+/// Returns (side, straight-alpha BGRA).
+fn raster_wavy(art: &[u8], na: u32, sf: f32, phase: f32) -> (u32, Vec<u8>) {
+    let pad = (WAVY_PAD * sf).ceil() as u32;
+    let n = na + 2 * pad;
+    let c = n as f32 / 2.0;
+    let mut out = vec![0u8; (n * n * 4) as usize];
+    for y in 0..n {
+        for x in 0..n {
+            let (lx, ly) = ((x as f32 + 0.5 - c) / sf, (y as f32 + 0.5 - c) / sf);
+            // The clip only shows what the 96 px box paints.
+            let inside = x >= pad && x < pad + na && y >= pad && y < pad + na;
+            let cov = if inside { cookie_cover(lx, ly, phase, sf) } else { 0.0 };
+            let sh = if cov < 1.0 { cookie_shadow(lx, ly, phase) } else { 0.0 };
+            let a = cov + sh * (1.0 - cov);
+            if a <= 0.0 {
+                continue;
+            }
+            let i = ((y * n + x) * 4) as usize;
+            if cov > 0.0 {
+                let j = (((y - pad) * na + (x - pad)) * 4) as usize;
+                // Art over black shadow, un-premultiplied.
+                let k = cov / a;
+                out[i] = (art[j] as f32 * k).round() as u8;
+                out[i + 1] = (art[j + 1] as f32 * k).round() as u8;
+                out[i + 2] = (art[j + 2] as f32 * k).round() as u8;
+            }
+            out[i + 3] = (a * 255.0).round() as u8;
+        }
+    }
+    (n, out)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{H, MiniPos, W, fmt_time, outline, place};
+    use super::{
+        ART_BG, BANDS, H, IDLE, LABEL_PX, MiniPos, W, WAVES, WAVY_PAD, WAVY_PX, WAVY_R, WAVY_SHADOW_A, WAVY_SHADOW_Y, bands, cookie_cover,
+        cookie_shadow, cover_fit, dot_positions, ease_levels, fmt_time, frame_due, outline, path_len, place, raster_label, raster_wavy,
+        wave_clips, wave_points,
+    };
     use gpui_kit::{Bounds, point, px, size};
+    use std::f32::consts::{PI, TAU};
+    use std::time::{Duration, Instant};
 
     #[test]
     fn placement_matches_tauri() {
@@ -861,5 +1341,171 @@ mod tests {
             let r = ((x - 62.0).powi(2) + (y - 62.0).powi(2)).sqrt();
             assert!((52.8..=60.2).contains(&r), "{r}");
         }
+    }
+
+    #[test]
+    fn ring_dots_match_the_dasharrays() {
+        // Circle r58, `0 7`: 2π·58 = 364.4 → dots at 0, 7, … 364 (53).
+        let total = path_len(&outline(62.0, 62.0, 58.0, 0.0, 0.0));
+        assert!((total - TAU * 58.0).abs() < 0.1);
+        assert_eq!(dot_positions(total, 7.0).len(), 53);
+        // Cookie with pathLength 1000, `0 17`: 0, 17, … 986 (59).
+        let t = 400.0;
+        assert_eq!(dot_positions(t, t * 17.0 / 1000.0).len(), 59);
+    }
+
+    #[test]
+    fn easing_matches_tauri_at_60hz() {
+        let mut l = [0.0; BANDS];
+        let mut t = [0.0; BANDS];
+        t[0] = 1.0;
+        l[1] = 1.0;
+        ease_levels(&mut l, &t, false, 1.0 / 60.0);
+        assert!((l[0] - 0.55).abs() < 1e-5, "up .55: {}", l[0]);
+        assert!((l[1] - 0.82).abs() < 1e-5, "down .18: {}", l[1]);
+        // Two 30 Hz frames' worth in one go lands where two 60 Hz frames would.
+        let (mut a, mut b) = ([0.0; BANDS], [0.0; BANDS]);
+        ease_levels(&mut a, &t, false, 1.0 / 60.0);
+        ease_levels(&mut a, &t, false, 1.0 / 60.0);
+        ease_levels(&mut b, &t, false, 2.0 / 60.0);
+        assert!((a[0] - b[0]).abs() < 1e-5);
+        // Stale: everything falls to the .06 idle line, then the loop may stop.
+        let mut l = [0.8; BANDS];
+        let mut moving = true;
+        for _ in 0..200 {
+            moving = ease_levels(&mut l, &t, true, 1.0 / 60.0);
+        }
+        assert!(!moving);
+        assert!(l.iter().all(|v| (v - IDLE).abs() < 0.003));
+    }
+
+    #[test]
+    fn bands_use_the_lower_three_quarters() {
+        let spec: Vec<f32> = (0..64).map(|i| i as f32 / 64.0).collect();
+        let mut out = [0.0; BANDS];
+        bands(&spec, &mut out);
+        // use = floor(64·.75) = 48 → band i = bin i, quantised to bytes.
+        assert_eq!(out[0], 0.0);
+        assert!((out[47] - (47.0f32 / 64.0 * 255.0).floor() / 255.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn frames_are_paced_by_the_setting() {
+        let ms = |v: f32| Duration::from_secs_f32(v / 1000.0);
+        let iv = ms(16.667);
+        // 60 Hz display: every vsync.
+        assert!(frame_due(ms(16.6), iv, ms(16.67)));
+        // 144 Hz display at 60 fps: every second vsync (13.9 ms), not the first (6.9 ms).
+        assert!(!frame_due(ms(6.94), iv, ms(6.94)));
+        assert!(frame_due(ms(13.9), iv, ms(6.94)));
+        // 30 fps on 60 Hz: every second vsync.
+        let iv30 = ms(33.333);
+        assert!(!frame_due(ms(16.7), iv30, ms(16.67)));
+        assert!(frame_due(ms(33.3), iv30, ms(16.67)));
+    }
+
+    #[test]
+    fn wave_is_clipped_not_clamped() {
+        let lv = [0.5; BANDS];
+        let pts = wave_points(10.0, 0.0, 200.0, 18.0, &lv);
+        assert_eq!(pts.len(), BANDS);
+        // Evenly spread over the whole width, strictly increasing: no column at the split.
+        assert_eq!(pts[0].0, 10.0);
+        assert!((pts[BANDS - 1].0 - 210.0).abs() < 1e-3);
+        assert!(pts.windows(2).all(|w| w[1].0 > w[0].0));
+        // Alternating around the middle by level·(H/2 − 1).
+        assert!((pts[0].1 - (9.0 + 0.5 * 8.0)).abs() < 1e-4);
+        assert!((pts[1].1 - (9.0 - 0.5 * 8.0)).abs() < 1e-4);
+        // Two clip rectangles that tile the width at the progress.
+        let [(a0, a1, lit), (b0, b1, dim)] = wave_clips(10.0, 200.0, 0.25);
+        assert!(lit && !dim);
+        assert_eq!((a0, a1, b0, b1), (10.0, 60.0, 60.0, 210.0));
+    }
+
+    #[test]
+    fn label_turns_and_is_round() {
+        // Left half red, right half blue (BGRA), 64 px.
+        let n = 64u32;
+        let mut art = vec![0u8; (n * n * 4) as usize];
+        for y in 0..n {
+            for x in 0..n {
+                let i = ((y * n + x) * 4) as usize;
+                art[i..i + 4].copy_from_slice(if x < n / 2 { &[0, 0, 255, 255] } else { &[255, 0, 0, 255] });
+            }
+        }
+        let px = |img: &[u8], x: u32, y: u32| -> [u8; 4] {
+            let i = ((y * n + x) * 4) as usize;
+            [img[i], img[i + 1], img[i + 2], img[i + 3]]
+        };
+        let still = raster_label(&art, n, 0.0);
+        assert_eq!(px(&still, 10, 32), [0, 0, 255, 255]);
+        assert_eq!(px(&still, 0, 0)[3], 0, "corners are cut");
+        // A quarter turn clockwise: the left (red) half is now on top.
+        let quarter = raster_label(&art, n, PI / 2.0);
+        assert_eq!(px(&quarter, 32, 10), [0, 0, 255, 255]);
+        assert_eq!(px(&quarter, 32, 54), [255, 0, 0, 255]);
+        // The rim is anti-aliased: some pixel there is partly covered.
+        assert!(still.chunks(4).any(|p| p[3] > 20 && p[3] < 235));
+    }
+
+    #[test]
+    fn wavy_cover_follows_its_cookie() {
+        let sf = 1.5;
+        let na = (WAVY_PX * sf).round() as u32;
+        let art = ART_BG.repeat((na * na) as usize);
+        let (n, img) = raster_wavy(&art, na, sf, 0.0);
+        assert_eq!(n, na + 2 * (WAVY_PAD * sf).ceil() as u32);
+        let alpha = |lx: f32, ly: f32| {
+            let c = n as f32 / 2.0;
+            let (x, y) = ((c + lx * sf) as u32, (c + ly * sf) as u32);
+            img[((y * n + x) * 4 + 3) as usize]
+        };
+        // Centre opaque; well outside, only shadow below and nothing far above.
+        assert_eq!(alpha(0.0, 0.0), 255);
+        assert_eq!(alpha(0.0, -(WAVY_PX / 2.0 + WAVY_PAD - 1.0)), 0);
+        let below = alpha(0.0, 52.0);
+        assert!(below > 0 && below < 255, "shadow under the cover: {below}");
+        // Phase 0 puts a crest (r = 48.2) to the right and a trough (41.8) half a wave on:
+        // at r = 46.5 the crest is covered and the trough is not (only its shadow).
+        assert_eq!(cookie_cover(46.5, 0.0, 0.0, sf), 1.0);
+        let t = PI / WAVES;
+        assert_eq!(cookie_cover(46.5 * t.cos(), 46.5 * t.sin(), 0.0, sf), 0.0);
+        // Turning the phase by half a wave swaps them.
+        assert_eq!(cookie_cover(46.5, 0.0, t, sf), 0.0);
+        // The edge is anti-aliased.
+        assert!((1..=254).any(|a| img.chunks(4).any(|p| p[3] == a)));
+        // Shadow: about 0.45·Φ(0) = .225 on the shifted outline, ~.45 deep inside.
+        assert!((cookie_shadow(0.0, WAVY_R + WAVY_SHADOW_Y, 0.0) - 0.225).abs() < 0.03);
+        assert!((cookie_shadow(0.0, 0.0, 0.0) - WAVY_SHADOW_A).abs() < 1e-3);
+    }
+
+    #[test]
+    fn cover_fit_crops_the_middle() {
+        // 4×2: left square white-ish, right square: middle crop is columns 1..3.
+        let mut px = Vec::new();
+        for _y in 0..2 {
+            for x in 0..4u8 {
+                px.extend_from_slice(&[x * 60, x * 60, x * 60, 255]);
+            }
+        }
+        let out = cover_fit(4, 2, &px, 2).unwrap();
+        assert_eq!(out.len(), 16);
+        // Left output pixel from column 1, right from column 2.
+        assert!(out[0] >= 40 && out[0] <= 80, "{}", out[0]);
+        assert!(out[4] >= 100 && out[4] <= 140, "{}", out[4]);
+    }
+
+    #[test]
+    fn rasterising_is_cheap() {
+        // Worker cost per frame at 2x (debug builds are slow; only a sanity bound).
+        let sf = 2.0;
+        let na = (WAVY_PX * sf) as u32;
+        let art = ART_BG.repeat((na * na) as usize);
+        let t = Instant::now();
+        let _ = raster_wavy(&art, na, sf, 0.3);
+        let nl = (LABEL_PX * sf) as u32;
+        let _ = raster_label(&ART_BG.repeat((nl * nl) as usize), nl, 0.3);
+        eprintln!("wavy + label at 2x: {:?}", t.elapsed());
+        assert!(t.elapsed() < Duration::from_millis(if cfg!(debug_assertions) { 400 } else { 20 }));
     }
 }
