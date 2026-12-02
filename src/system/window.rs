@@ -190,6 +190,101 @@ impl WindowGeometry {
     }
 }
 
+/// A connected display for [`WindowGeometry::placement`]: the GPUI display id, its rectangle
+/// in physical pixels (`x, y, w, h`) and its scale factor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Monitor {
+    pub id: u64,
+    pub rect: (i32, i32, i32, i32),
+    pub scale: f32,
+}
+
+impl WindowGeometry {
+    /// Where to reopen a window saved as `self` (physical pixels): the display that holds
+    /// a piece of its title area, and its bounds in that display's logical pixels (GPUI on
+    /// Windows takes bounds as logical for the display it opens on, so a window on a 150%
+    /// screen beside a 100% one, or a display whose scale changed since, keeps its size).
+    /// The size is capped to the display and the window pulled fully onto it. `None` when
+    /// no display holds it (unplugged): open centred instead.
+    pub fn placement(&self, monitors: &[Monitor]) -> Option<(u64, (f32, f32, f32, f32))> {
+        let (w, h) = (self.width as i32, self.height as i32);
+        // A point in the title bar, where the user grabs the window.
+        let (px, py) = (self.x + (w / 2).min(200), self.y + 20);
+        let m = monitors.iter().find(|m| {
+            let (mx, my, mw, mh) = m.rect;
+            px >= mx && py >= my && px < mx + mw && py < my + mh
+        })?;
+        let s = if m.scale.is_finite() && m.scale > 0.0 { m.scale } else { 1.0 };
+        let (mx, my, mw, mh) = m.rect;
+        let (w, h) = (w.min(mw), h.min(mh));
+        let x = self.x.clamp(mx, mx + mw - w);
+        let y = self.y.clamp(my, my + mh - h);
+        Some((m.id, (x as f32 / s, y as f32 / s, w as f32 / s, h as f32 / s)))
+    }
+}
+
+/// The connected displays with their physical rectangles (Windows; empty elsewhere, where
+/// GPUI's logical display bounds are used instead).
+pub fn monitors(cx: &gpui_kit::App) -> Vec<(gpui_kit::DisplayId, Monitor)> {
+    cx.displays()
+        .iter()
+        .filter_map(|d| {
+            let id = d.id();
+            let rect = monitor_rect(u64::from(id))?;
+            let logical_w = f32::from(d.bounds().size.width);
+            let scale = if logical_w > 0.0 { rect.2 as f32 / logical_w } else { 1.0 };
+            Some((id, Monitor { id: u64::from(id), rect, scale }))
+        })
+        .collect()
+}
+
+/// Bounds (and display) to open the main window with from the saved geometry, or `None`
+/// to open centred: nothing saved, or saved on a display that is gone.
+pub fn initial_bounds(
+    saved: Option<WindowGeometry>,
+    cx: &gpui_kit::App,
+) -> Option<(gpui_kit::WindowBounds, Option<gpui_kit::DisplayId>)> {
+    use gpui_kit::{Bounds, point, px, size};
+    let g = saved?;
+    let mons = monitors(cx);
+    if mons.is_empty() {
+        // No physical display info (not Windows): GPUI's logical display bounds.
+        let logical: Vec<(f32, f32, f32, f32)> = cx
+            .displays()
+            .iter()
+            .map(|d| {
+                let b = d.bounds();
+                (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))
+            })
+            .collect();
+        return g.visible_on(&logical).then(|| (g.window_bounds(), None));
+    }
+    let list: Vec<Monitor> = mons.iter().map(|(_, m)| *m).collect();
+    let (id, (x, y, w, h)) = g.placement(&list)?;
+    let display = mons.iter().find(|(_, m)| m.id == id).map(|(d, _)| *d);
+    let b = Bounds { origin: point(px(x), px(y)), size: size(px(w), px(h)) };
+    let wb = if g.maximized { gpui_kit::WindowBounds::Maximized(b) } else { gpui_kit::WindowBounds::Windowed(b) };
+    Some((wb, display))
+}
+
+#[cfg(windows)]
+fn monitor_rect(id: u64) -> Option<(i32, i32, i32, i32)> {
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
+    // GPUI's Windows display id is the HMONITOR.
+    let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    if unsafe { GetMonitorInfoW(id as usize as _, &mut info) } == 0 {
+        return None;
+    }
+    let r = info.rcMonitor;
+    Some((r.left, r.top, r.right - r.left, r.bottom - r.top))
+}
+
+#[cfg(not(windows))]
+fn monitor_rect(_id: u64) -> Option<(i32, i32, i32, i32)> {
+    None
+}
+
 /// `<Tauri config dir>/.window-state.json` (see `paths::config_dir`).
 pub fn state_file() -> Option<PathBuf> {
     super::paths::config_dir().map(|d| d.join(STATE_FILE))
@@ -207,8 +302,9 @@ pub fn save_geometry(file: &Path, label: &str, g: &WindowGeometry) -> std::io::R
     let mut all: BTreeMap<String, serde_json::Value> =
         std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let mut g = *g;
-    if g.maximized || g.fullscreen {
-        // Like the plugin: keep the last windowed size and place to restore to.
+    // GPUI reports the restore bounds of a maximized window; only when those are unusable
+    // keep the last windowed size and place, like the plugin.
+    if (g.maximized || g.fullscreen) && !g.sane() {
         if let Some(prev) = all.get(label).and_then(|v| serde_json::from_value::<WindowGeometry>(v.clone()).ok()).filter(|p| p.sane()) {
             (g.width, g.height, g.x, g.y, g.prev_x, g.prev_y, g.scale) = (prev.width, prev.height, prev.x, prev.y, prev.prev_x, prev.prev_y, prev.scale);
         }
@@ -291,11 +387,16 @@ mod tests {
         let back = load_geometry(&f, MAIN_LABEL).unwrap();
         assert_eq!(back, g);
         assert_eq!(back.to_logical(), (100.0, 50.0, 1200.0, 800.0));
-        // Maximized: the flag is stored, the windowed size stays for restoring.
-        save_geometry(&f, MAIN_LABEL, &WindowGeometry::from_logical(0.0, 0.0, 2560.0, 1400.0, 1.5, true)).unwrap();
+        // Maximized: the flag and the restore bounds GPUI reports are stored.
+        save_geometry(&f, MAIN_LABEL, &WindowGeometry::from_logical(100.0, 50.0, 1000.0, 700.0, 1.5, true)).unwrap();
         let max = load_geometry(&f, MAIN_LABEL).unwrap();
         assert!(max.maximized);
-        assert_eq!((max.width, max.height, max.x), (1800, 1200, 150));
+        assert_eq!((max.width, max.height, max.x), (1500, 1050, 150));
+        // Unusable restore bounds: the last windowed ones stay.
+        save_geometry(&f, MAIN_LABEL, &WindowGeometry::from_logical(0.0, 0.0, 0.0, 0.0, 1.5, true)).unwrap();
+        let max = load_geometry(&f, MAIN_LABEL).unwrap();
+        assert!(max.maximized);
+        assert_eq!((max.width, max.height, max.x), (1500, 1050, 150));
         assert!(load_geometry(&f, "other").is_some());
     }
 
@@ -304,6 +405,27 @@ mod tests {
         let g = WindowGeometry::from_logical(3000.0, 100.0, 1200.0, 800.0, 1.0, false);
         assert!(!g.visible_on(&[(0.0, 0.0, 1920.0, 1080.0)]));
         assert!(g.visible_on(&[(0.0, 0.0, 1920.0, 1080.0), (1920.0, 0.0, 2560.0, 1440.0)]));
+    }
+
+    #[test]
+    fn placement_across_displays() {
+        let primary = Monitor { id: 1, rect: (0, 0, 1920, 1080), scale: 1.0 };
+        let right = Monitor { id: 2, rect: (1920, 0, 3840, 2160), scale: 1.5 };
+        let mons = [primary, right];
+        // On the 150% screen: logical for that screen, size kept.
+        let g = WindowGeometry { x: 2120, y: 150, width: 1800, height: 1200, scale: 1.5, ..Default::default() };
+        let (id, (x, y, w, h)) = g.placement(&mons).unwrap();
+        assert_eq!(id, 2);
+        assert_eq!((x * 1.5, y * 1.5, w * 1.5, h * 1.5), (2120.0, 150.0, 1800.0, 1200.0));
+        // A Tauri file (no scale) on the primary.
+        let g = WindowGeometry { x: 100, y: 80, width: 1280, height: 820, ..Default::default() };
+        assert_eq!(g.placement(&mons), Some((1, (100.0, 80.0, 1280.0, 820.0))));
+        // Saved on a display that is gone.
+        let g = WindowGeometry { x: -2500, y: 100, width: 1280, height: 820, ..Default::default() };
+        assert_eq!(g.placement(&mons), None);
+        // Hanging off the bottom-right: pulled on and capped to the display.
+        let g = WindowGeometry { x: 1000, y: 600, width: 2400, height: 900, ..Default::default() };
+        assert_eq!(g.placement(&[primary]), Some((1, (0.0, 180.0, 1920.0, 900.0))));
     }
 
     #[test]

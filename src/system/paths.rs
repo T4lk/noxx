@@ -101,6 +101,21 @@ impl SystemSettings {
     }
 }
 
+/// Settings → Advanced → "Allow multiple instances", read before the app starts (the single
+/// instance is decided there). The GPUI app keeps it in `gpui-prefs.json` (`multi_instance`);
+/// an install that never saved those falls back to the Tauri `settings.json`.
+pub fn early_multi_instance() -> bool {
+    data_dir().map(|d| multi_instance_in(&d)).unwrap_or(false)
+}
+
+fn multi_instance_in(dir: &Path) -> bool {
+    let gpui = std::fs::read(dir.join("gpui-prefs.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v.get("multi_instance").and_then(|m| m.as_bool()));
+    gpui.unwrap_or_else(|| SystemSettings::load(dir).multi_instance)
+}
+
 /// Write to a temp file next to `path`, then rename over it.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension(format!("tmp{}", std::process::id()));
@@ -113,6 +128,16 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multi_instance_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!multi_instance_in(dir.path()));
+        std::fs::write(dir.path().join("settings.json"), r#"{"multiInstance":true}"#).unwrap();
+        assert!(multi_instance_in(dir.path()), "Tauri settings when there are no GPUI prefs");
+        std::fs::write(dir.path().join("gpui-prefs.json"), r#"{"multi_instance":false,"ui_scale":100.0}"#).unwrap();
+        assert!(!multi_instance_in(dir.path()), "GPUI prefs win");
+    }
 
     #[test]
     fn settings_defaults_and_round_trip() {
