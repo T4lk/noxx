@@ -1,2 +1,813 @@
-//! noxx's audio engine: symphonia decoding, cpal output and the DSP chain that used to
-//! be Web Audio in `ui/features/fx.js` (see docs/PARITY.md).
+//! noxx's audio engine: symphonia decoding, cpal output and the DSP chain that used to be Web Audio in
+//! `ui/features/fx.js` (see docs/PARITY.md, "Audio engine").
+//!
+//! Threads: the caller talks to an [`Engine`] handle (cheap to clone) which sends commands to a control
+//! thread. The control thread owns the cpal stream and one decoder thread per track; decoders fill
+//! lock-free ring buffers that the cpal callback drains through the render pipeline.
+//!
+//! Event order the app can rely on:
+//! - `load` → `TrackStarted(id)` once audio is ready (then `Duration(id, _)` if known).
+//! - `NeedNext(id)` fires once per track, `crossfade + 10 s` before its end (or when the whole stream is
+//!   decoded if the length is unknown). Answer with [`Engine::preload`].
+//! - With a preloaded track the engine advances by itself: `Ended(old)` immediately followed by
+//!   `TrackStarted(new)` (at the start of the crossfade, or at the gapless boundary). Without one,
+//!   `Ended(id)` comes alone and the state goes to `Stopped`; the app then loads the next track.
+//! - `Error(id, msg)` is terminal for that load (no `Ended` follows); for a mid-stream network error the
+//!   app re-loads with `start_at` = the last position.
+
+pub mod dsp;
+
+mod decode;
+mod output;
+mod render;
+mod voice;
+
+pub use dsp::{AudioFx, DspSettings, HqSettings, Preset, Tone, builtin_presets};
+
+use decode::{DecCmd, DecMsg, VoiceShared};
+use dsp::analyser::Analyser;
+use dsp::convolver::Kernel;
+use parking_lot::Mutex;
+use render::{Renderer, RtEvent, VizRing};
+use std::collections::HashMap;
+use std::io::{Read, Seek};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+use voice::VoiceRt;
+
+/// A blocking byte source (file, HTTP range reader, HLS assembler …) for [`Input::Stream`].
+pub trait ReadSeek: Read + Seek + Send + Sync {}
+impl<T: Read + Seek + Send + Sync> ReadSeek for T {}
+
+pub enum Input {
+    File(PathBuf),
+    Stream {
+        reader: Box<dyn ReadSeek>,
+        /// total byte length if known (helps seeking in some formats)
+        len: Option<u64>,
+        /// container/codec extension hint: "mp3", "m4a", "aac", "flac", "ogg", "webm" …
+        ext_hint: Option<String>,
+        /// false → `seek` is rejected with an `Error` event; reload with `start_at` instead
+        seekable: bool,
+    },
+}
+
+impl std::fmt::Debug for Input {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Input::File(p) => f.debug_tuple("File").field(p).finish(),
+            Input::Stream { len, ext_hint, seekable, .. } => f
+                .debug_struct("Stream")
+                .field("len", len)
+                .field("ext_hint", ext_hint)
+                .field("seekable", seekable)
+                .finish_non_exhaustive(),
+        }
+    }
+}
+
+pub type TrackId = u64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PlayState {
+    /// nothing loaded (or the queue ran out)
+    Stopped,
+    /// wants to play but waiting for data (opening, seeking over the network, stalled stream)
+    Buffering,
+    Playing,
+    Paused,
+}
+
+impl PlayState {
+    fn to_u8(self) -> u8 {
+        self as u8
+    }
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => PlayState::Buffering,
+            2 => PlayState::Playing,
+            3 => PlayState::Paused,
+            _ => PlayState::Stopped,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum EngineEvent {
+    State(PlayState),
+    TrackStarted(TrackId),
+    Duration(TrackId, Duration),
+    Ended(TrackId),
+    /// Time to `preload` the following track (crossfade + 10 s before the end).
+    NeedNext(TrackId),
+    Error(TrackId, String),
+    /// The output device changed (unplugged → default, default switched, or `set_output_device`).
+    DeviceChanged,
+}
+
+#[derive(Clone, Debug)]
+pub struct EngineConfig {
+    /// output device name (`Engine::output_devices()`), None = system default
+    pub device: Option<String>,
+    /// volume slider 0..1 (applied as slider³)
+    pub volume: f32,
+    pub muted: bool,
+    /// crossfade seconds 0..12 (JS default 4)
+    pub crossfade: f32,
+    pub dsp: DspSettings,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        EngineConfig { device: None, volume: 0.8, muted: false, crossfade: 4.0, dsp: DspSettings::default() }
+    }
+}
+
+/// The JS volume curve: gain = slider³ (riff's curve), slider clamped to 0..1.
+pub fn volume_gain(slider: f32) -> f32 {
+    let s = if slider.is_finite() { slider.clamp(0.0, 1.0) } else { 0.0 };
+    s * s * s
+}
+
+enum Cmd {
+    Load { id: TrackId, input: Input, start_at: f64, autoplay: bool },
+    Preload { id: TrackId, input: Input },
+    Play,
+    Pause,
+    Toggle,
+    Stop,
+    Seek(f64),
+    Volume(f32),
+    Muted(bool),
+    Dsp(Box<DspSettings>),
+    Crossfade(f32),
+    Device(Option<String>),
+    DurationHint(TrackId, f64),
+}
+
+enum Msg {
+    Cmd(Cmd),
+    Dec { uid: u64, msg: DecMsg },
+    Shutdown,
+}
+
+struct SpecState {
+    an: Analyser,
+    seq: u64,
+    last: Vec<f32>,
+}
+
+struct Status {
+    pos: AtomicU64,
+    dur: AtomicU64,
+    state: AtomicU8,
+    viz: Arc<Mutex<VizRing>>,
+    spec: Mutex<SpecState>,
+    device: Mutex<Option<String>>,
+}
+
+impl Status {
+    fn set_pos(&self, p: f64) {
+        self.pos.store(p.max(0.0).to_bits(), Ordering::Relaxed);
+    }
+    fn set_dur(&self, d: Option<f64>) {
+        self.dur.store(d.unwrap_or(f64::NAN).to_bits(), Ordering::Relaxed);
+    }
+}
+
+struct Inner {
+    tx: flume::Sender<Msg>,
+    status: Arc<Status>,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Msg::Shutdown);
+    }
+}
+
+/// Handle to the audio engine. Cloning is cheap; the engine shuts down when the last clone is dropped.
+#[derive(Clone)]
+pub struct Engine {
+    inner: Arc<Inner>,
+}
+
+impl Engine {
+    pub fn start(cfg: EngineConfig) -> anyhow::Result<(Engine, flume::Receiver<EngineEvent>)> {
+        let (tx, rx) = flume::unbounded::<Msg>();
+        let (ev_tx, ev_rx) = flume::unbounded::<EngineEvent>();
+        let viz = Arc::new(Mutex::new(VizRing::default()));
+        let status = Arc::new(Status {
+            pos: AtomicU64::new(0f64.to_bits()),
+            dur: AtomicU64::new(f64::NAN.to_bits()),
+            state: AtomicU8::new(PlayState::Stopped.to_u8()),
+            viz: viz.clone(),
+            spec: Mutex::new(SpecState { an: Analyser::new(), seq: u64::MAX, last: vec![] }),
+            device: Mutex::new(None),
+        });
+        let (ready_tx, ready_rx) = flume::bounded::<()>(1);
+        let ctl_tx = tx.clone();
+        let ctl_status = status.clone();
+        std::thread::Builder::new().name("noxx-audio".into()).spawn(move || {
+            let mut c = Control::new(cfg, viz, ctl_status, ev_tx, ctl_tx);
+            c.reopen(false);
+            let _ = ready_tx.send(());
+            c.run(rx);
+        })?;
+        let _ = ready_rx.recv_timeout(Duration::from_secs(10));
+        Ok((Engine { inner: Arc::new(Inner { tx, status }) }, ev_rx))
+    }
+
+    fn send(&self, c: Cmd) {
+        let _ = self.inner.tx.send(Msg::Cmd(c));
+    }
+
+    /// Load and (optionally) start a track at `start_at`. Replaces what is playing (short fade).
+    /// If `id` is the preloaded track and `start_at` is zero, the preloaded decoder is used and `input`
+    /// is dropped.
+    pub fn load(&self, id: TrackId, input: Input, start_at: Duration, autoplay: bool) {
+        self.send(Cmd::Load { id, input, start_at: start_at.as_secs_f64(), autoplay });
+    }
+
+    /// Open and pre-buffer the next track; the engine crossfades / hands over to it by itself.
+    pub fn preload(&self, id: TrackId, input: Input) {
+        self.send(Cmd::Preload { id, input });
+    }
+
+    pub fn play(&self) {
+        self.send(Cmd::Play);
+    }
+    /// User pause: 10 ms fade, and the echo/reverb tails are dropped (fx.js `flushEffects`).
+    pub fn pause(&self) {
+        self.send(Cmd::Pause);
+    }
+    pub fn toggle(&self) {
+        self.send(Cmd::Toggle);
+    }
+    pub fn stop(&self) {
+        self.send(Cmd::Stop);
+    }
+    /// Accurate seek with an 8 ms dip. Non-seekable streams get an `Error` event instead.
+    pub fn seek(&self, pos: Duration) {
+        self.inner.status.set_pos(pos.as_secs_f64());
+        self.send(Cmd::Seek(pos.as_secs_f64()));
+    }
+    /// Volume slider 0..1; the gain is slider³ like the JS player.
+    pub fn set_volume(&self, slider: f32) {
+        self.send(Cmd::Volume(slider));
+    }
+    pub fn set_muted(&self, m: bool) {
+        self.send(Cmd::Muted(m));
+    }
+    pub fn set_dsp(&self, dsp: DspSettings) {
+        self.send(Cmd::Dsp(Box::new(dsp)));
+    }
+    /// Crossfade length in seconds (0 = gapless), clamped to 0..12.
+    pub fn set_crossfade(&self, secs: f32) {
+        self.send(Cmd::Crossfade(secs));
+    }
+    /// Length the app knows (API metadata) for streams whose container does not say.
+    pub fn set_duration_hint(&self, id: TrackId, d: Duration) {
+        self.send(Cmd::DurationHint(id, d.as_secs_f64()));
+    }
+    pub fn set_output_device(&self, name: Option<String>) {
+        self.send(Cmd::Device(name));
+    }
+    pub fn output_devices() -> Vec<String> {
+        output::device_names()
+    }
+    /// Name of the device in use, if any.
+    pub fn current_device(&self) -> Option<String> {
+        self.inner.status.device.lock().clone()
+    }
+    pub fn position(&self) -> Duration {
+        Duration::from_secs_f64(f64::from_bits(self.inner.status.pos.load(Ordering::Relaxed)).max(0.0))
+    }
+    pub fn duration(&self) -> Option<Duration> {
+        let d = f64::from_bits(self.inner.status.dur.load(Ordering::Relaxed));
+        (d.is_finite() && d > 0.0).then(|| Duration::from_secs_f64(d))
+    }
+    pub fn state(&self) -> PlayState {
+        PlayState::from_u8(self.inner.status.state.load(Ordering::Relaxed))
+    }
+    /// Visualizer bins (64, 0..1) like `AnalyserNode.getByteFrequencyData` / 255 with fftSize 128 and
+    /// smoothing 0.8, tapped after the DSP chain (before the volume).
+    pub fn spectrum(&self) -> Vec<f32> {
+        let st = &self.inner.status;
+        let (samples, seq) = {
+            let v = st.viz.lock();
+            (v.ordered(), v.seq)
+        };
+        let mut s = st.spec.lock();
+        if s.seq != seq || s.last.is_empty() {
+            s.last = s.an.frame(&samples);
+            s.seq = seq;
+        }
+        s.last.clone()
+    }
+}
+
+struct VoiceInfo {
+    id: TrackId,
+    shared: Arc<VoiceShared>,
+    cmd: flume::Sender<DecCmd>,
+    src_rate: u32,
+    seekable: bool,
+    generation: u64,
+    start_at: f64,
+}
+
+struct Pending {
+    uid: u64,
+    id: TrackId,
+    autoplay: bool,
+    seek_after: Option<f64>,
+}
+
+struct Control {
+    renderer: Arc<Mutex<Renderer>>,
+    status: Arc<Status>,
+    events: flume::Sender<EngineEvent>,
+    tx: flume::Sender<Msg>,
+    output: Option<output::Output>,
+    device_failed: Arc<AtomicBool>,
+    device_pref: Option<String>,
+    last_device_check: Instant,
+    next_uid: u64,
+    pending: Option<Pending>,
+    pending_next: Option<(u64, TrackId)>,
+    voices: HashMap<u64, VoiceInfo>,
+    volume: f32,
+    muted: bool,
+    dsp: DspSettings,
+    state: PlayState,
+    hints: HashMap<TrackId, f64>,
+    spare_events: Vec<RtEvent>,
+    spare_garbage: Vec<VoiceRt>,
+}
+
+impl Control {
+    fn new(
+        cfg: EngineConfig,
+        viz: Arc<Mutex<VizRing>>,
+        status: Arc<Status>,
+        events: flume::Sender<EngineEvent>,
+        tx: flume::Sender<Msg>,
+    ) -> Self {
+        let mut r = Renderer::new(48000, viz);
+        let dsp = cfg.dsp.clean();
+        r.chain.set(&dsp);
+        let (tempo, tape) = rates(&dsp);
+        r.set_rate(tempo, tape);
+        r.crossfade = cfg.crossfade.clamp(0.0, 12.0);
+        r.set_volume(if cfg.muted { 0.0 } else { volume_gain(cfg.volume) });
+        Control {
+            renderer: Arc::new(Mutex::new(r)),
+            status,
+            events,
+            tx,
+            output: None,
+            device_failed: Arc::new(AtomicBool::new(false)),
+            device_pref: cfg.device,
+            last_device_check: Instant::now(),
+            next_uid: 1,
+            pending: None,
+            pending_next: None,
+            voices: HashMap::new(),
+            volume: cfg.volume,
+            muted: cfg.muted,
+            dsp,
+            state: PlayState::Stopped,
+            hints: HashMap::new(),
+            spare_events: Vec::with_capacity(64),
+            spare_garbage: Vec::with_capacity(16),
+        }
+    }
+
+    fn emit(&self, e: EngineEvent) {
+        let _ = self.events.send(e);
+    }
+
+    fn run(&mut self, rx: flume::Receiver<Msg>) {
+        loop {
+            match rx.recv_timeout(Duration::from_millis(10)) {
+                Ok(Msg::Shutdown) | Err(flume::RecvTimeoutError::Disconnected) => break,
+                Ok(Msg::Cmd(c)) => self.command(c),
+                Ok(Msg::Dec { uid, msg }) => self.decoder_msg(uid, msg),
+                Err(flume::RecvTimeoutError::Timeout) => {}
+            }
+            self.tick();
+        }
+        // shut down: stop the stream first, then let the voices (and their decoders) go
+        self.output = None;
+        let mut r = self.renderer.lock();
+        r.replace_current(None);
+        r.set_next(None);
+        r.fading.clear();
+        r.garbage.clear();
+        for v in self.voices.values() {
+            v.shared.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn reopen(&mut self, announce: bool) {
+        self.output = None;
+        self.device_failed.store(false, Ordering::Relaxed);
+        match output::open(self.device_pref.as_deref(), self.renderer.clone(), self.device_failed.clone()) {
+            Ok(o) => {
+                *self.status.device.lock() = Some(o.name.clone());
+                self.output = Some(o);
+            }
+            Err(e) => {
+                log::warn!("no audio output: {e:#}");
+                *self.status.device.lock() = None;
+            }
+        }
+        self.last_device_check = Instant::now();
+        if announce {
+            self.emit(EngineEvent::DeviceChanged);
+        }
+    }
+
+    fn spawn_decoder(&mut self, id: TrackId, input: Input, start_at: f64) -> u64 {
+        let uid = self.next_uid;
+        self.next_uid += 1;
+        let shared = VoiceShared::new();
+        let (ctx, crx) = flume::unbounded();
+        let tx = self.tx.clone();
+        let sh = shared.clone();
+        let spawned = std::thread::Builder::new().name(format!("noxx-decode-{uid}")).spawn(move || {
+            decode::run(input, start_at, crx, sh, move |msg| {
+                let _ = tx.send(Msg::Dec { uid, msg });
+            })
+        });
+        if let Err(e) = spawned {
+            self.emit(EngineEvent::Error(id, format!("could not start the decoder: {e}")));
+        }
+        self.voices.insert(uid, VoiceInfo { id, shared, cmd: ctx, src_rate: 0, seekable: false, generation: 0, start_at });
+        uid
+    }
+
+    fn drop_voice(&mut self, uid: u64) {
+        if let Some(v) = self.voices.remove(&uid) {
+            v.shared.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn cancel_pending(&mut self) {
+        if let Some(p) = self.pending.take() {
+            self.drop_voice(p.uid);
+        }
+    }
+
+    fn cancel_pending_next(&mut self) {
+        if let Some((uid, _)) = self.pending_next.take() {
+            self.drop_voice(uid);
+        }
+    }
+
+    fn command(&mut self, c: Cmd) {
+        match c {
+            Cmd::Load { id, input, start_at, autoplay } => {
+                self.cancel_pending();
+                let reuse = start_at <= 0.0 && self.renderer.lock().next.as_ref().is_some_and(|v| v.id == id);
+                if reuse {
+                    drop(input);
+                    let mut r = self.renderer.lock();
+                    let v = r.next.take();
+                    r.replace_current(v);
+                    if autoplay {
+                        r.play();
+                    } else {
+                        r.pause(None);
+                    }
+                    return;
+                }
+                self.cancel_pending_next();
+                {
+                    let mut r = self.renderer.lock();
+                    r.replace_current(None);
+                    r.set_next(None);
+                    if autoplay {
+                        r.play();
+                    } else {
+                        r.pause(None);
+                    }
+                }
+                let uid = self.spawn_decoder(id, input, start_at);
+                self.pending = Some(Pending { uid, id, autoplay, seek_after: None });
+                self.status.set_pos(start_at);
+                self.status.set_dur(self.hints.get(&id).copied());
+            }
+            Cmd::Preload { id, input } => {
+                self.cancel_pending_next();
+                self.renderer.lock().set_next(None);
+                let uid = self.spawn_decoder(id, input, 0.0);
+                self.pending_next = Some((uid, id));
+            }
+            Cmd::Play => {
+                if let Some(p) = self.pending.as_mut() {
+                    p.autoplay = true;
+                }
+                let mut r = self.renderer.lock();
+                if r.current.is_some() || self.pending.is_some() {
+                    r.play();
+                }
+            }
+            Cmd::Pause => self.pause(),
+            Cmd::Toggle => {
+                let playing = match &self.pending {
+                    Some(p) => p.autoplay,
+                    None => self.renderer.lock().wants_play(),
+                };
+                if playing {
+                    self.pause();
+                } else {
+                    self.command(Cmd::Play);
+                }
+            }
+            Cmd::Stop => {
+                self.cancel_pending();
+                self.cancel_pending_next();
+                let mut r = self.renderer.lock();
+                r.replace_current(None);
+                r.set_next(None);
+                r.pause(None);
+                drop(r);
+                self.status.set_pos(0.0);
+                self.status.set_dur(None);
+            }
+            Cmd::Seek(pos) => self.seek(pos),
+            Cmd::Volume(v) => {
+                self.volume = v;
+                self.apply_volume();
+            }
+            Cmd::Muted(m) => {
+                self.muted = m;
+                self.apply_volume();
+            }
+            Cmd::Dsp(s) => {
+                let s = s.clean();
+                let (tempo, tape) = rates(&s);
+                let mut r = self.renderer.lock();
+                r.chain.set(&s);
+                r.set_rate(tempo, tape);
+                drop(r);
+                self.dsp = s;
+            }
+            Cmd::Crossfade(x) => {
+                self.renderer.lock().crossfade = if x.is_finite() { x.clamp(0.0, 12.0) } else { 0.0 };
+            }
+            Cmd::Device(name) => {
+                self.device_pref = name;
+                self.reopen(true);
+            }
+            Cmd::DurationHint(id, d) => {
+                self.hints.insert(id, d);
+                let announce = {
+                    let mut r = self.renderer.lock();
+                    let r = &mut *r;
+                    for v in r.current.iter_mut().chain(r.next.iter_mut()) {
+                        if v.id == id {
+                            v.duration_hint = Some(d);
+                        }
+                    }
+                    r.current.as_ref().is_some_and(|cur| cur.id == id && cur.shared.duration().is_none())
+                };
+                if self.pending.as_ref().is_some_and(|p| p.id == id) {
+                    self.status.set_dur(Some(d));
+                }
+                if announce {
+                    self.emit(EngineEvent::Duration(id, Duration::from_secs_f64(d)));
+                }
+            }
+        }
+    }
+
+    fn apply_volume(&self) {
+        let g = if self.muted { 0.0 } else { volume_gain(self.volume) };
+        self.renderer.lock().set_volume(g);
+    }
+
+    fn pause(&mut self) {
+        if let Some(p) = self.pending.as_mut() {
+            p.autoplay = false;
+        }
+        // fresh random impulse built off the lock (fx.js flushEffects on a user pause)
+        let rate = self.renderer.lock().dev_rate;
+        let k = Kernel::reverb(rate as f32);
+        self.renderer.lock().pause(Some(k));
+    }
+
+    fn seek(&mut self, pos: f64) {
+        if let Some(p) = self.pending.as_mut() {
+            p.seek_after = Some(pos);
+            self.status.set_pos(pos);
+            return;
+        }
+        let (uid, dur) = {
+            let r = self.renderer.lock();
+            match r.current.as_ref() {
+                Some(v) => (v.uid, v.duration()),
+                None => return,
+            }
+        };
+        let Some(info) = self.voices.get_mut(&uid) else { return };
+        if !info.seekable {
+            let id = info.id;
+            self.emit(EngineEvent::Error(id, "stream is not seekable".into()));
+            return;
+        }
+        let pos = match dur {
+            Some(d) => pos.clamp(0.0, (d - 0.05).max(0.0)),
+            None => pos.max(0.0),
+        };
+        let (prod, cons) = rtrb::RingBuffer::new(decode::ring_capacity(info.src_rate));
+        info.generation += 1;
+        let generation = info.generation;
+        let _ = info.cmd.send(DecCmd::Seek { pos, prod, generation });
+        let mut r = self.renderer.lock();
+        let fade = r.playing;
+        let short = voice::SHORT_FADE_SECS * r.dev_rate as f32;
+        // a crossfade tail of the previous track goes away with the seek
+        for f in r.fading.iter_mut() {
+            f.env = f.env.to(0.0, short);
+        }
+        if let Some(v) = r.current.as_mut() {
+            if v.uid == uid {
+                v.seek(cons, pos, generation, fade);
+            }
+        }
+        drop(r);
+        self.status.set_pos(pos);
+    }
+
+    fn decoder_msg(&mut self, uid: u64, msg: DecMsg) {
+        match msg {
+            DecMsg::Ready { cons, src_rate, seekable } => {
+                let Some(info) = self.voices.get_mut(&uid) else { return };
+                info.src_rate = src_rate;
+                info.seekable = seekable;
+                let (id, shared, start_at) = (info.id, info.shared.clone(), info.start_at);
+                let dev_rate = self.renderer.lock().dev_rate;
+                let (tempo, tape) = rates(&self.dsp);
+                let mut v = VoiceRt::new(uid, id, shared, cons, src_rate, dev_rate, start_at, tempo, tape);
+                v.duration_hint = self.hints.get(&id).copied();
+                if self.pending.as_ref().is_some_and(|p| p.uid == uid) {
+                    let p = self.pending.take().unwrap();
+                    {
+                        let mut r = self.renderer.lock();
+                        r.replace_current(Some(v));
+                        if p.autoplay {
+                            r.play();
+                        }
+                    }
+                    if let Some(pos) = p.seek_after {
+                        self.seek(pos);
+                    }
+                } else if self.pending_next.is_some_and(|(u, _)| u == uid) {
+                    self.pending_next = None;
+                    self.renderer.lock().set_next(Some(v));
+                } else {
+                    drop(v);
+                    self.voices.remove(&uid);
+                }
+            }
+            DecMsg::Error(e) => {
+                let Some(info) = self.voices.remove(&uid) else { return };
+                info.shared.stop.store(true, Ordering::Relaxed);
+                log::warn!("track {}: {e}", info.id);
+                if self.pending.as_ref().is_some_and(|p| p.uid == uid) {
+                    self.pending = None;
+                    self.renderer.lock().pause(None);
+                }
+                if self.pending_next.is_some_and(|(u, _)| u == uid) {
+                    self.pending_next = None;
+                }
+                {
+                    let mut r = self.renderer.lock();
+                    if r.current.as_ref().is_some_and(|v| v.uid == uid) {
+                        r.replace_current(None);
+                        r.pause(None);
+                    }
+                    if r.next.as_ref().is_some_and(|v| v.uid == uid) {
+                        r.set_next(None);
+                    }
+                }
+                self.emit(EngineEvent::Error(info.id, e));
+            }
+        }
+    }
+
+    fn tick(&mut self) {
+        let (cur, wants_play, underrun) = {
+            let mut r = self.renderer.lock();
+            std::mem::swap(&mut r.events, &mut self.spare_events);
+            std::mem::swap(&mut r.garbage, &mut self.spare_garbage);
+            (r.position(), r.wants_play(), r.underrun)
+        };
+        let garbage: Vec<VoiceRt> = self.spare_garbage.drain(..).collect();
+        for v in &garbage {
+            self.voices.remove(&v.uid);
+        }
+        drop(garbage);
+        let events: Vec<RtEvent> = self.spare_events.drain(..).collect();
+        for e in events {
+            match e {
+                RtEvent::Started(id) => {
+                    self.emit(EngineEvent::TrackStarted(id));
+                    if let Some((_, _, Some(d))) = cur.filter(|c| c.0 == id) {
+                        self.emit(EngineEvent::Duration(id, Duration::from_secs_f64(d)));
+                    }
+                }
+                RtEvent::Ended(id) => self.emit(EngineEvent::Ended(id)),
+                RtEvent::NeedNext(id) => self.emit(EngineEvent::NeedNext(id)),
+            }
+        }
+        if self.pending.is_none() {
+            match cur {
+                Some((_, pos, dur)) => {
+                    self.status.set_pos(pos);
+                    self.status.set_dur(dur);
+                }
+                None => self.status.set_dur(None),
+            }
+        }
+        let state = match (&self.pending, cur) {
+            (Some(p), _) => {
+                if p.autoplay {
+                    PlayState::Buffering
+                } else {
+                    PlayState::Paused
+                }
+            }
+            (None, None) => PlayState::Stopped,
+            (None, Some(_)) if !wants_play => PlayState::Paused,
+            (None, Some(_)) if underrun => PlayState::Buffering,
+            _ => PlayState::Playing,
+        };
+        if state != self.state {
+            self.state = state;
+            self.status.state.store(state.to_u8(), Ordering::Relaxed);
+            self.emit(EngineEvent::State(state));
+        }
+
+        // device loss / default device switch
+        if self.device_failed.load(Ordering::Relaxed) {
+            log::info!("audio device lost, reopening");
+            self.reopen(true);
+        } else if self.last_device_check.elapsed() > Duration::from_secs(2) {
+            self.last_device_check = Instant::now();
+            match &self.output {
+                None => {
+                    self.reopen(false);
+                    if self.output.is_some() {
+                        self.emit(EngineEvent::DeviceChanged);
+                    }
+                }
+                Some(o) if self.device_pref.is_none() => {
+                    if let Some(def) = output::default_device_name() {
+                        if def != o.name {
+                            log::info!("default audio device changed to {def}");
+                            self.reopen(true);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// (tempo for the time-stretcher, tape factor for the resampler) from the fx settings.
+fn rates(s: &DspSettings) -> (f64, f64) {
+    let (tape, rate) = s.audio.rate();
+    if tape { (1.0, rate) } else { (rate, 1.0) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volume_curve_is_cubic() {
+        assert_eq!(volume_gain(0.0), 0.0);
+        assert_eq!(volume_gain(1.0), 1.0);
+        assert!((volume_gain(0.8) - 0.512).abs() < 1e-6);
+        assert!((volume_gain(0.5) - 0.125).abs() < 1e-7);
+        assert_eq!(volume_gain(2.0), 1.0);
+        assert_eq!(volume_gain(-1.0), 0.0);
+        assert_eq!(volume_gain(f32::NAN), 0.0);
+    }
+
+    #[test]
+    fn rates_split_tempo_and_tape() {
+        let mut s = DspSettings::default();
+        s.audio.speed = 1.35;
+        assert_eq!(rates(&s), (1.35f32 as f64, 1.0));
+        s.audio.speed_pitch = 1.25;
+        assert_eq!(rates(&s), (1.0, 1.25));
+    }
+}

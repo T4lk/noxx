@@ -47,20 +47,22 @@ Research notes the port is based on: `docs/port/backend.md`, `docs/port/ui.md`, 
 
 ## Audio engine (`crates/noxx-audio`)
 
+**Open:** 3 tests fail after the merge (`dsp::analyser::tests::sine_peaks_in_its_bin`, `render::tests::gapless_handoff`, `dsp::stretch::tests::tempo_changes_length_not_pitch`) and `cargo test -p noxx-audio` takes ~10 min in debug. Being fixed on `port/audio`.
+
 | Feature | Status |
 |---|---|
-| cpal output, device selection, device change | ⬜ |
-| Decode: file, HTTP range source, HLS source | ⬜ |
-| Play / pause / seek / stop / volume (cubic curve) | ⬜ |
-| Position + state + end-of-track events | ⬜ |
-| Crossfade (default 4 s) and preloading the next track | ⬜ |
-| EQ: 3-band tone (200/1k/4k) + 10 peaking bands Q 1.1 (32 Hz–16 kHz) | ⬜ |
-| Enhancer (compressor, shelves 80/2500/9000, saturation, limiter) | ⬜ |
-| Effects: distortion, echo (0.3 s / 0.35), reverb (0.6 s) | ⬜ |
-| Normalizer (−17 dBFS, ±9 dB), output limiter −2 dB | ⬜ |
-| Speed (keeps pitch), speed+pitch (tape), pitch | ⬜ |
-| Visualizer FFT (size 128) | ⬜ |
-| Opus decoding | ⏸ |
+| cpal output, device selection, device change | 🟡 open by name / default, any channel count (stereo + silent extra channels, mono downmix), stream error → `DeviceChanged` + reopen, default-device switch polled every 2 s; only smoke-tested on Linux (ALSA/PipeWire), WASAPI compile-checked only |
+| Decode: file, HTTP range source, HLS source | 🟡 symphonia mp3/aac/isomp4 (incl. fragmented)/flac/ogg/vorbis/wav/pcm/mkv over `Input::File` or `Input::Stream` (any `Read + Seek`); HTTP range / HLS readers belong to noxx-core. Tested: WAV file + stream, start offset, non-seekable skip, seek, garbage input |
+| Play / pause / seek / stop / volume (cubic curve) | ✅ 10 ms play/pause fades, 8 ms seek dip, sample-accurate seek, non-seekable seek → `Error` (app reloads with `start_at`), volume = slider³ smoothed |
+| Position + state + end-of-track events | ✅ `State`, `TrackStarted`, `Duration`, `Ended`, `NeedNext`, `Error`; `set_duration_hint` for streams without a length |
+| Crossfade (default 4 s) and preloading the next track | ✅ equal-power sin/cos over `crossfade` s when the next track is preloaded and ready, otherwise sample-gapless handoff; `NeedNext` crossfade + 10 s before the end |
+| EQ: 3-band tone (200/1k/4k) + 10 peaking bands Q 1.1 (32 Hz–16 kHz) | ✅ Chromium `BiquadFilterNode` coefficients; bands glide τ 20 ms (stepped every 32 frames) |
+| Enhancer (compressor, shelves 80/2500/9000, saturation, limiter) | ✅ port of Chromium's `DynamicsCompressorKernel`; 4x-oversampled harmonic shaper (oversampling filter approximated) |
+| Effects: distortion, echo (0.3 s / 0.35), reverb (0.6 s) | ✅ fx.js curves and gains; reverb = FFT convolution of a fresh 0.6 s noise impulse with Chromium's impulse normalisation; pause flushes the tails |
+| Normalizer (−17 dBFS, ±9 dB), output limiter −2 dB | ✅ same meter tap, 100 ms period, 0.05 average, τ 0.8 s; turning it off glides back to 0 dB (fx.js keeps the last gain) |
+| Speed (keeps pitch), speed+pitch (tape), pitch | ✅ fx.js `rateFor`; Speed = pure-Rust WSOLA (not the browser's algorithm), tape/pitch = resampler ratio |
+| Visualizer FFT (size 128) | ✅ `Engine::spectrum()`: Blackman window, smoothing 0.8, −100…−30 dB → 0..1 (64 bins), tapped after the DSP chain |
+| Opus decoding | ⏸ clean `Error` event (no pure-Rust Opus decoder in symphonia 0.5) |
 
 ## App (`src/`)
 
