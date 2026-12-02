@@ -66,7 +66,7 @@ Research notes the port is based on: `docs/port/backend.md`, `docs/port/ui.md`, 
 
 ## App (`src/`)
 
-🟡 here = the UI is done and runs on the real backend (`src/core_backend.rs`: `noxx-core` + `noxx-audio` behind `trait Backend`; `NOXX_BACKEND=demo` or a core start failure falls back to `src/demo.rs`). OS services are wired in `src/os.rs` (media keys/SMTC, tray, thumbbar, global hotkeys, single instance, keep-awake, close to tray, window size/position restore). Gaps: the app's view prefs are in `gpui-prefs.json`, not yet mapped onto the Tauri `prefs.json`; YouTube artist pages and lyrics translation are not wired. Not yet in the UI: drag-and-drop of local files.
+🟡 here = the UI is done and runs on the real backend (`src/core_backend.rs`: `noxx-core` + `noxx-audio` behind `trait Backend`; `NOXX_BACKEND=demo` or a core start failure falls back to `src/demo.rs`). OS services are wired in `src/os.rs` (media keys/SMTC, tray, thumbbar, global hotkeys, single instance, keep-awake, close to tray, window size/position restore). Gaps: the app's view prefs are in `gpui-prefs.json`, not yet mapped onto the Tauri `prefs.json`; a native YouTube channel page (core has no channel browse) and lyrics translation are not wired. Not yet in the UI: drag-and-drop of local files.
 
 | Feature | Status |
 |---|---|
@@ -79,6 +79,7 @@ Research notes the port is based on: `docs/port/backend.md`, `docs/port/ui.md`, 
 | Library: likes, playlists, local playlists, history | 🟡 |
 | Discover: mixes, My Wave, radio, artist pages | 🟡 My Wave coverflow slides (≈180 ms), hover play button, ambient light of the focused cover (`homeAmbient`) |
 | Album / playlist / artist pages | 🟡 |
+| Artist page: Popular, Albums, Singles and EPs, Playlists, All tracks (first 5), Fans also like, About, each with "Show all" opening Tauri's category page (`dc-artist-cat`): all popular songs, every upload with 50-per-page infinite scroll (`discover.artist_tracks`, "Load more" after a failed page), album / playlist / related grids. Play and Shuffle use the popular songs then every loaded upload. Not yet: banner carousel, per-track play counts, Discography chips, "About" dialog, artist "More" menu (Copy link, Refresh). YouTube artists: Tauri never opened a page for `source: youtube` artists and `noxx-core` has no YouTube channel browse, so a YouTube artist still opens by name (SoundCloud namesake plus their YouTube Music songs) | 🟡 |
 | Now playing (full) + album glow: Lyrics / Up next tabs, add to playlist, radio, copy link, download, open queue, full-screen lyrics; cards About the artist (Follow, hide), Credits (Show artist, source, hide), Next in queue; right panel tabs, foldable Up next (remembered), clickable artist names (panel, queue rows, credits, TV) and titles (open the album) | 🟡 |
 | Wavy progress bar (`ui::playbar::seek_bar` + `wave_points`; Settings > Tracks toggle: played part is a sine, 42 px wavelength, 5 px amplitude, 3.5 rad/s while playing, frozen when paused or dragging, flat ends; player bar and now playing seek bars; frames only while playing and shown) | ✅ |
 | Shaped covers (`src/ui/shapes.rs`: the 25 M3 shapes of shapes.js as polar profiles; `src/ui/covers.rs`): player bar (`m3Cover`: morph 2 s, slow turn, hover lift, progress ring), now playing / right panel (`npCover` Shaped: morph 4.2 s) | 🟡 |

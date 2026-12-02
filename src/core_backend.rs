@@ -474,6 +474,11 @@ impl Backend for CoreBackend {
         self.task(async move { browse::artist(&c, &conv, id).await })
     }
 
+    fn artist_tracks(&self, id: String, next: String) -> Fut<ArtistTracks> {
+        let (c, conv) = (self.core.clone(), self.conv());
+        self.task(async move { browse::artist_tracks(&c, &conv, id, next).await })
+    }
+
     fn lyrics(&self, track: TrackRow) -> Fut<Lyrics> {
         let (c, online) = (self.core.clone(), self.load_prefs().lyrics_online);
         self.task(async move { browse::lyrics(&c, track, online).await })

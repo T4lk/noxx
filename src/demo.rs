@@ -743,7 +743,8 @@ impl Backend for DemoBackend {
         let i: usize = id.trim_start_matches("artist:").parse().unwrap_or(0);
         let a = g.artist(i);
         let mut popular = g.tracks(i as u64 * 1000 + 40_000, 10, Source::SoundCloud);
-        for t in &mut popular {
+        let mut tracks = g.tracks(i as u64 * 1000 + 41_000, 40, Source::SoundCloud);
+        for t in popular.iter_mut().chain(tracks.iter_mut()) {
             t.artist = a.name.clone();
             t.artist_id = Some(a.id.clone());
         }
@@ -761,8 +762,27 @@ impl Backend for DemoBackend {
             )),
             following,
             popular,
+            playlists: (0..4).map(|k| g.album(i as u64 * 10 + 70 + k, &a.name)).collect(),
+            tracks: tracks.clone(),
+            tracks_next: Some("2".into()),
+            track_count: 90,
+            tracks_loading: false,
+            tracks_failed: false,
             artist: a,
         })
+    }
+
+    fn artist_tracks(&self, id: String, next: String) -> Fut<ArtistTracks> {
+        let g = self.make();
+        let i: usize = id.trim_start_matches("artist:").parse().unwrap_or(0);
+        let page: u64 = next.parse().unwrap_or(2);
+        let mut tracks = g.tracks(i as u64 * 1000 + 41_000 + page * 40, 40, Source::SoundCloud);
+        let name = g.artist(i).name;
+        for t in &mut tracks {
+            t.artist = name.clone();
+            t.artist_id = Some(id.clone());
+        }
+        ok(ArtistTracks { tracks, next: (page < 3).then(|| (page + 1).to_string()) })
     }
 
     fn lyrics(&self, track: TrackRow) -> Fut<Lyrics> {

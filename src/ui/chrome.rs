@@ -62,7 +62,7 @@ pub fn rail_items(full: bool, show_local: bool) -> Vec<(&'static str, &'static s
 pub fn rail_active(route: &Route, full: bool) -> &'static str {
     match route {
         Route::Home => "home",
-        Route::Discover | Route::Artist(_) | Route::Mix(_) => "discover",
+        Route::Discover | Route::Artist(_) | Route::ArtistCat(..) | Route::Mix(_) => "discover",
         Route::Library(LibTab::Downloads) => "downloads",
         Route::Library(t) if full => match t {
             LibTab::Likes => "likes",

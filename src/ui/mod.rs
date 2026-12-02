@@ -4,6 +4,7 @@
 //! methods, never the backend directly.
 
 pub mod actions;
+mod artist_cat;
 mod chrome;
 mod covers;
 mod detail;
@@ -79,8 +80,21 @@ pub enum Route {
     Album(String),
     Mix(String),
     Artist(String),
+    /// One category of an artist page (Show all).
+    ArtistCat(String, ArtCat),
     NowPlaying,
     Settings(SettingsTab),
+}
+
+/// The categories an artist page can open in full.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ArtCat {
+    Popular,
+    Tracks,
+    Albums,
+    Singles,
+    Playlists,
+    Related,
 }
 
 /// What the right panel shows.
@@ -103,6 +117,8 @@ pub enum ListSrc {
     Trending,
     Page(PageKey),
     ArtistPopular(String),
+    /// Every upload of an artist (loads more as you scroll).
+    ArtistTracks(String),
     JumpBack,
 }
 
@@ -429,7 +445,7 @@ impl NoxxApp {
             Route::Playlist(id) if id != "likes" => s.ensure_page(&PageKey::Playlist(id.clone()), cx),
             Route::Album(id) => s.ensure_page(&PageKey::Album(id.clone()), cx),
             Route::Mix(id) => s.ensure_page(&PageKey::Mix(id.clone()), cx),
-            Route::Artist(id) => s.ensure_artist(id, cx),
+            Route::Artist(id) | Route::ArtistCat(id, _) => s.ensure_artist(id, cx),
             _ => {}
         });
         cx.notify();
@@ -994,6 +1010,7 @@ impl Render for NoxxApp {
             Route::Album(id) => self.page_view(PageKey::Album(id), lay, window, cx),
             Route::Mix(id) => self.page_view(PageKey::Mix(id), lay, window, cx),
             Route::Artist(id) => self.artist_view(&id, lay, window, cx),
+            Route::ArtistCat(id, cat) => self.artist_cat_view(&id, cat, lay, cx),
             Route::NowPlaying => self.nowplaying_view(lay, dt, window, cx),
             Route::Settings(tab) => self.settings_view(tab, lay, window, cx),
         };

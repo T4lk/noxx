@@ -34,6 +34,10 @@ pub fn tracks_of<'a>(st: &'a AppState, src: &ListSrc) -> &'a [TrackRow] {
             Some(Load::Ready(a)) => a.popular.as_slice(),
             _ => &[],
         },
+        ListSrc::ArtistTracks(id) => match st.artists.get(id) {
+            Some(Load::Ready(a)) => a.tracks.as_slice(),
+            _ => &[],
+        },
     }
 }
 
@@ -238,6 +242,19 @@ impl NoxxApp {
                                 });
                             })
                             .detach();
+                        }
+                        // Infinite scroll for an artist's uploads.
+                        if let ListSrc::ArtistTracks(id) = &src2 {
+                            let has_next = matches!(this.state.read(cx).artists.get(id), Some(Load::Ready(a)) if a.tracks_next.is_some());
+                            if super::artist_cat::wants_more(range.end, count, has_next) {
+                                let id = id.clone();
+                                cx.spawn(async move |this, cx| {
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.state.update(cx, |s, cx| s.artist_more(&id, cx))
+                                    });
+                                })
+                                .detach();
+                            }
                         }
                         rows.iter()
                             .enumerate()
