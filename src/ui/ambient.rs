@@ -371,7 +371,7 @@ impl NoxxApp {
                 .top_0()
                 .left_0()
                 .size_full()
-                .child(img(orb_img).size_full().object_fit(ObjectFit::Fill).opacity(alpha * vis))
+                .child(img(orb_img).size_full().object_fit(ObjectFit::Fill).opacity(alpha * vis).rounded(rx(crate::theme::CARD_R)))
                 .into_any_element(),
         )
     }
