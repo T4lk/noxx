@@ -175,6 +175,10 @@ pub struct NoxxApp {
     page_scroll: ScrollHandle,
     right_scroll: ScrollHandle,
     lyrics_scroll: ScrollHandle,
+    /// The full-screen lyrics scroll on their own (the page below renders too).
+    tv_lyrics_scroll: ScrollHandle,
+    /// A karaoke repaint timer is pending.
+    lyrics_tick: bool,
     right: RightMode,
     tv: bool,
     tv_fullscreened: bool,
@@ -269,6 +273,8 @@ impl NoxxApp {
             page_scroll: ScrollHandle::new(),
             right_scroll: ScrollHandle::new(),
             lyrics_scroll: ScrollHandle::new(),
+            tv_lyrics_scroll: ScrollHandle::new(),
+            lyrics_tick: false,
             right: RightMode::NowPlaying,
             tv: false,
             tv_fullscreened: false,
@@ -574,11 +580,10 @@ impl NoxxApp {
         cx.notify();
     }
 
-    /// The track menu (app.js:888-902).
-    pub fn track_menu_items(&self, t: &TrackRow, upcoming: Option<usize>, cx: &App) -> Vec<Item> {
+    /// "Add to playlist" targets for `t`: the user's playlists, then "New playlist…".
+    pub fn playlist_items(&self, t: &TrackRow, cx: &App) -> Vec<Item> {
         use gpui_kit::assets::IconName as I;
         let st = self.state.read(cx);
-        let liked = st.is_liked(&t.key);
         let mut playlists: Vec<Item> = st
             .library
             .ready()
@@ -603,6 +608,15 @@ impl NoxxApp {
             playlists.push(Item::Sep);
         }
         playlists.push(Item::act("New playlist…", Some(I::Plus), Cmd::NewPlaylist(Some(t.clone()))));
+        playlists
+    }
+
+    /// The track menu (app.js:888-902).
+    pub fn track_menu_items(&self, t: &TrackRow, upcoming: Option<usize>, cx: &App) -> Vec<Item> {
+        use gpui_kit::assets::IconName as I;
+        let st = self.state.read(cx);
+        let liked = st.is_liked(&t.key);
+        let playlists = self.playlist_items(t, cx);
         let mut items = Vec::new();
         if let Some(ix) = upcoming {
             items.push(Item::act("Play now", Some(I::Play), Cmd::PlayUpcoming(ix)));
