@@ -8,8 +8,8 @@
 //! and shown as one image; it is only redrawn when something in it changed.
 //!
 //! Frames: one loop, paced like Tauri's `nextFrame` (app.js:153-163, frames land on
-//! vsync on even slots): 30 fps for playback motion, 60 while a hover or a drag eases
-//! (app.js:2618-2619), never faster than the "Animation frame rate" setting, 30 in
+//! vsync on even slots): the "Animation frame rate" setting for playback motion and eases (Tauri used
+//! 30 / 60 fps tiers, app.js:2618-2619; the user wants the setting to rule), never faster than the "Animation frame rate" setting, 30 in
 //! performance mode, 15 while the window is in the background. A paused, hidden or
 //! still app asks for no frames; the now-playing cover sleeps on a timer while it holds.
 
@@ -34,9 +34,6 @@ pub const WAVY_SPEED: f32 = 3.5;
 /// Spectrum bins the engine hands over.
 pub const BINS: usize = 64;
 
-/// Tauri's frame tiers (app.js:144 `FPS_ACTIVE`, `FPS_PLAYING`).
-const FPS_ACTIVE: u64 = 60;
-const FPS_PLAYING: u64 = 30;
 
 /// A shaped cover on screen: its art and the last frame drawn.
 #[derive(Default)]
@@ -730,16 +727,12 @@ impl NoxxApp {
         }
         self.fx.retired = std::mem::take(&mut self.fx.old);
         let now = Instant::now();
-        let tier = if self.fx.active {
-            Some(FPS_ACTIVE)
-        } else if self.fx.want {
-            Some(FPS_PLAYING)
-        } else {
-            None
-        };
-        let at = match tier {
-            Some(fps) => {
-                let interval = crate::motion::loop_interval(window).max(Duration::from_nanos(1_000_000_000 / fps));
+        // The user's "Animation frame rate" drives playback motion and eases alike
+        // (Tauri's fixed 30 fps playback tier looked laggy); `loop_interval` still
+        // caps it in performance mode and in the background.
+        let at = match self.fx.active || self.fx.want {
+            true => {
+                let interval = crate::motion::loop_interval(window);
                 Some(crate::motion::next_slot(now, interval))
             }
             None => self.fx.wake,
