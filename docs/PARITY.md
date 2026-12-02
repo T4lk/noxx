@@ -67,7 +67,7 @@ Research notes the port is based on: `docs/port/backend.md`, `docs/port/ui.md`, 
 | Feature | Status |
 |---|---|
 | Theme tokens, fonts (Inter static weights), Lucide icons | ⬜ |
-| Window: custom title bar, size/position restore, min size | ⬜ |
+| Window: custom title bar, size/position restore, min size (`system::window`: HWND, deferred show/hide, geometry in the Tauri `.window-state.json`; title bar not started) | 🟡 |
 | Shell: sidebar, top bar with search + source switch, main view, queue panel, playbar | ⬜ |
 | Player service: queue model (context/order/pos/userQueue), shuffle, repeat, resolvers chain, retries, session restore | ⬜ |
 | Home (trending) | ⬜ |
@@ -86,15 +86,32 @@ Research notes the port is based on: `docs/port/backend.md`, `docs/port/ui.md`, 
 | Imports UI | ⬜ |
 | Downloads + offline mode UI | ⬜ |
 | Local files (drag and drop onto the window) | ⬜ |
+| File/folder pickers, open URL / path, reveal in folder (`system::dialogs`: rfd + opener) | 🟡 |
 | Keyboard shortcuts (15 rebindable) | ⬜ |
-| System-wide hotkeys | ⬜ |
-| Media keys / SMTC (souvlaki) | ⬜ |
-| Tray, minimize to tray | ⬜ |
-| Single instance | ⬜ |
-| Taskbar thumbnail buttons (Windows) | ⬜ |
+| System-wide hotkeys (`system::hotkeys`, global-hotkey; X11/Windows, off on Wayland) | 🟡 |
+| Media keys / SMTC (souvlaki) (`system::media`: SMTC on Windows, MPRIS on Linux) | 🟡 |
+| Tray, minimize to tray (`system::tray`: Win32, ksni SNI on Linux; `system::window` hide/show) | 🟡 |
+| Single instance (`system::single_instance`: mutex + pipe on Windows, flock + unix socket elsewhere; forwards args) | 🟡 |
+| Taskbar thumbnail buttons (Windows) (`system::thumbbar`) | 🟡 |
 | Mini player window (record / wavy cover, progress ring, visualizer) | ⬜ |
-| Keep screen awake, pause on headphone disconnect | ⬜ |
+| Keep screen awake (`system::keepawake`; module done), pause on headphone disconnect (not started) | 🟡 |
 | Discord status in UI | ⬜ |
 | Updater UI | ⬜ |
 | JS plugins, CSS editor | ✖ |
 | Android | ⏸ |
+
+### `src/system` per platform
+
+`system::start(cfg) -> (SystemHandle, Receiver<SystemEvent>)`; everything is off for an isolated dev run (`NOXX_DATA_DIR` set). Not wired into the app yet (🟡 above).
+
+| Piece | Windows | Linux |
+|---|---|---|
+| Single instance + arg forwarding | named mutex + named pipe | `flock` + unix socket in `$XDG_RUNTIME_DIR` |
+| Tray | Win32 `Shell_NotifyIcon` | StatusNotifierItem (ksni); no tray host → `has_tray() == false` |
+| Media controls | SMTC (souvlaki), created at `attach_window` | MPRIS on the session bus (souvlaki zbus) |
+| Global hotkeys | `RegisterHotKey` (global-hotkey) | X11 only; **no-op on Wayland** (no portal-free API), `set_hotkeys` reports each one as failed |
+| Taskbar thumbnail buttons | `ITaskbarList3` | **no-op** (no such thing) |
+| Keep awake | `SetThreadExecutionState` | `org.freedesktop.ScreenSaver.Inhibit` (keepawake) |
+| Window hide/show | `ShowWindow` via HWND, deferred 1 ms | **minimize / activate** (GPUI cannot hide a window there) |
+| Dialogs, open/reveal | rfd (Win32), opener | rfd via xdg-desktop-portal, opener |
+| Autostart | not ported: the Tauri app had no autostart | — |

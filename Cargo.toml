@@ -34,6 +34,25 @@ serde_json.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm"] }
 
+# system (src/system: single instance, tray, media controls, hotkeys, thumbbar, keep-awake, dialogs)
+[target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))'.dependencies]
+global-hotkey = "0.10"
+souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
+rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
+opener = { version = "0.9", features = ["reveal"] }
+raw-window-handle = "0.6"
+keepawake = "0.6"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
+png = "0.18"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_Com", "Win32_System_Power", "Win32_Graphics_Gdi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+tempfile = "3"
+
 [build-dependencies]
 winresource = "0.1"
 
