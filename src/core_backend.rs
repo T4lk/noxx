@@ -93,6 +93,11 @@ fn source_of(t: &Track) -> Source {
     }
 }
 
+/// SoundCloud hands out 100 px `-large` covers; the player shows them up to ~300 px.
+fn big_art(url: &str) -> String {
+    if url.contains("sndcdn.com") { url.replace("-large.", "-t500x500.") } else { url.to_string() }
+}
+
 fn opt(s: &str) -> Option<String> {
     let s = s.trim();
     (!s.is_empty()).then(|| s.to_string())
@@ -106,7 +111,7 @@ fn row(t: &Track, liked: bool) -> TrackRow {
         artist_id: opt(&t.artist_id),
         album: None,
         duration_ms: t.duration * 1000,
-        artwork: opt(&t.artwork).or_else(|| opt(&t.path).filter(|_| false)),
+        artwork: opt(&t.artwork).map(|a| big_art(&a)),
         source: source_of(t),
         liked,
         genre: opt(&t.genre),

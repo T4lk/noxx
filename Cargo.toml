@@ -27,6 +27,10 @@ gpui-kit = "0.12.0"
 anyhow.workspace = true
 flume.workspace = true
 tokio.workspace = true
+# images over http (GPUI ships a null client)
+http_client = { package = "gpui-pre-http-client", version = "=0.3.15" }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli"] }
+futures = "0.3"
 log.workspace = true
 env_logger = "0.11"
 serde.workspace = true

@@ -4,6 +4,7 @@ mod app_state;
 mod assets;
 mod core_backend;
 mod demo;
+mod http;
 mod lyrics;
 mod model;
 mod motion;
@@ -50,6 +51,7 @@ fn main() {
         {
             log::warn!("could not load Inter: {e:#}");
         }
+        cx.set_http_client(http::ImageClient::new());
         gpui_kit::init(cx);
         gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);
         {
