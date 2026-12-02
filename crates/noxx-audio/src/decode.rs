@@ -1,0 +1,431 @@
+//! One decoder thread per track: symphonia demux + decode → stereo f32 (interleaved, source rate) →
+//! lock-free ring buffer read by the audio callback.
+
+use crate::{Input, ReadSeek};
+use rtrb::{Consumer, Producer, RingBuffer};
+use std::io::{Read, Seek, SeekFrom};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+use symphonia::core::audio::{SampleBuffer, SignalSpec};
+use symphonia::core::codecs::{CODEC_TYPE_NULL, CODEC_TYPE_OPUS, Decoder, DecoderOptions};
+use symphonia::core::errors::Error as SymError;
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
+use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
+use symphonia::core::meta::MetadataOptions;
+use symphonia::core::probe::Hint;
+use symphonia::core::units::{Time, TimeBase};
+
+/// Ring size in seconds of source audio.
+pub const RING_SECS: f64 = 1.5;
+pub const NO_EOF: u64 = u64::MAX;
+
+pub fn ring_capacity(src_rate: u32) -> usize {
+    ((src_rate as f64 * RING_SECS) as usize * 2).max(4096)
+}
+
+/// State shared by a decoder thread, the control thread and the audio callback.
+pub struct VoiceShared {
+    /// Generation (bumped by every seek) whose stream has been fully decoded; `NO_EOF` otherwise.
+    pub eof_gen: AtomicU64,
+    /// Seconds as f64 bits; NaN = unknown.
+    pub duration: AtomicU64,
+    pub stop: AtomicBool,
+}
+
+impl VoiceShared {
+    pub fn new() -> Arc<Self> {
+        Arc::new(VoiceShared {
+            eof_gen: AtomicU64::new(NO_EOF),
+            duration: AtomicU64::new(f64::NAN.to_bits()),
+            stop: AtomicBool::new(false),
+        })
+    }
+    pub fn duration(&self) -> Option<f64> {
+        let d = f64::from_bits(self.duration.load(Ordering::Relaxed));
+        if d.is_finite() && d > 0.0 { Some(d) } else { None }
+    }
+    pub fn set_duration(&self, d: f64) {
+        self.duration.store(d.to_bits(), Ordering::Relaxed);
+    }
+    pub fn is_eof(&self, generation: u64) -> bool {
+        self.eof_gen.load(Ordering::Acquire) == generation
+    }
+}
+
+pub enum DecCmd {
+    Seek { pos: f64, prod: Producer<f32>, generation: u64 },
+}
+
+pub enum DecMsg {
+    Ready { cons: Consumer<f32>, src_rate: u32, duration: Option<f64>, seekable: bool },
+    Error(String),
+}
+
+struct StreamSource {
+    inner: Box<dyn ReadSeek>,
+    len: Option<u64>,
+    seekable: bool,
+}
+
+impl Read for StreamSource {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+impl Seek for StreamSource {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+impl MediaSource for StreamSource {
+    fn is_seekable(&self) -> bool {
+        self.seekable
+    }
+    fn byte_len(&self) -> Option<u64> {
+        self.len
+    }
+}
+
+/// Stereo downmix weights for each source channel (Web Audio "speakers" rules: centre and surrounds at
+/// √½, LFE dropped).
+fn downmix_weights(spec: &SignalSpec) -> Vec<(f32, f32)> {
+    use symphonia::core::audio::Channels as C;
+    let n = spec.channels.count();
+    match n {
+        1 => return vec![(1.0, 1.0)],
+        2 => return vec![(1.0, 0.0), (0.0, 1.0)],
+        _ => {}
+    }
+    let h = std::f32::consts::FRAC_1_SQRT_2;
+    let mut w: Vec<(f32, f32)> = spec
+        .channels
+        .iter()
+        .map(|c| {
+            if c == C::FRONT_LEFT || c == C::FRONT_LEFT_WIDE {
+                (1.0, 0.0)
+            } else if c == C::FRONT_RIGHT || c == C::FRONT_RIGHT_WIDE {
+                (0.0, 1.0)
+            } else if c == C::FRONT_CENTRE {
+                (h, h)
+            } else if c == C::LFE1 || c == C::LFE2 {
+                (0.0, 0.0)
+            } else if c == C::SIDE_LEFT || c == C::REAR_LEFT || c == C::FRONT_LEFT_CENTRE || c == C::REAR_LEFT_CENTRE {
+                (h, 0.0)
+            } else if c == C::SIDE_RIGHT || c == C::REAR_RIGHT || c == C::FRONT_RIGHT_CENTRE || c == C::REAR_RIGHT_CENTRE {
+                (0.0, h)
+            } else {
+                (h * 0.5, h * 0.5)
+            }
+        })
+        .collect();
+    if w.len() != n {
+        // channel map without positions: alternate left/right
+        w = (0..n).map(|i| if i % 2 == 0 { (1.0, 0.0) } else { (0.0, 1.0) }).collect();
+    }
+    w
+}
+
+pub fn to_stereo(interleaved: &[f32], weights: &[(f32, f32)], out: &mut Vec<f32>) {
+    out.clear();
+    let ch = weights.len().max(1);
+    for frame in interleaved.chunks_exact(ch) {
+        let (mut l, mut r) = (0.0, 0.0);
+        for (x, (wl, wr)) in frame.iter().zip(weights) {
+            l += x * wl;
+            r += x * wr;
+        }
+        out.push(l);
+        out.push(r);
+    }
+}
+
+pub struct Opened {
+    format: Box<dyn FormatReader>,
+    decoder: Box<dyn Decoder>,
+    track_id: u32,
+    pub src_rate: u32,
+    tb: TimeBase,
+    pub duration: Option<f64>,
+    pub seekable: bool,
+}
+
+pub fn open(input: Input) -> Result<Opened, String> {
+    let mut hint = Hint::new();
+    let (source, seekable): (Box<dyn MediaSource>, bool) = match input {
+        Input::File(path) => {
+            if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+                hint.with_extension(ext);
+            }
+            let f = std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            (Box::new(f), true)
+        }
+        Input::Stream { reader, len, ext_hint, seekable } => {
+            if let Some(ext) = ext_hint.as_deref() {
+                hint.with_extension(ext.trim_start_matches('.'));
+            }
+            (Box::new(StreamSource { inner: reader, len, seekable }), seekable)
+        }
+    };
+    let mss = MediaSourceStream::new(source, MediaSourceStreamOptions { buffer_len: 256 * 1024 });
+    let fmt_opts = FormatOptions { enable_gapless: true, ..Default::default() };
+    let probed = symphonia::default::get_probe()
+        .format(&hint, mss, &fmt_opts, &MetadataOptions::default())
+        .map_err(|e| format!("unsupported or unreadable audio: {e}"))?;
+    let format = probed.format;
+    let track = format
+        .tracks()
+        .iter()
+        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL && t.codec_params.sample_rate.is_some())
+        .or_else(|| format.tracks().iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL))
+        .ok_or_else(|| "no audio track".to_string())?;
+    if track.codec_params.codec == CODEC_TYPE_OPUS {
+        return Err("Opus audio is not supported".into());
+    }
+    let decoder = symphonia::default::get_codecs()
+        .make(&track.codec_params, &DecoderOptions::default())
+        .map_err(|e| format!("unsupported codec: {e}"))?;
+    let src_rate = track.codec_params.sample_rate.ok_or("unknown sample rate")?;
+    let tb = track.codec_params.time_base.unwrap_or(TimeBase::new(1, src_rate));
+    let duration = track.codec_params.n_frames.map(|n| {
+        let t = tb.calc_time(n);
+        t.seconds as f64 + t.frac
+    });
+    let track_id = track.id;
+    Ok(Opened { format, decoder, track_id, src_rate, tb, duration, seekable })
+}
+
+fn ts_of(tb: TimeBase, secs: f64) -> u64 {
+    // ts = secs / (numer / denom)
+    (secs * tb.denom as f64 / tb.numer as f64).max(0.0) as u64
+}
+
+enum Flow {
+    Ok,
+    Cmd(DecCmd),
+    Stop,
+}
+
+struct Run {
+    o: Opened,
+    prod: Producer<f32>,
+    generation: u64,
+    cmds: flume::Receiver<DecCmd>,
+    shared: Arc<VoiceShared>,
+    /// drop decoded audio before this timestamp (accurate seek / start offset)
+    skip_until: u64,
+    sample_buf: Option<SampleBuffer<f32>>,
+    weights: Vec<(f32, f32)>,
+    spec: Option<SignalSpec>,
+    stereo: Vec<f32>,
+}
+
+impl Run {
+    fn push(&mut self, mut data: &[f32]) -> Flow {
+        while !data.is_empty() {
+            if self.shared.stop.load(Ordering::Relaxed) {
+                return Flow::Stop;
+            }
+            if let Ok(cmd) = self.cmds.try_recv() {
+                return Flow::Cmd(cmd);
+            }
+            let free = self.prod.slots() & !1;
+            if free == 0 {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            let k = free.min(data.len());
+            if let Ok(chunk) = self.prod.write_chunk_uninit(k) {
+                chunk.fill_from_iter(data[..k].iter().copied());
+            }
+            data = &data[k..];
+        }
+        Flow::Ok
+    }
+
+    fn seek(&mut self, pos: f64) -> Result<(), String> {
+        if pos <= 0.0 && !self.o.seekable {
+            return Err("stream is not seekable".into());
+        }
+        let seeked = self
+            .o
+            .format
+            .seek(SeekMode::Accurate, SeekTo::Time { time: Time::from(pos.max(0.0)), track_id: Some(self.o.track_id) })
+            .map_err(|e| e.to_string())?;
+        self.o.decoder.reset();
+        self.skip_until = seeked.required_ts;
+        Ok(())
+    }
+
+    /// Decode one packet into the ring. Ok(false) = end of stream.
+    fn step(&mut self) -> Result<Option<Flow>, String> {
+        let packet = match self.o.format.next_packet() {
+            Ok(p) => p,
+            Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+            Err(SymError::ResetRequired) => {
+                self.o.decoder.reset();
+                return Ok(Some(Flow::Ok));
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+        if packet.track_id() != self.o.track_id {
+            return Ok(Some(Flow::Ok));
+        }
+        let ts = packet.ts();
+        let decoded = match self.o.decoder.decode(&packet) {
+            Ok(d) => d,
+            Err(SymError::DecodeError(e)) => {
+                log::debug!("decode error (skipped): {e}");
+                return Ok(Some(Flow::Ok));
+            }
+            Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+        };
+        let spec = *decoded.spec();
+        let frames = decoded.frames();
+        if frames == 0 {
+            return Ok(Some(Flow::Ok));
+        }
+        if self.spec != Some(spec) {
+            self.weights = downmix_weights(&spec);
+            self.spec = Some(spec);
+            self.sample_buf = None;
+        }
+        let need = decoded.capacity() as u64;
+        if self.sample_buf.as_ref().is_none_or(|b| (b.capacity() as u64) < need * spec.channels.count() as u64) {
+            self.sample_buf = Some(SampleBuffer::new(need, spec));
+        }
+        let sb = self.sample_buf.as_mut().unwrap();
+        sb.copy_interleaved_ref(decoded);
+        let ch = spec.channels.count().max(1);
+        let mut samples = sb.samples();
+        // accurate seek: drop the frames before the target
+        if ts + (frames as u64) <= self.skip_until {
+            return Ok(Some(Flow::Ok));
+        }
+        if ts < self.skip_until {
+            let skip = (self.skip_until - ts) as usize;
+            samples = &samples[(skip * ch).min(samples.len())..];
+        }
+        let mut stereo = std::mem::take(&mut self.stereo);
+        to_stereo(samples, &self.weights, &mut stereo);
+        let flow = self.push(&stereo);
+        self.stereo = stereo;
+        Ok(Some(flow))
+    }
+}
+
+/// Decoder thread body. `ready` sends the consumer back once the stream is open.
+pub fn run(
+    input: Input,
+    start_at: f64,
+    cmds: flume::Receiver<DecCmd>,
+    shared: Arc<VoiceShared>,
+    report: impl Fn(DecMsg) + Send + 'static,
+) {
+    let o = match open(input) {
+        Ok(o) => o,
+        Err(e) => {
+            report(DecMsg::Error(e));
+            return;
+        }
+    };
+    let (prod, cons) = RingBuffer::new(ring_capacity(o.src_rate));
+    if let Some(d) = o.duration {
+        shared.set_duration(d);
+    }
+    report(DecMsg::Ready { cons, src_rate: o.src_rate, duration: o.duration, seekable: o.seekable });
+    let tb = o.tb;
+    let mut r = Run {
+        o,
+        prod,
+        generation: 0,
+        cmds,
+        shared,
+        skip_until: 0,
+        sample_buf: None,
+        weights: vec![],
+        spec: None,
+        stereo: Vec::with_capacity(16384),
+    };
+    if start_at > 0.0 {
+        if r.o.seekable {
+            if let Err(e) = r.seek(start_at) {
+                log::warn!("start seek to {start_at:.2}s failed: {e}");
+            }
+        } else {
+            // not seekable: decode and drop up to the start
+            r.skip_until = ts_of(tb, start_at);
+        }
+    }
+    let mut ended = false;
+    loop {
+        if r.shared.stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let flow = if ended {
+            // stay around so a seek back after the end still works
+            match r.cmds.recv_timeout(Duration::from_millis(100)) {
+                Ok(cmd) => Flow::Cmd(cmd),
+                Err(flume::RecvTimeoutError::Timeout) => Flow::Ok,
+                Err(flume::RecvTimeoutError::Disconnected) => Flow::Stop,
+            }
+        } else {
+            match r.step() {
+                Ok(Some(f)) => f,
+                Ok(None) => {
+                    r.shared.eof_gen.store(r.generation, Ordering::Release);
+                    ended = true;
+                    Flow::Ok
+                }
+                Err(e) => {
+                    report(DecMsg::Error(e));
+                    r.shared.eof_gen.store(r.generation, Ordering::Release);
+                    ended = true;
+                    Flow::Ok
+                }
+            }
+        };
+        match flow {
+            Flow::Ok => {}
+            Flow::Stop => return,
+            Flow::Cmd(DecCmd::Seek { pos, prod, generation }) => {
+                r.prod = prod;
+                r.generation = generation;
+                ended = false;
+                if let Err(e) = r.seek(pos) {
+                    log::warn!("seek to {pos:.2}s failed: {e}");
+                    r.shared.eof_gen.store(generation, Ordering::Release);
+                    ended = true;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use symphonia::core::audio::Channels;
+
+    #[test]
+    fn downmixes_to_stereo() {
+        let mono = SignalSpec::new(44100, Channels::FRONT_LEFT);
+        let mut out = vec![];
+        to_stereo(&[0.5, -0.25], &downmix_weights(&mono), &mut out);
+        assert_eq!(out, vec![0.5, 0.5, -0.25, -0.25]);
+        let five_one = SignalSpec::new(
+            48000,
+            Channels::FRONT_LEFT
+                | Channels::FRONT_RIGHT
+                | Channels::FRONT_CENTRE
+                | Channels::LFE1
+                | Channels::REAR_LEFT
+                | Channels::REAR_RIGHT,
+        );
+        to_stereo(&[1.0, 0.0, 1.0, 1.0, 0.0, 1.0], &downmix_weights(&five_one), &mut out);
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        assert!((out[0] - (1.0 + h)).abs() < 1e-6);
+        assert!((out[1] - (h + h)).abs() < 1e-6);
+    }
+}
