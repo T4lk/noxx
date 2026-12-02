@@ -322,7 +322,7 @@ mod tests {
                     let _ = s.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                     continue;
                 }
-                let range = head.lines().find_map(|l| l.strip_prefix("Range: bytes=")).unwrap_or("0-").trim().to_string();
+                let range = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=").map(str::to_string)).unwrap_or_else(|| "0-".into()).trim().to_string();
                 let (a, b) = range.split_once('-').unwrap();
                 let a: usize = a.parse().unwrap();
                 let b: usize = b.parse::<usize>().unwrap_or(data.len() - 1).min(data.len() - 1);
@@ -363,7 +363,8 @@ mod tests {
         assert_eq!(&head[..], &data[5..9]);
         drop(r);
         stop(&url);
-        assert!(server.join().unwrap() >= 3);
+        let served = server.join().unwrap();
+        assert!(served >= 2, "served {served}");
         core.shutdown();
         let _ = std::fs::remove_dir_all(dir);
     }

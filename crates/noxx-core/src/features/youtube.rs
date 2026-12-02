@@ -1259,39 +1259,26 @@ mod tests {
     #[test]
     #[ignore]
     fn youtube_live_resolve_and_proxy() {
-        rt().block_on(async {
-            let yt = Yt::global();
-            for vid in ["kJQP7kiw5Fk", "mqgEYRtWMJU"] {
-                let t = Instant::now();
-                let s = yt.stream(vid, false).await.unwrap();
-                println!("{vid}: {} itag {:?} {} clen {:?} in {}ms", s.method, s.itag, s.mime, s.clen, ms(t));
-                assert!(s.fresh());
-                let t = Instant::now();
-                let url = yt.proxy_url(vid, 0).unwrap();
-                let total = s.clen.unwrap_or(0);
-                let mid = total / 2;
-                let r = yt.http.get(&url).header("Range", format!("bytes={mid}-")).header("Origin", "http://tauri.localhost").send().await.unwrap();
-                assert_eq!(r.status().as_u16(), 206);
-                assert_eq!(r.headers().get("access-control-allow-origin").unwrap(), "*");
-                let body = r.bytes().await.unwrap();
-                println!("{vid}: proxy seek to middle -> {} bytes in {}ms", body.len(), ms(t));
-                assert_eq!(body.len() as u64, total - mid);
-                let t = Instant::now();
-                let mut r = yt.http.get(&url).header("Range", "bytes=0-").send().await.unwrap();
-                let first = r.chunk().await.unwrap().unwrap();
-                println!("{vid}: proxy first bytes in {}ms ({} bytes)", ms(t), first.len());
-                let mut n = first.len() as u64;
-                while let Some(c) = r.chunk().await.unwrap() {
-                    n += c.len() as u64;
-                }
-                println!("{vid}: proxy full {} bytes in {}ms", n, ms(t));
-                assert_eq!(n, total);
-            }
-            // direct googlevideo CORS check
-            let s = yt.stream("kJQP7kiw5Fk", false).await.unwrap();
-            let r = yt.http.get(&s.url).header("Range", "bytes=0-10").header("Origin", "http://tauri.localhost").send().await.unwrap();
-            println!("googlevideo ACAO for Origin http://tauri.localhost: {:?}", r.headers().get("access-control-allow-origin"));
-        });
+        // The localhost proxy is gone: the same range reads go through core.open_stream.
+        use std::io::{Read, Seek, SeekFrom};
+        let dir = std::env::temp_dir().join("noxx-yt-live-stream");
+        let core = crate::Core::start_quiet(crate::Paths::at(dir, false)).unwrap();
+        for vid in ["kJQP7kiw5Fk", "mqgEYRtWMJU"] {
+            let t = Instant::now();
+            let info: crate::TrackInfo = serde_json::from_value::<Track>(json!({ "id": format!("yt:{vid}"), "title": "", "artist": "", "duration": 0, "artwork": "", "url": "", "source": "youtube" })).unwrap().into();
+            let res = core.rt.block_on(core.resolve_stream(&info)).unwrap();
+            println!("{vid}: resolved in {}ms", ms(t));
+            let mut s = core.open_stream(&res).unwrap();
+            let total = s.len.unwrap();
+            let mid = total / 2;
+            let t = Instant::now();
+            s.reader.seek(SeekFrom::Start(mid)).unwrap();
+            let mut rest = Vec::new();
+            s.reader.read_to_end(&mut rest).unwrap();
+            println!("{vid}: seek to middle -> {} bytes in {}ms", rest.len(), ms(t));
+            assert_eq!(rest.len() as u64, total - mid);
+        }
+        core.shutdown();
     }
 
     #[test]

@@ -91,6 +91,7 @@ pub fn find(app_bin: Option<&Path>) -> Option<PathBuf> {
 
 fn command(bin: &Path) -> Command {
     #[allow(unused_mut)]
+    #[allow(unused_mut)]
     let mut c = Command::new(bin);
     #[cfg(windows)]
     {
@@ -236,14 +237,16 @@ mod tests {
     #[test]
     fn youtube_ytdlp_candidates_order() {
         let sep = if cfg!(windows) { ";" } else { ":" };
-        let path = format!("C:/tools{sep}{sep}D:/bin");
+        // Drive letters only make sense on Windows (":" separates PATH entries elsewhere).
+        let (t, d) = if cfg!(windows) { ("C:/tools", "D:/bin") } else { ("/c/tools", "/d/bin") };
+        let path = format!("{t}{sep}{sep}{d}");
         let c = candidates(Some(Path::new("A:/data/bin")), Some("R:/roam"), Some("L:/local"), Some(&path));
         let exe = exe_name();
         assert_eq!(c[0], Path::new("A:/data/bin").join(exe));
         assert_eq!(c[1], Path::new("R:/roam").join("Riff").join("bin").join(exe));
         assert_eq!(c[2], Path::new("L:/local").join("Riff").join("bin").join(exe));
-        assert_eq!(c[3], Path::new("C:/tools").join(exe));
-        assert_eq!(c[4], Path::new("D:/bin").join(exe));
+        assert_eq!(c[3], Path::new(t).join(exe));
+        assert_eq!(c[4], Path::new(d).join(exe));
         assert_eq!(c.len(), 5);
         assert_eq!(candidates(None, None, None, None).len(), 0);
     }
