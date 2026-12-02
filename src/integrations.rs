@@ -264,6 +264,8 @@ impl AppState {
                             cx,
                         );
                         s.integrations.spotify = Some(i);
+                        // The Likes page gets the Spotify Liked songs.
+                        s.load_spotify_likes(true, cx);
                     }
                     Err(e) => s.toast_err(format!("{e:#}"), cx),
                 }
@@ -282,6 +284,7 @@ impl AppState {
                     Ok(i) => {
                         s.integrations.spotify = Some(i);
                         s.toast("Signed out of Spotify", cx);
+                        s.load_spotify_likes(false, cx);
                     }
                     Err(e) => s.toast_err(format!("{e:#}"), cx),
                 }

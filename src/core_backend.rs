@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 mod player;
 mod accounts;
 mod browse;
+mod likes;
 
 pub struct CoreBackend {
     core: Arc<Core>,
@@ -56,6 +57,7 @@ fn source_of(t: &Track) -> Source {
         "" | "soundcloud" => Source::SoundCloud,
         "ytm" | "ytmusic" => Source::YouTubeMusic,
         "local" | "file" => Source::Local,
+        "spotify" => Source::Spotify,
         _ if t.id.starts_with("local:") || !t.path.is_empty() => Source::Local,
         _ if t.id.starts_with("yt:") => Source::YouTube,
         _ => Source::SoundCloud,
@@ -95,6 +97,7 @@ fn track_from_row(r: &TrackRow) -> Track {
         Source::YouTube => "youtube",
         Source::YouTubeMusic => "ytm",
         Source::Local => "local",
+        Source::Spotify => "spotify",
     };
     let id = core_id(&r.key);
     let path = if r.source == Source::Local {
@@ -235,7 +238,7 @@ impl CoreBackend {
             Ok((e, events)) => Some((Arc::new(e), events)),
             Err(e) => {
                 log::error!("audio engine: {e:#}");
-                let _ = tx.send(BackendEvent::Toast(format!("No audio output: {e}")));
+                let _ = tx.send(BackendEvent::ToastError(format!("No audio output: {e}")));
                 None
             }
         };
@@ -292,7 +295,7 @@ impl CoreBackend {
                     CoreEvent::LibraryChanged(_) | CoreEvent::LocalFilesChanged { .. } => {
                         BackendEvent::LibraryChanged
                     }
-                    CoreEvent::ScLikeError(e) => BackendEvent::Toast(e),
+                    CoreEvent::ScLikeError(e) => BackendEvent::ToastError(e),
                     CoreEvent::DownloadProgress(job) => {
                         let state = match job.state {
                             "done" => DownloadState::Done,
@@ -312,7 +315,7 @@ impl CoreBackend {
                         let track = conv.rows(std::slice::from_ref(&job.track)).remove(0);
                         BackendEvent::Download(DownloadRow { track, state })
                     }
-                    CoreEvent::MixesUpdated(Err(e)) => BackendEvent::Toast(format!("Mixes: {e}")),
+                    CoreEvent::MixesUpdated(Err(e)) => BackendEvent::ToastError(format!("Mixes: {e}")),
                     CoreEvent::MixesUpdated(Ok(_)) => BackendEvent::MixesChanged,
                     CoreEvent::DiscordStatus(st) => BackendEvent::Discord((&st).into()),
                     _ => continue,
@@ -393,6 +396,14 @@ impl Backend for CoreBackend {
 
     fn sync_likes(&self) -> Fut<crate::integrations::LikesSync> {
         self.task(accounts::sync_likes(self.core.clone()))
+    }
+
+    fn spotify_likes(&self, refresh: bool) -> Fut<(Vec<TrackRow>, bool)> {
+        let c = self.core.clone();
+        self.task(async move {
+            let r = likes::spotify_likes(c, refresh).await?;
+            Ok((r.rows, r.connected))
+        })
     }
 
     fn likes_synced_at(&self) -> Option<std::time::SystemTime> {

@@ -377,6 +377,7 @@ impl Gen {
             Source::YouTube => format!("yt:{n}"),
             Source::YouTubeMusic => format!("ytm:{n}"),
             Source::Local => format!("local:/music/{n}.mp3"),
+            Source::Spotify => format!("sp:{n}"),
         };
         let url = match source {
             Source::SoundCloud => Some(format!(
@@ -387,7 +388,7 @@ impl Gen {
             Source::YouTube | Source::YouTubeMusic => {
                 Some(format!("https://music.youtube.com/watch?v=demo{n}"))
             }
-            Source::Local => None,
+            Source::Local | Source::Spotify => None,
         };
         TrackRow {
             key,
@@ -634,6 +635,7 @@ impl Backend for DemoBackend {
             history: st.history.clone(),
             downloads: st.downloads.clone(),
             local_files: g.tracks(9000, 40, Source::Local),
+            like_info: Default::default(),
         })
     }
 

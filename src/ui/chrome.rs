@@ -82,6 +82,7 @@ pub fn source_icon(s: Source) -> IconName {
         Source::SoundCloud => IconName::Cloud,
         Source::YouTube | Source::YouTubeMusic => IconName::CirclePlay,
         Source::Local => IconName::Folder,
+        Source::Spotify => IconName::Heart,
     }
 }
 

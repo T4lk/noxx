@@ -216,11 +216,13 @@ impl LibraryApi {
     }
 
     /// Local heart. SoundCloud tracks are also liked / unliked on SoundCloud in the background
-    /// (then `LibraryChanged`, or `ScLikeError`). Returns the new state.
+    /// (then `LibraryChanged`; when SoundCloud refuses, the local heart is put back, then
+    /// `LibraryChanged` and `ScLikeError`). Returns the new state.
     pub fn toggle_favorite(&self, track: Track) -> bool {
         let core = &self.0;
         let id = track.id.clone();
         let from_sc = track.source.is_empty() || track.source == "soundcloud";
+        let undo = track.clone();
         let on = core.lib.lock().unwrap().toggle_favorite(track);
         core.events.emit(CoreEvent::LibraryChanged(None));
         if from_sc && core.sc.is_logged_in() && id.bytes().all(|b| b.is_ascii_digit()) {
@@ -232,6 +234,14 @@ impl LibraryApi {
                         c.events.emit(CoreEvent::LibraryChanged(None));
                     }
                     Err(e) => {
+                        // Roll back: noxx and SoundCloud stay in step.
+                        {
+                            let mut lib = c.lib.lock().unwrap();
+                            if lib.is_favorite(&id) == on {
+                                lib.toggle_favorite(undo);
+                            }
+                        }
+                        c.events.emit(CoreEvent::LibraryChanged(None));
                         let what = if on { "like" } else { "unlike" };
                         c.events.emit(CoreEvent::ScLikeError(format!("Couldn't {what} it on SoundCloud: {e}")));
                     }

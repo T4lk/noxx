@@ -763,12 +763,13 @@ impl NoxxApp {
                 );
             let el = if t.leaving {
                 body.with_animation(("toast-out", t.id), motion::anim(motion::FADE_MS), |d, t| {
-                    d.opacity(1.0 - t).mt(px(6.0 * t))
+                    // An offset, not a margin: the other toasts keep their places.
+                    d.relative().opacity(1.0 - t).top(px(6.0 * t))
                 })
                 .into_any_element()
             } else {
                 body.with_animation(("toast-in", t.id), motion::anim(motion::FADE_MS), |d, t| {
-                    d.opacity(t).mt(px(10.0 * (1.0 - t)))
+                    d.relative().opacity(t).top(px(10.0 * (1.0 - t)))
                 })
                 .into_any_element()
             };

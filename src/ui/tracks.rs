@@ -17,7 +17,8 @@ use gpui_kit::*;
 pub fn tracks_of<'a>(st: &'a AppState, src: &ListSrc) -> &'a [TrackRow] {
     let lib = st.library.ready();
     match src {
-        ListSrc::Likes => lib.map(|l| l.likes.as_slice()).unwrap_or(&[]),
+        // The combined Likes (noxx, SoundCloud, Spotify) under the picked source chip.
+        ListSrc::Likes => st.likes_page.view.as_slice(),
         ListSrc::History => lib.map(|l| l.history.as_slice()).unwrap_or(&[]),
         ListSrc::Files => lib.map(|l| l.local_files.as_slice()).unwrap_or(&[]),
         ListSrc::Search => match &st.search {
@@ -42,6 +43,8 @@ pub fn tracks_of<'a>(st: &'a AppState, src: &ListSrc) -> &'a [TrackRow] {
 pub struct RowOpts {
     /// Hide the small heart (the Likes list: every row is liked).
     pub hide_fav: bool,
+    /// Small badges naming the services a song is liked on (the Likes list).
+    pub like_badges: bool,
 }
 
 impl NoxxApp {
@@ -87,6 +90,11 @@ impl NoxxApp {
         let playing = st.player.current.as_ref().is_some_and(|c| c.key == t.key);
         let is_playing = playing && st.player.playing;
         let liked = st.is_liked(&t.key);
+        let badges: Vec<crate::model::LikeSource> = if opts.like_badges {
+            st.likes_page.badges.get(&t.key).cloned().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let id = SharedString::from(format!("tr-{:?}-{ix}", std::mem::discriminant(src)));
         let src2 = src.clone();
         let src3 = src.clone();
@@ -197,6 +205,7 @@ impl NoxxApp {
                         ),
                     ),
             )
+            .children((!badges.is_empty()).then(|| like_badges(&badges)))
             .child(actions)
             .when(liked && !opts.hide_fav, |d| d.child(icon(IconName::Heart, 13.0, c(ACCENT))))
             .child(
@@ -264,6 +273,28 @@ impl NoxxApp {
             .map(|(i, t)| self.track_row(t, i, &src, opts, cx))
             .collect()
     }
+}
+
+/// The Likes list's service badges ("noxx", "SoundCloud", "Spotify").
+fn like_badges(sources: &[crate::model::LikeSource]) -> AnyElement {
+    div()
+        .flex()
+        .flex_none()
+        .gap(px(4.0))
+        .children(sources.iter().map(|s| {
+            div()
+                .h(px(18.0))
+                .px(px(6.0))
+                .flex()
+                .items_center()
+                .rounded(rx(5.0))
+                .bg(c(TEXT).opacity(0.07))
+                .text_size(tx(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(c(DIM))
+                .child(s.label())
+        }))
+        .into_any_element()
 }
 
 #[allow(dead_code)]

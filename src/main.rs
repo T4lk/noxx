@@ -6,6 +6,7 @@ mod core_backend;
 mod demo;
 mod http;
 mod integrations;
+mod likes;
 mod lyrics;
 mod model;
 mod motion;

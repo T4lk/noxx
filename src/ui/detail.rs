@@ -95,10 +95,11 @@ impl NoxxApp {
             return self.page_view(PageKey::Playlist(id.to_string()), lay, window, cx);
         }
         let st = self.state.read(cx);
-        let likes = st.likes();
+        // The same combined list as the Likes page (under its source chip).
+        let likes = &st.likes_page.view;
         let total: u64 = likes.iter().map(|t| t.duration_ms).sum();
         let n = likes.len();
-        let synced = st.account.signed_in;
+        let synced = crate::likes::synced_text(st.account.signed_in, st.likes_page.spotify_connected);
         let actions = self.play_buttons("lk", ListSrc::Likes, cx);
         let hero = self.hero(
             Hero {
@@ -109,7 +110,7 @@ impl NoxxApp {
                     "{} · {} · {}",
                     plural(n, "song", "songs"),
                     fmt_total(total),
-                    if synced { "synced with SoundCloud" } else { "saved in noxx" }
+                    synced
                 ),
                 description: None,
             },
@@ -118,7 +119,7 @@ impl NoxxApp {
         let body = if n == 0 {
             empty_state(IconName::Heart, "No liked songs yet", Some("Tap the heart on any song.".into()))
         } else {
-            self.track_list(ListSrc::Likes, RowOpts { hide_fav: true }, cx)
+            self.track_list(ListSrc::Likes, RowOpts { hide_fav: true, like_badges: true }, cx)
         };
         div().size_full().flex().flex_col().child(hero).child(body).into_any_element()
     }
