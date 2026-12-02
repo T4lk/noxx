@@ -30,11 +30,14 @@ pub(crate) struct TrayState {
     pub playing: bool,
     pub window_visible: bool,
     pub tooltip: String,
+    /// The main window (Windows): the menu reads its real state when it opens, so a
+    /// minimized window offers "Show noxx".
+    pub main_hwnd: Option<isize>,
 }
 
 impl Default for TrayState {
     fn default() -> Self {
-        Self { playing: false, window_visible: true, tooltip: super::APP_NAME.into() }
+        Self { playing: false, window_visible: true, tooltip: super::APP_NAME.into(), main_hwnd: None }
     }
 }
 
@@ -67,9 +70,18 @@ impl Tray {
         Ok(Self { state, imp })
     }
 
+    /// Applies `f` and refreshes the icon when something changed (playback state is pushed
+    /// every few seconds while playing).
     fn update(&self, f: impl FnOnce(&mut TrayState)) {
-        f(&mut self.state.lock().unwrap_or_else(|e| e.into_inner()));
-        self.imp.refresh();
+        let changed = {
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let before = (s.playing, s.window_visible, s.tooltip.clone(), s.main_hwnd);
+            f(&mut s);
+            before != (s.playing, s.window_visible, s.tooltip.clone(), s.main_hwnd)
+        };
+        if changed {
+            self.imp.refresh();
+        }
     }
 
     pub fn set_playing(&self, playing: bool) {
@@ -82,6 +94,10 @@ impl Tray {
 
     pub fn set_tooltip(&self, tip: &str) {
         self.update(|s| s.tooltip = tip.to_string());
+    }
+
+    pub fn set_main_window(&self, hwnd: Option<isize>) {
+        self.update(|s| s.main_hwnd = hwnd);
     }
 }
 
@@ -98,7 +114,7 @@ mod platform {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos,
         GetMessageW, HICON, IDI_APPLICATION, LoadIconW, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
-        RegisterWindowMessageW, SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE,
+        RegisterWindowMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE,
         WM_DESTROY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW,
     };
 
@@ -143,9 +159,12 @@ mod platform {
     }
 
     fn show_menu(hwnd: HWND) {
-        let Some((state, on_action)) = with_ctx(|c| (c.state.lock().unwrap_or_else(|e| e.into_inner()).clone(), c.on_action.clone())) else {
+        let Some((mut state, on_action)) = with_ctx(|c| (c.state.lock().unwrap_or_else(|e| e.into_inner()).clone(), c.on_action.clone())) else {
             return;
         };
+        if let Some(main) = state.main_hwnd {
+            state.window_visible = super::super::window::is_visible(main) && !super::super::window::is_minimized(main);
+        }
         let h = unsafe { CreatePopupMenu() };
         let mut ids = Vec::new();
         for item in menu_items(&state) {
@@ -281,7 +300,13 @@ mod platform {
 
     impl Drop for Imp {
         fn drop(&mut self) {
-            unsafe { PostMessageW(self.hwnd as HWND, WM_CLOSE, 0, 0) };
+            // Synchronous: on quit the process ends right after, and an icon whose
+            // NIM_DELETE never ran stays in the tray until the mouse passes over it.
+            let mut res = 0usize;
+            let sent = unsafe { SendMessageTimeoutW(self.hwnd as HWND, WM_CLOSE, 0, 0, SMTO_ABORTIFHUNG, 1000, &mut res) };
+            if sent == 0 {
+                unsafe { PostMessageW(self.hwnd as HWND, WM_CLOSE, 0, 0) };
+            }
         }
     }
 }
