@@ -22,6 +22,7 @@ mod output;
 mod render;
 mod voice;
 
+pub use decode::{FirstAudio, first_audio};
 pub use dsp::{AudioFx, DspSettings, HqSettings, Preset, Tone, builtin_presets};
 
 use decode::{DecCmd, DecMsg, VoiceShared};
@@ -132,8 +133,10 @@ pub fn volume_gain(slider: f32) -> f32 {
 }
 
 enum Cmd {
-    Load { id: TrackId, input: Input, start_at: f64, autoplay: bool },
+    Load { id: TrackId, input: Input, start_at: f64, stream_start: f64, autoplay: bool },
     Preload { id: TrackId, input: Input },
+    Prepare { id: TrackId, start_at: f64, autoplay: bool },
+    ClearNext,
     Play,
     Pause,
     Toggle,
@@ -228,12 +231,32 @@ impl Engine {
     /// If `id` is the preloaded track and `start_at` is zero, the preloaded decoder is used and `input`
     /// is dropped.
     pub fn load(&self, id: TrackId, input: Input, start_at: Duration, autoplay: bool) {
-        self.send(Cmd::Load { id, input, start_at: start_at.as_secs_f64(), autoplay });
+        self.load_from(id, input, start_at, Duration::ZERO, autoplay);
+    }
+
+    /// `load` for a stream that doesn't start at the beginning of the song: a non-seekable
+    /// stream reopened at `stream_start` (an HLS segment boundary), whose own timestamps begin
+    /// at 0 there. Audio before `start_at` is decoded and dropped; positions count from the song's start.
+    pub fn load_from(&self, id: TrackId, input: Input, start_at: Duration, stream_start: Duration, autoplay: bool) {
+        let stream_start = stream_start.min(start_at).as_secs_f64();
+        self.send(Cmd::Load { id, input, start_at: start_at.as_secs_f64(), stream_start, autoplay });
     }
 
     /// Open and pre-buffer the next track; the engine crossfades / hands over to it by itself.
     pub fn preload(&self, id: TrackId, input: Input) {
         self.send(Cmd::Preload { id, input });
+    }
+
+    /// `id` is about to be `load`ed (its stream is still being resolved): fade out what plays now,
+    /// drop the preloaded track and report `Buffering` (or `Paused`) until the load arrives. Play and
+    /// pause in between apply to it; the `autoplay` of the `load` that follows is ignored.
+    pub fn prepare(&self, id: TrackId, start_at: Duration, autoplay: bool) {
+        self.send(Cmd::Prepare { id, start_at: start_at.as_secs_f64(), autoplay });
+    }
+
+    /// Forgets the preloaded track (the queue changed), so the engine won't advance into it.
+    pub fn clear_next(&self) {
+        self.send(Cmd::ClearNext);
     }
 
     pub fn play(&self) {
@@ -431,7 +454,7 @@ impl Control {
         }
     }
 
-    fn spawn_decoder(&mut self, id: TrackId, input: Input, start_at: f64) -> u64 {
+    fn spawn_decoder(&mut self, id: TrackId, input: Input, start_at: f64, stream_start: f64) -> u64 {
         let uid = self.next_uid;
         self.next_uid += 1;
         let shared = VoiceShared::new();
@@ -439,7 +462,7 @@ impl Control {
         let tx = self.tx.clone();
         let sh = shared.clone();
         let spawned = std::thread::Builder::new().name(format!("noxx-decode-{uid}")).spawn(move || {
-            decode::run(input, start_at, crx, sh, move |msg| {
+            decode::run(input, start_at, stream_start, crx, sh, move |msg| {
                 let _ = tx.send(Msg::Dec { uid, msg });
             })
         });
@@ -470,8 +493,33 @@ impl Control {
 
     fn command(&mut self, c: Cmd) {
         match c {
-            Cmd::Load { id, input, start_at, autoplay } => {
+            Cmd::Load { id, input, start_at, stream_start, mut autoplay } => {
+                // A `prepare` for this id: play/pause since then win.
+                let mut seek_after = None;
+                if let Some(p) = self.pending.as_ref().filter(|p| p.uid == 0 && p.id == id) {
+                    autoplay = p.autoplay;
+                    seek_after = p.seek_after;
+                }
                 self.cancel_pending();
+                // The preloaded track, still opening: it becomes the current one.
+                if start_at <= 0.0 && self.pending_next.is_some_and(|(_, nid)| nid == id) {
+                    drop(input);
+                    let (uid, _) = self.pending_next.take().unwrap();
+                    {
+                        let mut r = self.renderer.lock();
+                        r.replace_current(None);
+                        r.set_next(None);
+                        if autoplay {
+                            r.play();
+                        } else {
+                            r.pause(None);
+                        }
+                    }
+                    self.pending = Some(Pending { uid, id, autoplay, seek_after });
+                    self.status.set_pos(0.0);
+                    self.status.set_dur(self.hints.get(&id).copied());
+                    return;
+                }
                 let reuse = start_at <= 0.0 && self.renderer.lock().next.as_ref().is_some_and(|v| v.id == id);
                 if reuse {
                     drop(input);
@@ -496,15 +544,37 @@ impl Control {
                         r.pause(None);
                     }
                 }
-                let uid = self.spawn_decoder(id, input, start_at);
-                self.pending = Some(Pending { uid, id, autoplay, seek_after: None });
+                let uid = self.spawn_decoder(id, input, start_at, stream_start);
+                self.pending = Some(Pending { uid, id, autoplay, seek_after });
                 self.status.set_pos(start_at);
                 self.status.set_dur(self.hints.get(&id).copied());
+            }
+            Cmd::Prepare { id, start_at, autoplay } => {
+                self.cancel_pending();
+                self.cancel_pending_next();
+                {
+                    let mut r = self.renderer.lock();
+                    r.replace_current(None);
+                    r.set_next(None);
+                    if autoplay {
+                        r.play();
+                    } else {
+                        r.pause(None);
+                    }
+                }
+                // uid 0: no decoder yet (real voices start at 1).
+                self.pending = Some(Pending { uid: 0, id, autoplay, seek_after: None });
+                self.status.set_pos(start_at);
+                self.status.set_dur(self.hints.get(&id).copied());
+            }
+            Cmd::ClearNext => {
+                self.cancel_pending_next();
+                self.renderer.lock().set_next(None);
             }
             Cmd::Preload { id, input } => {
                 self.cancel_pending_next();
                 self.renderer.lock().set_next(None);
-                let uid = self.spawn_decoder(id, input, 0.0);
+                let uid = self.spawn_decoder(id, input, 0.0, 0.0);
                 self.pending_next = Some((uid, id));
             }
             Cmd::Play => {
