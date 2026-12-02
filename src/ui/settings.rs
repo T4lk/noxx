@@ -970,13 +970,16 @@ impl NoxxApp {
             self.toggle_row("ly-karaoke", "Karaoke sweep", None, |p| p.lyrics_karaoke, |p, v| p.lyrics_karaoke = v, cx),
             self.toggle_row("ly-scroll", "Auto-scroll lyrics", None, |p| p.lyrics_autoscroll, |p, v| p.lyrics_autoscroll = v, cx),
         ];
-        let fx = vec![
+        let mut fx = vec![
             self.toggle_row("mesh", "Background mesh gradient", None, |p| p.mesh, |p, v| p.mesh = v, cx),
             self.toggle_row("mesh-follow", "Mesh follows theme intensity", None, |p| p.mesh_follow, |p, v| p.mesh_follow = v, cx),
             self.toggle_row("mesh-cover", "Mesh colour from the current cover", None, |p| p.mesh_cover, |p, v| p.mesh_cover = v, cx),
             self.toggle_row("ui-alpha-auto", "Lower interface opacity for backgrounds", None, |p| p.ui_alpha_auto, |p, v| p.ui_alpha_auto = v, cx),
             self.toggle_row("clip-fx", "Clip effects to panels", None, |p| p.clip_fx, |p, v| p.clip_fx = v, cx),
         ];
+        // W5: mesh brightness and Configure (glow.rs `mesh_rows`), under the mesh toggles.
+        let mesh = self.mesh_rows(cx);
+        fx.splice(3..3, mesh);
         vec![
             self.group("Home and search", feed),
             self.group("System", system),

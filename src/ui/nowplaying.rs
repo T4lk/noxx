@@ -36,7 +36,6 @@ impl NoxxApp {
         let art = (lay.body_h - 230.0).clamp(180.0, col_w);
 
         let banner = self.glow.banner.clone().filter(|_| p.banners);
-        let glow_on = p.np_glow && self.glow.image.is_some();
         let bg = banner.map(|b| {
             div()
                 .absolute()
@@ -50,20 +49,19 @@ impl NoxxApp {
                     linear_color_stop(c(PANEL), 0.92),
                 )))
         });
-        // The glow: the darkened, blurred cover spread behind the cover.
-        let glow = self.glow.image.clone().filter(|_| glow_on).map(|g| {
-            let k = p.np_glow_intensity / 100.0;
-            div()
-                .absolute()
-                .left(px(-art * 0.15))
-                .top(px(-art * 0.15))
-                .size(px(art * 1.3))
-                .rounded(rx(art))
-                .overflow_hidden()
-                .opacity(0.85 * k)
-                .child(img(g).size_full().object_fit(ObjectFit::Fill))
-        });
-
+        // The glow (nowplaying.js:453-536): two music-reactive orbs in the cover's
+        // colours, on a small canvas stretched over the whole page, centred on the cover.
+        let host = self.cell("np-host");
+        let cover_cell = self.cell("np-cover");
+        let (hb, cb) = (host.get(), cover_cell.get());
+        let (hw, hh) = (f32::from(hb.size.width), f32::from(hb.size.height));
+        let cover_rect = (
+            f32::from(cb.origin.x - hb.origin.x),
+            f32::from(cb.origin.y - hb.origin.y),
+            f32::from(cb.size.width),
+            f32::from(cb.size.height),
+        );
+        let glow = if hw > 0.0 && cover_rect.2 > 0.0 { self.orb_layer("page", hw, hh, cover_rect, window, cx) } else { None };
         let t_like = t.clone();
         let like = self
             .icon_btn("np-like", IconName::Heart, 38.0, 19.0, liked, cx)
@@ -91,7 +89,7 @@ impl NoxxApp {
                 div()
                     .relative()
                     .size(px(art))
-                    .children(glow)
+                    .child(super::widgets::probe(&cover_cell))
                     .child(
                         div()
                             .absolute()
@@ -224,7 +222,9 @@ impl NoxxApp {
         div()
             .size_full()
             .relative()
+            .child(super::widgets::probe(&host))
             .children(bg)
+            .children(glow)
             .child(
                 div()
                     .id("np-page")

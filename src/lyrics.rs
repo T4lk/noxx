@@ -112,6 +112,68 @@ pub fn fmt_offset(ms: i64) -> String {
     }
 }
 
+/// lyrics.js:33-41 `EASES`: the "Lyrics animation" curves.
+pub fn lyric_ease(e: crate::model::LyricsEase, t: f32) -> f32 {
+    use crate::model::LyricsEase::*;
+    let t = t.clamp(0.0, 1.0);
+    match e {
+        InOut => {
+            if t < 0.5 {
+                4.0 * t * t * t
+            } else {
+                1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+            }
+        }
+        Quad => {
+            if t < 0.5 {
+                2.0 * t * t
+            } else {
+                1.0 - (-2.0 * t + 2.0).powi(2) / 2.0
+            }
+        }
+        Sine => -((std::f32::consts::PI * t).cos() - 1.0) / 2.0,
+        OutQuart => 1.0 - (1.0 - t).powi(4),
+        OutSine => (t * std::f32::consts::PI / 2.0).sin(),
+        Expo => {
+            if t >= 1.0 {
+                1.0
+            } else {
+                1.0 - 2f32.powf(-10.0 * t)
+            }
+        }
+        Linear => t,
+    }
+}
+
+/// The 200 ms cap on UI transitions over Tauri's longest lyric motion (the 750 ms
+/// autoscroll ceiling): every Tauri lyric duration is scaled by this.
+const LYRIC_SCALE: f32 = 200.0 / 750.0;
+
+/// Line opacity / scale / colour transition (lyrics.css:3 `--lyric-duration:
+/// calc(.45s / speed)`), scaled under the 200 ms cap like the autoscroll so the two
+/// keep Tauri's proportions.
+pub fn line_ms(speed: f32) -> u64 {
+    ((450.0 * LYRIC_SCALE / speed.max(0.1)).round() as u64).min(200)
+}
+
+/// Autoscroll length for a jump of `delta` px (lyrics.js:396: `max(120,
+/// clamp(|Δ|·1.2, 420, 750) / speed)` ms), scaled under the 200 ms cap.
+pub fn scroll_ms(delta: f32, speed: f32) -> u64 {
+    let tauri = ((delta.abs() * 1.2).clamp(420.0, 750.0) / speed.max(0.1)).max(120.0);
+    ((tauri * LYRIC_SCALE).round() as u64).clamp(1, 200)
+}
+
+/// lyrics.css:79-86 gradient sweep: `linear-gradient(90deg, on-surface A, dim B)` with
+/// `fw = feather/100`, `B = k·(1+fw)`, `A = B − fw`, sampled at a character centred at
+/// `u` (0..1 of the line): 1 lit, 0 dim, a ramp inside the feather.
+pub fn sweep_t(u: f32, k: f32, fw: f32) -> f32 {
+    let b = k * (1.0 + fw);
+    if fw <= 1e-4 {
+        return if u <= b { 1.0 } else { 0.0 };
+    }
+    ((b - u) / fw).clamp(0.0, 1.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,5 +267,47 @@ mod tests {
         assert_eq!(fmt_offset(-500), "-0.50 s");
         assert_eq!(line_opacity(0), 1.0);
         assert_eq!(line_opacity(9), 0.22);
+    }
+
+    #[test]
+    fn eases_match_lyrics_js() {
+        use crate::model::LyricsEase::*;
+        for e in [InOut, Quad, Sine, OutQuart, OutSine, Expo, Linear] {
+            assert!(lyric_ease(e, 0.0).abs() < 1e-3, "{e:?}");
+            assert!((lyric_ease(e, 1.0) - 1.0).abs() < 1e-6, "{e:?}");
+        }
+        assert!((lyric_ease(InOut, 0.25) - 4.0 * 0.25f32.powi(3)).abs() < 1e-6);
+        assert!((lyric_ease(Quad, 0.75) - (1.0 - 0.5f32.powi(2) / 2.0)).abs() < 1e-6);
+        assert!((lyric_ease(Sine, 0.5) - 0.5).abs() < 1e-6);
+        assert!((lyric_ease(OutQuart, 0.5) - (1.0 - 0.5f32.powi(4))).abs() < 1e-6);
+        assert!((lyric_ease(Expo, 0.5) - (1.0 - 2f32.powf(-5.0))).abs() < 1e-6);
+        assert_eq!(lyric_ease(Linear, 0.3), 0.3);
+    }
+
+    #[test]
+    fn lyric_durations_keep_tauri_proportions_under_200_ms() {
+        assert_eq!(line_ms(1.0), 120);
+        assert_eq!(line_ms(2.0), 60);
+        assert_eq!(line_ms(0.5), 200);
+        // Short jumps take the 420 ms floor, long ones the 750 ms ceiling.
+        assert_eq!(scroll_ms(10.0, 1.0), 112);
+        assert_eq!(scroll_ms(5000.0, 1.0), 200);
+        assert_eq!(scroll_ms(5000.0, 0.5), 200);
+        // Fast: the 120 ms floor.
+        assert_eq!(scroll_ms(10.0, 10.0), 32);
+    }
+
+    #[test]
+    fn sweep_gradient_feathers() {
+        // No feather: a hard edge at k.
+        assert_eq!(sweep_t(0.4, 0.5, 0.0), 1.0);
+        assert_eq!(sweep_t(0.6, 0.5, 0.0), 0.0);
+        // Feather .2 at k = .5: B = .6, A = .4.
+        assert_eq!(sweep_t(0.3, 0.5, 0.2), 1.0);
+        assert!((sweep_t(0.5, 0.5, 0.2) - 0.5).abs() < 1e-5);
+        assert_eq!(sweep_t(0.7, 0.5, 0.2), 0.0);
+        // k = 1 lights the whole line; k = 0 none of it.
+        assert_eq!(sweep_t(0.99, 1.0, 0.2), 1.0);
+        assert_eq!(sweep_t(0.01, 0.0, 0.2), 0.0);
     }
 }

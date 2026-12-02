@@ -254,6 +254,8 @@ pub struct LookPrefs {
     pub mesh_brightness: u32,
     pub mesh_follow: bool,
     pub mesh_cover: bool,
+    /// Mesh gradient "Configure" (themes.js:25, :100-103).
+    pub mesh_cfg: MeshCfg,
     pub highlight: bool,
     /// 80–130
     pub font_scale: u32,
@@ -302,6 +304,7 @@ impl Default for LookPrefs {
             mesh_brightness: 100,
             mesh_follow: true,
             mesh_cover: false,
+            mesh_cfg: MeshCfg::default(),
             highlight: true,
             font_scale: 100,
             font: "google".into(),
@@ -329,6 +332,37 @@ impl Default for LookPrefs {
             noxx_layout: "minimal".into(),
             custom_tokens: HashMap::new(),
         }
+    }
+}
+
+/// A mesh gradient centre in percent of the window (themes.js `meshCfg.p1` / `p2`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MeshPoint {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Default for MeshPoint {
+    fn default() -> Self {
+        MeshPoint { x: 20.0, y: 0.0 }
+    }
+}
+
+/// themes.js `meshCfg`: the two draggable centres, the float speed (0 = static … 100)
+/// and the blur (0–60 px). Defaults `{ p1: {20, 0}, p2: {85, 5}, speed: 0, blur: 0 }`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MeshCfg {
+    pub p1: MeshPoint,
+    pub p2: MeshPoint,
+    pub speed: f32,
+    pub blur: f32,
+}
+
+impl Default for MeshCfg {
+    fn default() -> Self {
+        MeshCfg { p1: MeshPoint { x: 20.0, y: 0.0 }, p2: MeshPoint { x: 85.0, y: 5.0 }, speed: 0.0, blur: 0.0 }
     }
 }
 

@@ -762,6 +762,10 @@ pub struct Prefs {
     pub mesh: bool,
     pub mesh_follow: bool,
     pub mesh_cover: bool,
+    /// Theme › Mesh gradient brightness, 0–100 (themes.js `meshBrightness`).
+    pub mesh_brightness: f32,
+    /// Mesh › Configure: the two centres, float speed and blur (themes.js `meshCfg`).
+    pub mesh_cfg: noxx_core::prefs::MeshCfg,
     // Banners
     pub banners: bool,
     pub track_banners: bool,
@@ -895,6 +899,8 @@ impl Default for Prefs {
             mesh: false,
             mesh_follow: true,
             mesh_cover: false,
+            mesh_brightness: 100.0,
+            mesh_cfg: noxx_core::prefs::MeshCfg::default(),
             banners: true,
             track_banners: true,
             banner_media: None,

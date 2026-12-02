@@ -2,7 +2,7 @@
 //! Stations, Your artists and Song radio.
 
 use super::home::{card_w, per_row};
-use super::widgets::{Kind, cover, page_title, soft_shadow, tip};
+use super::widgets::{Kind, cover, page_title, tip};
 use super::{Cmd, Layout, NoxxApp};
 use crate::app_state::Load;
 use crate::assets::icon;
@@ -23,6 +23,28 @@ pub fn flow_look(d: usize) -> (f32, f32) {
         0 => (1.0, 1.0),
         1 | 2 => (0.72, 0.6),
         _ => (0.5, 0.0),
+    }
+}
+
+/// My Wave card size: discover.css:50 `--wave-card: clamp(170px, 26vh, 290px)`.
+pub fn wave_card_size(vh: f32) -> f32 {
+    (vh * 0.26).clamp(170.0, 290.0)
+}
+
+/// A coverflow card's look at continuous distance `d` from the focused one
+/// (discover.css:60-88): focused scale 1; near (within 2) scale .72, opacity .6 and
+/// `blur(4px)`; further scale .5, opacity 0. Returns (scale, opacity, blur 0..1),
+/// eased linearly between the steps as the 200 ms transitions do mid-slide.
+pub fn wave_look(d: f32) -> (f32, f32, f32) {
+    let d = d.abs();
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t.clamp(0.0, 1.0);
+    if d <= 1.0 {
+        (lerp(1.0, 0.72, d), lerp(1.0, 0.6, d), d)
+    } else if d <= 2.0 {
+        (0.72, 0.6, 1.0)
+    } else {
+        let t = d - 2.0;
+        (lerp(0.72, 0.5, t), lerp(0.6, 0.0, t), 1.0)
     }
 }
 
@@ -128,7 +150,8 @@ impl NoxxApp {
     fn wave_card(&mut self, wave: &[TrackRow], basis: &str, cw: f32, body_h: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let n = wave.len();
         let focus = self.wave_focus.min(n.saturating_sub(1));
-        let card = (body_h * 0.32).clamp(150.0, 250.0);
+        let _ = body_h;
+        let card = wave_card_size(f32::from(window.viewport_size().height));
         let refresh = self
             .icon_btn("wave-refresh", IconName::RefreshCw, 34.0, 16.0, false, cx)
             .tooltip(tip("New songs"))
@@ -145,7 +168,7 @@ impl NoxxApp {
             .id("wave-flow")
             .relative()
             .w_full()
-            .h(px(card + 8.0))
+            .h(px(card + 40.0))
             .overflow_hidden()
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
                 let d = ev.delta.pixel_delta(gpui_kit::px(20.0));
@@ -178,49 +201,60 @@ impl NoxxApp {
         for i in order {
             let t = &wave[i];
             let d = i as f32 - pos;
-            let (s, o, shift) = super::covers::flow_at(d);
+            let (s, o, blur) = wave_look(d);
             if o <= 0.01 {
                 continue;
             }
             let size = card * s;
-            let x = center + shift * card * d.signum() - size / 2.0;
-            let y = (card - size) / 2.0;
+            // A flex row with a 24 px gap (discover.css:31-38): centres a card + 24 apart;
+            // the scale does not move them.
+            let x = center + d * (card + 24.0) - size / 2.0;
+            let y = 8.0 + (card - size) / 2.0;
             let wave_list = wave.to_vec();
             let is_focus = i == focus;
+            // `.near { filter: blur(4px) }`: a blurred copy faded in over the cover.
+            let blurred = if blur > 0.01 { t.artwork.as_deref().and_then(|a| self.wave_blur(a, card, window, cx)) } else { None };
             let el = div()
                 .id(SharedString::from(format!("wave-{i}")))
                 .absolute()
                 .left(px(x))
                 .top(px(y))
                 .size(px(size))
-                .rounded(rx(16.0))
-                .shadow(soft_shadow())
+                .rounded(rx(28.0 * s))
+                .shadow(vec![BoxShadow {
+                    color: ca(0x00000077),
+                    offset: point(gpui_kit::px(0.0), gpui_kit::px(16.0 * s)),
+                    blur_radius: gpui_kit::px(40.0 * s),
+                    spread_radius: gpui_kit::px(0.0),
+                    inset: false,
+                }])
+                .opacity(o)
                 .cursor_pointer()
-                .child(cover(t.artwork.as_deref(), size, 16.0))
-                // A veil reads better than opacity over images (riff also blurs these).
-                .when(o < 0.999, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size_full()
-                            .rounded(rx(16.0))
-                            .bg(c(RAISED).opacity(1.0 - o)),
-                    )
-                })
-                // The round play button that rises on the focused card's hover (discover.css .dc-play).
+                .child(cover(t.artwork.as_deref(), size, 28.0 * s))
+                .children(blurred.map(|b| {
+                    img(b).absolute().top_0().left_0().size_full().rounded(rx(28.0 * s)).object_fit(ObjectFit::Cover).opacity(blur)
+                }))
+                // The round play button on the focused card's hover (discover.css .dc-play):
+                // opacity 0 → 1 and scale .85 → 1.
                 .when(is_focus && hover_t > 0.0, |d| {
+                    let b = 42.0 * (0.85 + 0.15 * hover_t);
+                    let inset = 10.0 + (42.0 - b) / 2.0;
                     d.child(
                         div()
                             .absolute()
-                            .right(px(10.0))
-                            .bottom(px(10.0))
-                            .size(px(42.0))
+                            .right(px(inset))
+                            .bottom(px(inset))
+                            .size(px(b))
                             .rounded_full()
                             .bg(c(ACCENT))
                             .opacity(hover_t)
-                            .shadow(soft_shadow())
+                            .shadow(vec![BoxShadow {
+                                color: ca(0x00000066),
+                                offset: point(gpui_kit::px(0.0), gpui_kit::px(4.0)),
+                                blur_radius: gpui_kit::px(12.0),
+                                spread_radius: gpui_kit::px(0.0),
+                                inset: false,
+                            }])
                             .flex()
                             .items_center()
                             .justify_center()
@@ -334,6 +368,20 @@ impl NoxxApp {
 #[cfg(test)]
 mod tests {
     use super::flow_look;
+
+    #[test]
+    fn wave_cards_follow_discover_css() {
+        use super::{wave_card_size, wave_look};
+        assert_eq!(wave_card_size(400.0), 170.0);
+        assert!((wave_card_size(900.0) - 234.0).abs() < 1e-3);
+        assert_eq!(wave_card_size(2000.0), 290.0);
+        assert_eq!(wave_look(0.0), (1.0, 1.0, 0.0));
+        assert_eq!(wave_look(1.0), (0.72, 0.6, 1.0));
+        assert_eq!(wave_look(-2.0), (0.72, 0.6, 1.0));
+        assert_eq!(wave_look(3.0), (0.5, 0.0, 1.0));
+        let (s, o, b) = wave_look(0.5);
+        assert!(s < 1.0 && s > 0.72 && o > 0.6 && b == 0.5);
+    }
 
     #[test]
     fn coverflow_fades_with_distance() {
