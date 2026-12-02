@@ -508,7 +508,8 @@ pub async fn search(c: &Arc<Core>, conv: &Conv, source: Source, query: String, s
     };
     let mut page = SearchPage { query: query.clone(), source, ..Default::default() };
     let step = match source {
-        Source::SoundCloud | Source::Local => {
+        // Spotify isn't a search source (only Liked songs).
+        Source::SoundCloud | Source::Local | Source::Spotify => {
             let (tracks, extras) = tokio::join!(
                 async { c.soundcloud().search(&query, offset as u32).await },
                 async { if shown == 0 { c.discover().search_extras(&query, true, true).await.ok() } else { None } }
@@ -551,6 +552,7 @@ pub async fn library(c: &Arc<Core>, conv: &Conv) -> anyhow::Result<LibrarySnapsh
     let data = c.library().get();
     let mut lib = LibrarySnapshot {
         likes: conv.rows(&data.favorites),
+        like_info: super::likes::like_info(&data, super::key_of),
         local_playlists: data.playlists.iter().map(local_card).collect(),
         ..Default::default()
     };

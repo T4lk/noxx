@@ -12,6 +12,8 @@ pub enum Source {
     YouTube,
     YouTubeMusic,
     Local,
+    /// A Spotify Liked song: title / artist only, played through a YouTube Music match.
+    Spotify,
 }
 
 impl Source {
@@ -23,6 +25,7 @@ impl Source {
             Source::YouTube => "YouTube",
             Source::YouTubeMusic => "YouTube Music",
             Source::Local => "My files",
+            Source::Spotify => "Spotify",
         }
     }
 
@@ -32,6 +35,7 @@ impl Source {
             Source::YouTube => "youtube",
             Source::YouTubeMusic => "ytmusic",
             Source::Local => "local",
+            Source::Spotify => "spotify",
         }
     }
 }
@@ -296,6 +300,69 @@ pub struct LibrarySnapshot {
     pub history: Vec<TrackRow>,
     pub downloads: Vec<DownloadRow>,
     pub local_files: Vec<TrackRow>,
+    /// Where each of `likes` comes from and when it was liked (by key; missing = noxx, undated).
+    pub like_info: HashMap<String, LikeInfo>,
+}
+
+/// A service a like lives on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default)]
+pub enum LikeSource {
+    /// Hearted in noxx only (YouTube, files, or anything while signed out of SoundCloud).
+    #[default]
+    Noxx,
+    /// A synced SoundCloud like.
+    SoundCloud,
+    /// The signed-in Spotify account's Liked songs.
+    Spotify,
+}
+
+impl LikeSource {
+    pub const ALL: [LikeSource; 3] = [LikeSource::Noxx, LikeSource::SoundCloud, LikeSource::Spotify];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LikeSource::Noxx => "noxx",
+            LikeSource::SoundCloud => "SoundCloud",
+            LikeSource::Spotify => "Spotify",
+        }
+    }
+}
+
+/// One favorite's like details.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LikeInfo {
+    pub source: LikeSource,
+    /// Unix ms, when known.
+    pub liked_at: Option<i64>,
+}
+
+/// The Likes page's source chips (`likes.src` in prefs.json).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LikesFilter {
+    #[default]
+    All,
+    Only(LikeSource),
+}
+
+impl LikesFilter {
+    /// The Tauri app's `likes.src` values (`all`, `sc`, `local`), plus `spotify`.
+    pub fn key(self) -> &'static str {
+        match self {
+            LikesFilter::All => "all",
+            LikesFilter::Only(LikeSource::Noxx) => "local",
+            LikesFilter::Only(LikeSource::SoundCloud) => "sc",
+            LikesFilter::Only(LikeSource::Spotify) => "spotify",
+        }
+    }
+
+    pub fn from_key(k: &str) -> LikesFilter {
+        match k {
+            "local" => LikesFilter::Only(LikeSource::Noxx),
+            "sc" => LikesFilter::Only(LikeSource::SoundCloud),
+            "spotify" => LikesFilter::Only(LikeSource::Spotify),
+            _ => LikesFilter::All,
+        }
+    }
 }
 
 /// A playlist, album or mix page.
@@ -894,6 +961,9 @@ pub struct Prefs {
     /// stay on whichever shape is showing (GPUI-only).
     #[serde(default)]
     pub cover_shape: Option<u8>,
+    /// The Likes page's source filter.
+    #[serde(default)]
+    pub likes_src: LikesFilter,
 }
 
 fn yes() -> bool {
@@ -1019,6 +1089,7 @@ impl Default for Prefs {
             bg_media_last: None,
             cover_morph: true,
             cover_shape: None,
+            likes_src: LikesFilter::All,
         }
     }
 }

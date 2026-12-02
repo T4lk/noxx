@@ -34,6 +34,8 @@ pub enum BackendEvent {
     Account(AccountInfo),
     /// Something to tell the user.
     Toast(String),
+    /// Something that went wrong (error toast).
+    ToastError(String),
     /// The mixes were remade: Home and Discover reload.
     MixesChanged,
     /// Discord Rich Presence connected, dropped or shows another song.
@@ -152,6 +154,11 @@ pub trait Backend: 'static {
     fn likes_synced_at(&self) -> Option<std::time::SystemTime> {
         None
     }
+    /// The Spotify account's Liked songs for the Likes page (cached; `refresh` reads Spotify)
+    /// and whether a Spotify account is signed in.
+    fn spotify_likes(&self, _refresh: bool) -> Fut<(Vec<TrackRow>, bool)> {
+        Box::pin(async { Ok((Vec::new(), false)) })
+    }
     /// Discord Rich Presence status and look.
     fn discord(&self) -> Option<(crate::integrations::DiscordInfo, crate::integrations::DiscordConfig)> {
         None
@@ -224,6 +231,8 @@ pub struct AppState {
     pub tr_toggled: HashSet<String>,
     /// Keys of liked songs (the truth for every heart in every list).
     pub liked: HashSet<String>,
+    /// The combined Likes page (noxx, SoundCloud, Spotify): see [`crate::likes`].
+    pub likes_page: crate::likes::LikesState,
     pub sleep: Option<Sleep>,
     /// A running preset blend (dropping it stops it) and where it has got to.
     sound_tween: Option<Task<()>>,
@@ -271,6 +280,7 @@ impl AppState {
             translations: HashMap::new(),
             tr_toggled: HashSet::new(),
             liked: HashSet::new(),
+            likes_page: Default::default(),
             sleep: None,
             sound_tween: None,
             sound_now: None,
@@ -304,6 +314,7 @@ impl AppState {
             cx.notify();
         });
         self.check_spotify_later(cx);
+        self.load_spotify_likes(false, cx);
         // Sleep timer ticker.
         cx.spawn(async move |this, cx| {
             loop {
@@ -376,8 +387,8 @@ impl AppState {
         self.run_or(f, cx, |s, r, cx| {
             match r {
                 Ok(lib) => {
-                    s.liked = lib.likes.iter().map(|t| t.key.clone()).collect();
                     s.library = Load::Ready(lib);
+                    s.rebuild_likes();
                 }
                 Err(e) => s.library = Load::Failed(format!("{e:#}")),
             }
@@ -658,28 +669,43 @@ impl AppState {
 
     pub fn toggle_like(&mut self, t: &TrackRow, cx: &mut Context<Self>) {
         let on = !self.is_liked(&t.key);
+        if !on && self.unlike_merged(t, cx) {
+            return;
+        }
+        self.set_like(t, on, true, cx);
+    }
+
+    /// Likes / unlikes one noxx or SoundCloud entry (`toast`: say so).
+    pub(crate) fn set_like(&mut self, t: &TrackRow, on: bool, toast: bool, cx: &mut Context<Self>) {
         // Optimistic: the heart flips at once, the backend confirms.
+        let signed_in = self.account.signed_in;
         if on {
             self.liked.insert(t.key.clone());
             if let Load::Ready(lib) = &mut self.library {
                 let mut t = t.clone();
                 t.liked = true;
+                // The core likes SoundCloud tracks on SoundCloud too while signed in.
+                let source = if signed_in && t.source == Source::SoundCloud { LikeSource::SoundCloud } else { LikeSource::Noxx };
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .ok();
+                lib.like_info.insert(t.key.clone(), LikeInfo { source, liked_at: now });
                 lib.likes.insert(0, t);
             }
         } else {
             self.liked.remove(&t.key);
             if let Load::Ready(lib) = &mut self.library {
                 lib.likes.retain(|x| x.key != t.key);
+                lib.like_info.remove(&t.key);
             }
         }
-        self.toast(
-            if on {
-                "Added to your likes"
-            } else {
-                "Removed from your likes"
-            },
-            cx,
-        );
+        self.rebuild_likes();
+        // A heart that goes to SoundCloud too only says something if SoundCloud refuses it
+        // (then the core puts it back and an error toast comes): no success toast first.
+        if toast && !(signed_in && mirrored_to_sc(t)) {
+            self.toast(if on { "Added to your likes" } else { "Removed from your likes" }, cx);
+        }
         cx.notify();
         let f = self.backend.set_liked(t.clone(), on);
         let key = t.key.clone();
@@ -1344,6 +1370,7 @@ impl AppState {
                 cx.notify();
             }
             BackendEvent::Toast(t) => self.toast(t, cx),
+            BackendEvent::ToastError(t) => self.toast_err(t, cx),
             BackendEvent::MixesChanged => {
                 self.load_home(cx);
                 self.load_discover(cx);
@@ -1351,4 +1378,9 @@ impl AppState {
             BackendEvent::Discord(d) => self.on_discord(d, cx),
         }
     }
+}
+
+/// A heart on this row is also sent to SoundCloud (the core's rule: a SoundCloud track id).
+pub(crate) fn mirrored_to_sc(t: &TrackRow) -> bool {
+    t.source == Source::SoundCloud && t.key.strip_prefix("sc:").is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
 }

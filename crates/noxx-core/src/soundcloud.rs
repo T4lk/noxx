@@ -21,7 +21,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures::{stream, StreamExt};
 use regex::Regex;
-use reqwest::header::{ACCEPT, AUTHORIZATION, REFERER};
+use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, ORIGIN, REFERER};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::Mutex;
@@ -153,6 +153,31 @@ pub struct SoundCloud {
     rejected_token: RwLock<String>,
     streams: StdMutex<HashMap<String, (Instant, StreamInfo)>>,
     on_expired: OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
+/// `{"app": "1733..."}` -> "1733..." (soundcloud.com/versions.json).
+fn app_version_of(v: &Value) -> String {
+    match &v["app"] {
+        Value::String(s) => s.trim().to_string(),
+        Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// A 403 from DataDome (SoundCloud's bot protection) rather than from the API: its headers,
+/// or a captcha / DataDome body.
+fn is_datadome(dd_header: bool, body: &str) -> bool {
+    let b = body.to_ascii_lowercase();
+    dd_header || b.contains("captcha-delivery.com") || b.contains("datadome")
+}
+
+/// The message for a refused like / unlike.
+fn like_refusal(status: u16, bot_check: bool) -> String {
+    if bot_check {
+        "SoundCloud's bot check blocked it (DataDome). Like it on soundcloud.com, or sign in to SoundCloud again from your browser and retry".into()
+    } else {
+        format!("SoundCloud refused the like ({status}). Your login is unchanged; try again in a bit.")
+    }
 }
 
 fn now_secs() -> u64 {
@@ -503,9 +528,18 @@ impl SoundCloud {
         }
     }
 
-    /// Likes (`on`) or unlikes a track on the signed-in account:
-    /// PUT / DELETE `/users/{me}/track_likes/{id}`. Unliking something that isn't liked
-    /// (404) counts as done.
+    /// Likes (`on`) or unlikes a track on the signed-in account, sent the way soundcloud.com's
+    /// web client sends it: PUT / DELETE `api-v2 /users/{me}/track_likes/{id}` with
+    /// `client_id`, `app_version` and `app_locale` in the query, `Authorization: OAuth <token>`,
+    /// `Origin` / `Referer` soundcloud.com, the web `Accept`, an empty body with
+    /// `Content-Length: 0`. Unliking something that isn't liked (404) counts as done.
+    /// (The browser also sends `x-datadome-clientid`, its DataDome cookie; noxx has none: the
+    /// sign-in bookmark only carries `oauth_token`, and DataDome ties that cookie to the
+    /// browser's own fingerprint.)
+    ///
+    /// Write endpoints sit behind DataDome bot protection: without a DataDome cookie from a
+    /// real browser session SoundCloud may answer 403 with a captcha link. That refusal is
+    /// reported as such ([`like_refusal`]); the login is never marked expired from here.
     pub async fn set_like(&self, track_id: &str, on: bool) -> Result<()> {
         let uid = self.user_id()?;
         let token = self.token().ok_or(ScError::NotLoggedIn)?;
@@ -514,18 +548,24 @@ impl SoundCloud {
         }
         let endpoint = format!("/users/{uid}/track_likes/{track_id}");
         let mut client_id = self.client_id(false).await?;
+        let app_version = self.app_version().await;
         let mut refreshed = false;
         let mut attempt = 0usize;
         loop {
-            let url = Self::build_url(&endpoint, &[], &client_id)?;
+            let mut params = vec![("app_locale", "en".to_string())];
+            if !app_version.is_empty() {
+                params.push(("app_version", app_version.clone()));
+            }
+            let url = Self::build_url(&endpoint, &params, &client_id)?;
             let req = if on { self.http.put(url) } else { self.http.delete(url) };
-            let res = req
-                .header(ACCEPT, "application/json")
+            let req = req
+                .header(ACCEPT, "application/json, text/javascript, */*; q=0.01")
                 .header(AUTHORIZATION, format!("OAuth {token}"))
+                .header(ORIGIN, WEB_BASE)
                 .header(REFERER, format!("{WEB_BASE}/"))
-                .send()
-                .await;
-            let res = match res {
+                .header(CONTENT_LENGTH, "0")
+                .body(Vec::<u8>::new());
+            let res = match req.send().await {
                 Ok(r) => r,
                 Err(e) if attempt < RETRY_DELAYS_MS.len() => {
                     tokio::time::sleep(Duration::from_millis(RETRY_DELAYS_MS[attempt])).await;
@@ -539,7 +579,11 @@ impl SoundCloud {
             if res.status().is_success() || (!on && status == 404) {
                 return Ok(());
             }
-            if (status == 401 || status == 403) && !refreshed {
+            let dd_header = res.headers().keys().any(|k| k.as_str().starts_with("x-datadome") || k.as_str() == "x-dd-b");
+            let body = if status == 401 || status == 403 { res.text().await.unwrap_or_default() } else { String::new() };
+            let bot_check = is_datadome(dd_header, &body);
+            // A stale client_id can also give 401/403; a bot check won't change with a new one.
+            if (status == 401 || status == 403) && !refreshed && !bot_check {
                 refreshed = true;
                 if let Ok(id) = self.client_id(true).await {
                     client_id = id;
@@ -549,7 +593,7 @@ impl SoundCloud {
             // Never mark the whole session expired from here: write endpoints can refuse a
             // like (rate limits, bot checks) while the login itself is fine. Reads decide that.
             if status == 401 || status == 403 {
-                return Err(msg(format!("SoundCloud refused the like ({status}). Your login is unchanged; try again in a bit.")));
+                return Err(msg(like_refusal(status, bot_check)));
             }
             if (status == 429 || status >= 500) && attempt < RETRY_DELAYS_MS.len() {
                 tokio::time::sleep(Duration::from_millis(RETRY_DELAYS_MS[attempt])).await;
@@ -558,6 +602,23 @@ impl SoundCloud {
             }
             return Err(ScError::Status(status));
         }
+    }
+
+    /// The web app's build (`app_version`, from soundcloud.com/versions.json), cached for
+    /// the run; "" when it can't be read (the request then goes without it).
+    async fn app_version(&self) -> String {
+        static CACHED: StdMutex<String> = StdMutex::new(String::new());
+        if let Some(v) = Some(CACHED.lock().unwrap().clone()).filter(|v| !v.is_empty()) {
+            return v;
+        }
+        let v = match self.http.get(format!("{WEB_BASE}/versions.json")).header(ACCEPT, "application/json").send().await {
+            Ok(r) if r.status().is_success() => r.json::<Value>().await.ok().map(|j| app_version_of(&j)).unwrap_or_default(),
+            _ => String::new(),
+        };
+        if !v.is_empty() {
+            *CACHED.lock().unwrap() = v.clone();
+        }
+        v
     }
 
     // ---------------- hydration ----------------
@@ -1131,4 +1192,42 @@ mod tests {
         assert_eq!((m.id.as_str(), m.title.as_str(), m.artist.as_str(), m.duration), ("5", "Song", "dj", 62));
         assert!(m.artwork.ends_with("t500x500.jpg"));
     }
+
+    #[test]
+    fn like_refusals_and_app_version() {
+        assert!(is_datadome(false, r#"{"url":"https://geo.captcha-delivery.com/captcha/?initialCid=x"}"#));
+        assert!(is_datadome(true, ""));
+        assert!(!is_datadome(false, r#"{"errors":[{"error_message":"Forbidden"}]}"#));
+        assert!(like_refusal(403, true).contains("bot check"));
+        assert!(like_refusal(403, false).contains("(403)"));
+        assert_eq!(app_version_of(&serde_json::json!({ "app": "1733488523" })), "1733488523");
+        assert_eq!(app_version_of(&serde_json::json!({ "app": 1733488523u64 })), "1733488523");
+        assert_eq!(app_version_of(&serde_json::json!({})), "");
+    }
+
+    /// Likes and at once unlikes one track on the signed-in account, then prints only the
+    /// outcome (never the token). Copies only `soundcloud-session.json` (and the client id
+    /// cache) from the real data folder into a temp folder.
+    /// NOXX_LIKE_TRACK=<numeric track id> cargo test -p noxx-core live_like_unlike -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore]
+    async fn live_like_unlike() {
+        let Ok(track) = std::env::var("NOXX_LIKE_TRACK") else { return println!("set NOXX_LIKE_TRACK") };
+        let real = crate::Paths::detect().expect("data folder").data_dir;
+        let tmp = std::env::temp_dir().join(format!("noxx-like-test-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        for f in ["soundcloud-session.json", "soundcloud-client.json"] {
+            let _ = std::fs::copy(real.join(f), tmp.join(f));
+        }
+        let sc = SoundCloud::new(tmp.clone());
+        assert!(sc.is_logged_in(), "not signed in");
+        let like = sc.set_like(&track, true).await;
+        println!("like: {}", match &like { Ok(()) => "ok".to_string(), Err(e) => e.to_string() });
+        if like.is_ok() {
+            let unlike = sc.set_like(&track, false).await;
+            println!("unlike: {}", match &unlike { Ok(()) => "ok".to_string(), Err(e) => e.to_string() });
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
 }

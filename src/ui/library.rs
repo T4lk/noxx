@@ -6,7 +6,7 @@ use super::home::{card_w, per_row};
 use super::tracks::RowOpts;
 use super::widgets::{Kind, cover, empty_state, page_title};
 use super::{LibTab, Layout, ListSrc, NoxxApp, Route};
-use crate::model::{DownloadState, PlaylistCard, PlaylistKind, Source, fmt_total, plural};
+use crate::model::{DownloadState, LikeSource, LikesFilter, PlaylistCard, PlaylistKind, Source, fmt_total, plural};
 use crate::theme::*;
 #[allow(unused_imports)]
 use crate::theme::{px, rx, tx};
@@ -146,31 +146,116 @@ impl NoxxApp {
         }
     }
 
+    /// Likes: noxx, SoundCloud and Spotify likes in one list (app.js `renderLikes`, plus
+    /// Spotify), with a chip per service.
     fn likes_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let st = self.state.read(cx);
-        let likes = st.likes();
+        let page = &st.likes_page;
+        let likes = &page.view;
         let total: u64 = likes.iter().map(|t| t.duration_ms).sum();
-        let synced = st.account.signed_in;
         let n = likes.len();
-        let sub = format!(
-            "{} · {} · {}",
-            plural(n, "track", "tracks"),
-            fmt_total(total),
-            if synced { "synced with SoundCloud" } else { "saved in noxx" }
-        );
+        let any = !page.all.is_empty();
+        let filter = page.filter;
+        let syncing = page.spotify_loading || st.integrations.sc_syncing;
+        let sc = st.account.signed_in;
+        let sp = page.spotify_connected;
+        let sources = page.sources(sc);
+        let counts: Vec<(LikesFilter, String)> = std::iter::once((LikesFilter::All, format!("All {}", page.all.len())))
+            .chain(sources.iter().map(|&s| (LikesFilter::Only(s), format!("{} {}", s.label(), page.count(s)))))
+            .collect();
+        let mut sub = format!("{} · {} · {}", plural(n, "track", "tracks"), fmt_total(total), crate::likes::synced_text(sc, sp));
+        if syncing {
+            sub.push_str(" · syncing…");
+        }
         let tabs = self.lib_tabs(LibTab::Likes, cx);
-        let actions = self.play_buttons("likes", ListSrc::Likes, cx);
+        let mut actions = self.play_buttons("likes", ListSrc::Likes, cx);
+        if sc || sp {
+            actions.push(
+                self.button("likes-sync", Some(IconName::RefreshCw), None, Kind::Raised, 34.0, cx)
+                    .tooltip(super::widgets::tip("Sync likes now"))
+                    .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.sync_all_likes(cx))))
+                    .into_any_element(),
+            );
+        }
+        let chips = (sources.len() >= 2 || (sources.len() == 1 && filter != LikesFilter::All))
+            .then(|| self.likes_chips(&counts, filter, cx));
         let head = self.list_head(self.lib_title(LibTab::Likes, cx), tabs, sub, actions);
-        let body = if n == 0 {
+        let body = if n == 0 && any {
+            let msg = match filter {
+                LikesFilter::Only(LikeSource::SoundCloud) => "No SoundCloud likes yet. Heart a SoundCloud song while signed in.",
+                LikesFilter::Only(LikeSource::Spotify) => "No Spotify Liked songs yet.",
+                _ => "No noxx-only likes. Hearts on YouTube songs and files, or on anything while signed out, land here.",
+            };
+            empty_state(IconName::Heart, "Nothing here", Some(msg.into()))
+        } else if n == 0 {
             empty_state(
                 IconName::Heart,
                 "Songs you like show up here",
-                Some("Tap the heart on any song. Connect SoundCloud to bring your likes along.".into()),
+                Some("Tap the heart on any song. Connect SoundCloud or Spotify to bring your likes along.".into()),
             )
         } else {
-            self.track_list(ListSrc::Likes, RowOpts { hide_fav: true }, cx)
+            self.track_list(ListSrc::Likes, RowOpts { hide_fav: true, like_badges: true }, cx)
         };
-        div().size_full().flex().flex_col().child(head).child(body).into_any_element()
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(head)
+            .children(chips.map(|ch| div().flex_none().px(px(28.0)).pb(px(12.0)).child(ch)))
+            .child(body)
+            .into_any_element()
+    }
+
+    /// The source chips (All · noxx · SoundCloud · Spotify, with counts): the accent pill
+    /// slides to the picked one (≤ 200 ms).
+    fn likes_chips(&mut self, options: &[(LikesFilter, String)], current: LikesFilter, cx: &mut Context<Self>) -> AnyElement {
+        let sel = options.iter().position(|(f, _)| *f == current).map(|i| format!("likes-src-{i}"));
+        let thumb = self.group_pill("likes-src", sel.as_deref(), c(ACCENT), 8.0, crate::motion::Path::Slide, crate::motion::FADE_MS);
+        let mut row = div()
+            .relative()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0))
+            .child(thumb);
+        for (i, (f, label)) in options.iter().enumerate() {
+            let on = *f == current;
+            let k = format!("likes-src-{i}");
+            let hovered = self.is_hover(&k);
+            let probe = self.pill_probe(&k);
+            let clear = c(RAISED).opacity(0.0);
+            let f = *f;
+            row = row.child(
+                self.surface(k, if on { clear } else { c(RAISED) }, if on { clear } else { c(HOVER) }, if on { clear } else { c(HIGHEST) }, 8.0, cx)
+                    .relative()
+                    .child(probe)
+                    .h(px(30.0))
+                    .px(px(13.0))
+                    .flex()
+                    .items_center()
+                    .text_size(tx(13.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if on {
+                        c(ON_ACCENT)
+                    } else if hovered {
+                        c(TEXT)
+                    } else {
+                        c(DIM)
+                    })
+                    .cursor_pointer()
+                    .child(label.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.list_scroll
+                            .0
+                            .borrow()
+                            .base_handle
+                            .set_offset(point(gpui_kit::px(0.0), gpui_kit::px(0.0)));
+                        this.state.update(cx, |s, cx| s.set_likes_filter(f, cx));
+                        cx.notify();
+                    })),
+            );
+        }
+        row.into_any_element()
     }
 
     fn history_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
