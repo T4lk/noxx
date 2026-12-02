@@ -12,16 +12,14 @@
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use futures::{stream, StreamExt};
 use regex::Regex;
 use serde_json::{json, Value};
 
-use super::super::{http, Item, UA};
+use super::super::{http, Item, Skip, UA};
 use super::{random, s, secs};
 
 const PAGE: usize = 100;
 const MAX_TRACKS: usize = 10_000;
-const PARALLEL_PAGES: usize = 4;
 /// Used only when the web player JS no longer names them.
 const FALLBACK_HASH: &str = "21ea11a6ac75a5f3e01fd365d29c18e0a4a8b7dc09f89bbb5d73910190c6acaf";
 const FALLBACK_VERSION: &str = "1.2.70.0";
@@ -40,6 +38,7 @@ static UNESCAPE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\(.)").unwrap(
 static HASH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""fetchPlaylistContents","query","([a-f0-9]{64})""#).unwrap());
 static LIKED_HASH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""fetchLibraryTracks","query","([a-f0-9]{64})""#).unwrap());
 static PROFILE_HASH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""profileAttributes","query","([a-f0-9]{64})""#).unwrap());
+static META_HASH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""fetchPlaylist","query","([a-f0-9]{64})""#).unwrap());
 static VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""?clientVersion"?:"([0-9][^"]{2,40})""#).unwrap());
 
 #[derive(Clone)]
@@ -49,6 +48,7 @@ struct Guest {
     hash: String,
     liked_hash: String,
     profile_hash: String,
+    meta_hash: String,
     version: String,
     expires_ms: u64,
 }
@@ -105,6 +105,7 @@ async fn login(sp_dc: Option<&str>) -> Result<Guest, String> {
     let hash = HASH.captures(&js).map(|c| c[1].to_string()).unwrap_or_else(|| FALLBACK_HASH.into());
     let liked_hash = LIKED_HASH.captures(&js).map(|c| c[1].to_string()).unwrap_or_else(|| FALLBACK_LIKED_HASH.into());
     let profile_hash = PROFILE_HASH.captures(&js).map(|c| c[1].to_string()).unwrap_or_else(|| FALLBACK_PROFILE_HASH.into());
+    let meta_hash = META_HASH.captures(&js).map(|c| c[1].to_string()).unwrap_or_default();
     let version = VERSION.captures(&html).or_else(|| VERSION.captures(&js)).map(|c| c[1].to_string()).unwrap_or_else(|| FALLBACK_VERSION.into());
 
     let key = secret_key(&secret);
@@ -154,7 +155,7 @@ async fn login(sp_dc: Option<&str>) -> Result<Guest, String> {
         Ok(r) => r.json::<Value>().await.ok().map(|v| s(&v["granted_token"]["token"])).unwrap_or_default(),
         Err(_) => String::new(),
     };
-    Ok(Guest { access, client_token, hash, liked_hash, profile_hash, version, expires_ms })
+    Ok(Guest { access, client_token, hash, liked_hash, profile_hash, meta_hash, version, expires_ms })
 }
 
 async fn session(fresh: bool) -> Result<Guest, String> {
@@ -183,7 +184,16 @@ async fn user_session(sp_dc: &str, fresh: bool) -> Result<Guest, String> {
 
 /// One pathfinder query as the signed-in user (retries a stale token, waits out 429s).
 async fn user_query(sp_dc: &str, op: &str, hash_of: fn(&Guest) -> &str, vars: Value) -> Result<Value, String> {
-    let mut g = user_session(sp_dc, false).await?;
+    query(Some(sp_dc), op, hash_of, vars).await
+}
+
+/// One pathfinder query, anonymous (`None`) or as the signed-in user. Retries a stale token,
+/// waits out 429s, and re-reads the query hashes after a Spotify deploy.
+async fn query(who: Option<&str>, op: &str, hash_of: fn(&Guest) -> &str, vars: Value) -> Result<Value, String> {
+    let mut g = match who {
+        Some(c) => user_session(c, false).await?,
+        None => session(false).await?,
+    };
     let mut last = String::new();
     for attempt in 1..=3u64 {
         let ext = json!({ "persistedQuery": { "version": 1, "sha256Hash": hash_of(&g) } }).to_string();
@@ -215,7 +225,10 @@ async fn user_query(sp_dc: &str, op: &str, hash_of: fn(&Guest) -> &str, vars: Va
                 continue;
             }
             401 | 403 => {
-                g = user_session(sp_dc, true).await?;
+                g = match who {
+                    Some(c) => user_session(c, true).await?,
+                    None => session(true).await?,
+                };
                 last = format!("HTTP {st}");
                 continue;
             }
@@ -226,7 +239,11 @@ async fn user_query(sp_dc: &str, op: &str, hash_of: fn(&Guest) -> &str, vars: Va
             return Ok(v);
         }
         if v["errors"].is_array() {
-            *USER.lock().unwrap() = None; // a new hash after a Spotify deploy: re-read the JS
+            // A new hash after a Spotify deploy: the next session re-reads the JS.
+            match who {
+                Some(_) => *USER.lock().unwrap() = None,
+                None => *SESSION.lock().unwrap() = None,
+            }
         }
         last = format!("HTTP {st}: {}", v.to_string().chars().take(200).collect::<String>());
         tokio::time::sleep(Duration::from_millis(500 * attempt)).await;
@@ -304,94 +321,142 @@ fn map_item(it: &Value) -> Option<Item> {
     Some(Item::new(title, artist, secs(&t["trackDuration"]["totalMilliseconds"])))
 }
 
-/// One page: (tracks, entries on the page, totalCount).
-async fn page(id: &str, offset: usize) -> Result<(Vec<Item>, usize, usize), String> {
-    let mut g = session(false).await?;
-    let mut last = String::new();
-    for attempt in 1..=3u64 {
-        let vars = json!({ "uri": format!("spotify:playlist:{id}"), "offset": offset, "limit": PAGE }).to_string();
-        let ext = json!({ "persistedQuery": { "version": 1, "sha256Hash": g.hash } }).to_string();
-        let mut req = http()
-            .get("https://api-partner.spotify.com/pathfinder/v1/query")
-            .query(&[("operationName", "fetchPlaylistContents"), ("variables", vars.as_str()), ("extensions", ext.as_str())])
-            .bearer_auth(&g.access)
-            .header("Accept", "application/json")
-            .header("App-Platform", "WebPlayer")
-            .header("Spotify-App-Version", &g.version);
-        if !g.client_token.is_empty() {
-            req = req.header("Client-Token", &g.client_token);
-        }
-        let r = match req.send().await {
-            Ok(r) => r,
-            Err(e) => {
-                last = e.to_string();
-                tokio::time::sleep(Duration::from_millis(500 * attempt)).await;
-                continue;
-            }
-        };
-        let st = r.status().as_u16();
-        match st {
-            429 => {
-                let wait = r.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).unwrap_or(3).min(15);
-                tokio::time::sleep(Duration::from_secs(wait)).await;
-                last = "rate limited".into();
-                continue;
-            }
-            401 | 403 => {
-                g = session(true).await?;
-                last = format!("HTTP {st}");
-                continue;
-            }
-            _ => {}
-        }
-        let v: Value = r.json().await.unwrap_or(Value::Null);
-        let content = &v["data"]["playlistV2"]["content"];
-        if !content.is_object() {
-            // Unknown hash after a Spotify deploy: next login re-reads it from the JS.
-            if v["errors"].is_array() {
-                *SESSION.lock().unwrap() = None;
-            }
-            let kind = v["data"]["playlistV2"]["__typename"].as_str().unwrap_or("no playlistV2");
-            last = format!("HTTP {st}, {kind}");
-            if st == 404 || kind == "NotFound" {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(500 * attempt)).await;
-            continue;
-        }
-        let total = content["totalCount"].as_u64().unwrap_or(0) as usize;
-        let raw = content["items"].as_array().cloned().unwrap_or_default();
-        return Ok((raw.iter().filter_map(map_item).collect(), raw.len(), total));
-    }
-    Err(format!("spotify pathfinder page {offset}: {last}"))
+/// One page of a paged list as Spotify sent it.
+#[derive(Debug, Clone)]
+pub(crate) struct Page {
+    /// The importable tracks on the page.
+    pub items: Vec<Item>,
+    /// Entries on the page, importable or not (local files, removed songs, episodes).
+    pub entries: usize,
+    /// How many entries the whole list has (`totalCount`).
+    pub total: usize,
+    /// The entries that can't be imported, and why.
+    pub skipped: Vec<Skip>,
 }
 
-/// Every track of a public playlist: (tracks, how many tracks Spotify has). Local files and
-/// removed songs come back on the pages but can't be imported, so they don't count as missing.
-pub async fn playlist(id: &str) -> Result<(Vec<Item>, usize), String> {
-    let (mut tracks, mut seen, total) = page(id, 0).await?;
-    let mut skipped = seen - tracks.len();
-    let want = total.min(MAX_TRACKS);
-    let offsets: Vec<usize> = (PAGE..want).step_by(PAGE).collect();
-    let rest: Vec<Result<(Vec<Item>, usize, usize), String>> = stream::iter(offsets).map(|o| async move { page(id, o).await }).buffered(PARALLEL_PAGES).collect().await;
-    for r in rest {
-        match r {
-            Ok((items, n, _)) if n > 0 => {
-                seen += n;
-                skipped += n - items.len();
-                tracks.extend(items);
+/// Why an entry of a playlist page isn't a track that can be imported.
+fn skip_of(it: &Value) -> Skip {
+    let d = &it["itemV2"]["data"];
+    let kind = d["__typename"].as_str().unwrap_or("");
+    let title = s(&d["name"]);
+    let uri = s(&it["itemV2"]["_uri"]);
+    let reason = if uri.starts_with("spotify:local:") {
+        "Local file on someone's computer"
+    } else if kind == "Episode" || kind == "Chapter" {
+        "Podcast episode"
+    } else if kind.contains("Unavailable") || kind == "NotFound" || title.is_empty() {
+        "No longer on Spotify"
+    } else {
+        "Not a song"
+    };
+    // Local files keep their name in the uri: spotify:local:artist:album:title:secs
+    let (mut title, mut artist) = (title, String::new());
+    if title.is_empty() && uri.starts_with("spotify:local:") {
+        let parts: Vec<String> = uri.split(':').map(|p| url::form_urlencoded::parse(p.as_bytes()).map(|(k, v)| format!("{k}{v}")).collect::<String>()).collect();
+        artist = parts.get(2).cloned().unwrap_or_default();
+        title = parts.get(4).cloned().unwrap_or_default();
+    }
+    Skip { title: if title.is_empty() { "Unknown entry".into() } else { title }, artist, reason: reason.into() }
+}
+
+/// A `fetchPlaylistContents` / `fetchPlaylist` answer as one [`Page`]. Err(kind) when Spotify
+/// didn't send a playlist (`NotFound`, a private list for this token, a changed schema).
+pub(crate) fn parse_contents(v: &Value) -> Result<Page, String> {
+    let content = &v["data"]["playlistV2"]["content"];
+    if !content.is_object() {
+        return Err(v["data"]["playlistV2"]["__typename"].as_str().unwrap_or("no playlistV2").to_string());
+    }
+    let total = content["totalCount"].as_u64().unwrap_or(0) as usize;
+    let raw = content["items"].as_array().cloned().unwrap_or_default();
+    let mut items = Vec::new();
+    let mut skipped = Vec::new();
+    for it in &raw {
+        match map_item(it) {
+            Some(t) => items.push(t),
+            None => skipped.push(skip_of(it)),
+        }
+    }
+    Ok(Page { items, entries: raw.len(), total, skipped })
+}
+
+/// What [`walk`] read.
+#[derive(Debug, Default)]
+pub(crate) struct Walked {
+    pub items: Vec<Item>,
+    pub skipped: Vec<Skip>,
+    /// Entries Spotify says the list has.
+    pub total: usize,
+    /// Entries read (importable or not).
+    pub read: usize,
+    /// Why reading stopped before the end, when it did.
+    pub error: Option<String>,
+}
+
+/// Reads a paged list from offset 0 to its `totalCount`. The next offset is always the
+/// entries actually returned, so a server that pages smaller than asked (or a page holding
+/// unimportable entries) never skips songs. A failing first page is an error; a later one
+/// keeps what was read and says why in `error`.
+pub(crate) async fn walk<F, Fut>(mut fetch: F, cap: usize, progress: &(dyn Fn(usize, usize) + Send + Sync)) -> Result<Walked, String>
+where
+    F: FnMut(usize) -> Fut,
+    Fut: std::future::Future<Output = Result<Page, String>>,
+{
+    let mut w = Walked::default();
+    let mut total = usize::MAX;
+    while w.read < total.min(cap) {
+        match fetch(w.read).await {
+            Ok(p) => {
+                total = p.total;
+                w.total = p.total;
+                if p.entries == 0 {
+                    if w.read < total {
+                        w.error = Some(format!("Spotify sent an empty page at {} of {total}", w.read));
+                    }
+                    break;
+                }
+                w.read += p.entries;
+                w.items.extend(p.items);
+                w.skipped.extend(p.skipped);
+                progress(w.read.min(total), total);
             }
-            Ok(_) => break,
+            Err(e) if w.read == 0 => return Err(e),
             Err(e) => {
-                eprintln!("[imports] {e}");
+                w.error = Some(e);
                 break;
             }
         }
     }
-    if skipped > 0 {
-        eprintln!("[imports] spotify {id}: {skipped} local/unavailable entries skipped ({seen} of {total} read)");
+    Ok(w)
+}
+
+/// One page of a playlist, anonymous or as the signed-in user.
+async fn page(who: Option<&str>, id: &str, offset: usize) -> Result<Page, String> {
+    let vars = json!({ "uri": format!("spotify:playlist:{id}"), "offset": offset, "limit": PAGE });
+    let v = query(who, "fetchPlaylistContents", |g| &g.hash, vars).await.map_err(|e| format!("spotify pathfinder page {offset}: {e}"))?;
+    parse_contents(&v).map_err(|kind| format!("spotify pathfinder page {offset}: {kind}"))
+}
+
+/// Every track of a playlist: public ones anonymously (`sp_dc` None), the user's own and
+/// private ones with their sign-in (the same session Liked Songs use).
+pub async fn playlist(sp_dc: Option<&str>, id: &str, progress: &(dyn Fn(usize, usize) + Send + Sync)) -> Result<Walked, String> {
+    let w = walk(|o| page(sp_dc, id, o), MAX_TRACKS, progress).await?;
+    if !w.skipped.is_empty() {
+        eprintln!("[imports] spotify {id}: {} local/unavailable entries skipped ({} of {} read)", w.skipped.len(), w.read, w.total);
     }
-    Ok((tracks, total.saturating_sub(skipped)))
+    Ok(w)
+}
+
+/// Name and cover of a playlist as the signed-in user (private playlists have no embed page).
+pub async fn playlist_meta(sp_dc: &str, id: &str) -> Result<(String, String), String> {
+    let vars = json!({ "uri": format!("spotify:playlist:{id}"), "offset": 0, "limit": 1, "enableWatchFeedEntrypoint": false });
+    let v = user_query(sp_dc, "fetchPlaylist", |g| &g.meta_hash, vars).await?;
+    let p = &v["data"]["playlistV2"];
+    let cover = p["images"]["items"][0]["sources"]
+        .as_array()
+        .and_then(|a| a.iter().max_by_key(|x| x["width"].as_u64().unwrap_or(0)))
+        .map(|x| s(&x["url"]))
+        .unwrap_or_default();
+    Ok((s(&p["name"]), cover))
 }
 
 // ------------------------------------------------------------ HMAC-SHA1 (RFC 2104 / FIPS 180-1)
@@ -504,9 +569,87 @@ mod tests {
     #[tokio::test]
     #[ignore = "network"]
     async fn live_big_playlist() {
-        let (t, total) = playlist("6yPiKpy7evrwvZodByKvM9").await.expect("pathfinder");
-        println!("{} of {} tracks; first: {} / {} / {}s", t.len(), total, t[0].title, t[0].artist, t[0].duration);
+        let w = playlist(None, "6yPiKpy7evrwvZodByKvM9", &|_, _| {}).await.expect("pathfinder");
+        let t = &w.items;
+        println!("{} of {} tracks ({} skipped); first: {} / {} / {}s", t.len(), w.total, w.skipped.len(), t[0].title, t[0].artist, t[0].duration);
         assert!(t.len() > 100);
-        assert_eq!(t.len(), total, "every importable track");
+        assert_eq!(t.len() + w.skipped.len(), w.total, "every entry read");
+    }
+
+    /// A `fetchPlaylistContents` answer like Spotify's: `n` entries from `offset`, the
+    /// entry at `local` a local file, the one at `gone` a removed song.
+    fn fixture(offset: usize, n: usize, total: usize, local: Option<usize>, gone: Option<usize>) -> Value {
+        let items: Vec<Value> = (offset..(offset + n).min(total))
+            .map(|i| {
+                if Some(i) == local {
+                    json!({ "itemV2": { "_uri": "spotify:local:Some+Artist:Album:Home+Recording:200", "data": { "__typename": "LocalTrack" } } })
+                } else if Some(i) == gone {
+                    json!({ "itemV2": { "_uri": "spotify:track:x", "data": { "__typename": "NotFound" } } })
+                } else {
+                    json!({ "itemV2": { "_uri": format!("spotify:track:{i}"), "data": {
+                        "__typename": "Track", "name": format!("Song {i}"),
+                        "trackDuration": { "totalMilliseconds": 180_000 + i },
+                        "artists": { "items": [{ "profile": { "name": "Artist" } }] } } } })
+                }
+            })
+            .collect();
+        json!({ "data": { "playlistV2": { "__typename": "Playlist", "content": { "totalCount": total, "items": items } } } })
+    }
+
+    fn walk_fixture(page: usize, total: usize, fail_at: Option<usize>) -> Walked {
+        let seen = std::sync::Mutex::new(Vec::new());
+        let w = futures::executor::block_on(walk(
+            |o| {
+                seen.lock().unwrap().push(o);
+                let v = fixture(o, page, total, Some(3), Some(250));
+                async move {
+                    if Some(o) == fail_at {
+                        return Err("HTTP 500".to_string());
+                    }
+                    parse_contents(&v)
+                }
+            },
+            MAX_TRACKS,
+            &|_, _| {},
+        ))
+        .expect("walk");
+        // Offsets follow what each page really held.
+        let offs = seen.into_inner().unwrap();
+        assert!(offs.windows(2).all(|p| p[1] - p[0] == page), "{offs:?}");
+        w
+    }
+
+    #[test]
+    fn whole_playlist_past_the_first_100() {
+        let w = walk_fixture(100, 1234, None);
+        assert_eq!((w.items.len(), w.skipped.len(), w.read, w.total), (1232, 2, 1234, 1234));
+        assert!(w.error.is_none());
+        assert_eq!(w.items.last().unwrap().title, "Song 1233");
+        assert_eq!(w.skipped[0].reason, "Local file on someone's computer");
+        assert_eq!((w.skipped[0].title.as_str(), w.skipped[0].artist.as_str()), ("Home Recording", "Some Artist"));
+        assert_eq!(w.skipped[1].reason, "No longer on Spotify");
+    }
+
+    #[test]
+    fn server_paging_smaller_than_asked_skips_nothing() {
+        // Asked for 100, Spotify sends 25 a page: the old fixed 100-step read lost 75 of every 100.
+        let w = walk_fixture(25, 260, None);
+        assert_eq!((w.items.len() + w.skipped.len(), w.read), (260, 260));
+    }
+
+    #[test]
+    fn a_failing_later_page_is_reported_not_hidden() {
+        let w = walk_fixture(100, 450, Some(300));
+        assert_eq!(w.read, 300);
+        assert!(w.error.is_some());
+        // The first page failing is an error.
+        let r = futures::executor::block_on(walk(|_| async { Err::<Page, _>("down".to_string()) }, 10, &|_, _| {}));
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn contents_errors_name_the_kind() {
+        let v = json!({ "data": { "playlistV2": { "__typename": "NotFound" } } });
+        assert_eq!(parse_contents(&v).err().as_deref(), Some("NotFound"));
     }
 }

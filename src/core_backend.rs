@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 mod player;
 mod accounts;
 mod browse;
+mod imports;
 
 pub struct CoreBackend {
     core: Arc<Core>,
@@ -221,6 +222,7 @@ fn dsp_of(p: &SoundPrefs) -> DspSettings {
     a.speed = p.speed;
     a.speed_pitch = p.speed_pitch;
     a.pitch = p.pitch;
+    a.volume = p.gain;
     d
 }
 
@@ -315,6 +317,15 @@ impl CoreBackend {
                     CoreEvent::MixesUpdated(Err(e)) => BackendEvent::Toast(format!("Mixes: {e}")),
                     CoreEvent::MixesUpdated(Ok(_)) => BackendEvent::MixesChanged,
                     CoreEvent::DiscordStatus(st) => BackendEvent::Discord((&st).into()),
+                    CoreEvent::ImportReading { job, read, total } => BackendEvent::ImportReading { job, read, total },
+                    CoreEvent::ImportProgress { job, done, total, matched, step: Some(step) } => BackendEvent::ImportStep {
+                        job,
+                        done,
+                        total,
+                        matched,
+                        index: step.index,
+                        status: imports::status_of(step.outcome),
+                    },
                     _ => continue,
                 };
                 if tx.send(out).is_err() {
@@ -385,10 +396,6 @@ impl Backend for CoreBackend {
 
     fn spotify_sign_out(&self) -> Fut<crate::integrations::SpotifyInfo> {
         self.task(accounts::spotify_sign_out(self.core.clone()))
-    }
-
-    fn import_spotify_likes(&self) -> Fut<PlaylistCard> {
-        self.task(accounts::import_spotify_likes(self.core.clone()))
     }
 
     fn sync_likes(&self) -> Fut<crate::integrations::LikesSync> {
@@ -541,31 +548,19 @@ impl Backend for CoreBackend {
         Box::pin(async { Ok(()) })
     }
 
-    fn import_playlist(&self, url: String) -> Fut<PlaylistCard> {
+    fn import_fetch(&self, job: String, link: crate::imports::ImportLink) -> Fut<crate::imports::ImportPreview> {
+        self.task(imports::fetch(self.core.clone(), job, link))
+    }
+
+    fn import_run(&self, job: String, name: String, target: Option<String>, prefer: String) -> Fut<crate::imports::ImportResult> {
+        self.task(imports::run(self.core.clone(), job, name, target, prefer))
+    }
+
+    fn import_cancel(&self, job: String) {
         let c = self.core.clone();
-        self.task(async move {
-            let list = c.imports().fetch(&url).await?;
-            let name = opt(&s(&list, "name")).unwrap_or_else(|| "Imported playlist".into());
-            let job = format!(
-                "import-{}",
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0)
-            );
-            let out = c
-                .imports()
-                .run(&job, &name, list["tracks"].clone(), None, "soundcloud")
-                .await?;
-            let id = s(&out, "playlistId");
-            let data = c.library().get();
-            let p = data
-                .playlists
-                .iter()
-                .find(|p| p.id == id)
-                .ok_or_else(|| anyhow!("No songs from that list could be found"))?;
-            Ok(local_card(p))
-        })
+        self.core.rt.spawn(async move {
+            let _ = c.imports().cancel(&job).await;
+        });
     }
 
     fn download(&self, tracks: Vec<TrackRow>) -> Fut<()> {

@@ -3,6 +3,7 @@
 
 use super::widgets::{Kind, avatar};
 use super::{Cmd, ModalKind, NoxxApp};
+use crate::imports::{ImportPhase, ImportSource};
 use crate::integrations::{DiscordConfig, DiscordField, SpotifyState, ago};
 use crate::theme::*;
 #[allow(unused_imports)]
@@ -106,17 +107,18 @@ impl NoxxApp {
         } else {
             sp.text()
         };
+        let likes_running = self.state.read(cx).import.as_ref().is_some_and(|j| j.running() && j.source == Some(ImportSource::SpotifyLikes));
         let control = if sp.signed_in() {
             let import = self
                 .button(
                     "sp-likes",
                     Some(IconName::Heart),
-                    Some(if it.importing_likes { "Importing…" } else { "Import Liked songs" }.into()),
+                    Some(if likes_running { "Importing…" } else { "Import Liked songs" }.into()),
                     Kind::Accent,
                     32.0,
                     cx,
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.import_spotify_likes(cx))));
+                .on_click(cx.listener(|this, _, w, cx| this.run(Cmd::ImportFrom(ImportSource::SpotifyLikes), w, cx)));
             let out = self
                 .button("sp-out", Some(IconName::LogOut), Some("Sign out".into()), Kind::OnRaised, 32.0, cx)
                 .on_click(cx.listener(|this, _, w, cx| this.open_modal(ModalKind::SpotifySignOut, w, cx)));
@@ -297,19 +299,28 @@ impl NoxxApp {
             Some(s) if s.app_connected => "Developer app connected: playlists import in full, plus your liked songs".to_string(),
             _ => "Playlists, albums and tracks by link, or sign in above for your Liked songs".to_string(),
         };
-        let rows: [(&str, &str, String); 5] = [
-            ("imp-spotify", "Spotify", sp_desc),
-            ("imp-youtube", "YouTube", "Import playlists from YouTube".into()),
-            ("imp-ytmusic", "YouTube Music", "Import playlists from YouTube Music".into()),
-            ("imp-soundcloud", "SoundCloud", "Import any public SoundCloud playlist by link".into()),
-            ("imp-apple", "Apple Music", "Playlists and albums by link".into()),
+        let rows: [(&str, ImportSource, String); 5] = [
+            ("imp-spotify", ImportSource::Spotify, sp_desc),
+            ("imp-youtube", ImportSource::YouTube, "Import playlists from YouTube".into()),
+            ("imp-ytmusic", ImportSource::YouTubeMusic, "Import playlists from YouTube Music".into()),
+            ("imp-soundcloud", ImportSource::SoundCloud, "Import any public SoundCloud playlist by link".into()),
+            ("imp-apple", ImportSource::Apple, "Playlists and albums by link".into()),
         ];
+        // While a job runs, its row says how far it got and opens the progress.
+        let running = self.state.read(cx).import.as_ref().filter(|j| j.running()).map(|j| {
+            let line = match &j.phase {
+                ImportPhase::Matching => format!("Importing: matched {} of {}", j.matched, j.searchable()),
+                _ => "Importing: reading the playlist…".to_string(),
+            };
+            (j.source, line)
+        });
         rows.into_iter()
-            .map(|(key, title, desc)| {
+            .map(|(key, src, desc)| {
+                let busy = running.as_ref().filter(|r| r.0 == Some(src)).map(|r| r.1.clone());
                 let b = self
-                    .button(key, None, Some("Import".into()), Kind::Accent, 32.0, cx)
-                    .on_click(cx.listener(|this, _, w, cx| this.run(Cmd::ImportPlaylist, w, cx)));
-                self.row(title, Some(&desc), b.into_any_element())
+                    .button(key, None, Some(if busy.is_some() { "Show" } else { "Import" }.into()), Kind::Accent, 32.0, cx)
+                    .on_click(cx.listener(move |this, _, w, cx| this.run(Cmd::ImportFrom(src), w, cx)));
+                self.row(src.label(), Some(busy.as_deref().unwrap_or(&desc)), b.into_any_element())
             })
             .collect()
     }

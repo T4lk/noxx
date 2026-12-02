@@ -153,6 +153,36 @@ fn preset_key(active: &str) -> String {
     .to_string()
 }
 
+/// A preset's `fx.audio` values as GPUI sound values (the rest default).
+fn sound_of_audio(a: &cp::FxAudio) -> SoundPrefs {
+    SoundPrefs {
+        speed: a.speed,
+        speed_pitch: a.speed_pitch,
+        pitch: a.pitch,
+        gain: a.volume.clamp(0.0, 2.0),
+        reverb: a.reverb,
+        distortion: a.distortion,
+        echo: a.echo,
+        tone: [a.eq.low, a.eq.mid, a.eq.high],
+        bands: a.eq_bands,
+        ..SoundPrefs::default()
+    }
+}
+
+fn audio_of_sound(s: &SoundPrefs) -> cp::FxAudio {
+    cp::FxAudio {
+        speed: s.speed,
+        speed_pitch: s.speed_pitch,
+        pitch: s.pitch,
+        volume: s.gain,
+        reverb: s.reverb,
+        distortion: s.distortion,
+        echo: s.echo,
+        eq: cp::FxTone { low: s.tone[0], mid: s.tone[1], high: s.tone[2] },
+        eq_bands: s.bands,
+    }
+}
+
 fn preset_id(key: &str) -> String {
     match key {
         "default" | "" => "p_default",
@@ -345,8 +375,16 @@ pub fn to_gpui(c: &cp::Prefs, settings: &Settings, only: &GpuiOnly) -> Prefs {
         sound.speed = a.speed;
         sound.speed_pitch = a.speed_pitch;
         sound.pitch = a.pitch;
+        sound.gain = a.volume.clamp(0.0, 2.0);
         sound.preset = preset_key(&fx.active);
     }
+    // Custom presets always persist (fx.js).
+    let sound_presets = fx
+        .presets
+        .iter()
+        .filter(|p| p.id.starts_with("custom_"))
+        .map(|p| SoundPreset { id: p.id.clone(), name: p.name.chars().take(SoundPreset::MAX_NAME).collect(), sound: sound_of_audio(&p.settings) })
+        .collect::<Vec<_>>();
     let mut keys = d.keys.clone();
     for sc in Shortcut::ALL {
         if let Some(list) = c.keys.get(&action_id(sc)) {
@@ -500,6 +538,7 @@ pub fn to_gpui(c: &cp::Prefs, settings: &Settings, only: &GpuiOnly) -> Prefs {
         multi_instance: settings.multi_instance,
         updates_auto: c.updates.auto,
         sound,
+        sound_presets,
         sleep_minutes: None,
         keys,
         global_keys,
@@ -699,12 +738,13 @@ pub fn apply(p: &Prefs, c: &mut cp::Prefs) {
     a.speed = s.speed;
     a.speed_pitch = s.speed_pitch;
     a.pitch = s.pitch;
-    let active = preset_id(&s.preset);
-    if fx.active != active {
-        // The master gain of fx.js presets ("distortion hard" is 1.25).
-        fx.audio.volume = if active == "p_distortion" { 1.25 } else { 1.0 };
-        fx.active = active;
-    }
+    a.volume = s.gain;
+    fx.active = preset_id(&s.preset);
+    fx.presets = p
+        .sound_presets
+        .iter()
+        .map(|x| cp::FxPreset { id: x.id.clone(), name: x.name.clone(), settings: audio_of_sound(&x.sound) })
+        .collect();
 
     // Shortcuts: only the ones changed from the defaults are stored (empty = defaults).
     let known: Vec<String> = Shortcut::ALL.iter().map(|s| action_id(*s)).collect();

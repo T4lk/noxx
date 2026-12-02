@@ -22,6 +22,7 @@ use std::time::Duration;
 use futures::{stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use crate::events::{ImportOutcome, ImportStep};
 use crate::AppHandle;
 
 use super::youtube::{Src, Yt};
@@ -74,7 +75,22 @@ pub struct Remote {
     pub partial: bool,
     pub note: String,
     pub tracks: Vec<Item>,
+    /// Entries that can't be imported at all (local files, removed songs): shown, not searched.
+    #[serde(default)]
+    pub skipped: Vec<Skip>,
 }
+
+/// An entry of a remote list that can't be imported, and why.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct Skip {
+    pub title: String,
+    #[serde(default)]
+    pub artist: String,
+    pub reason: String,
+}
+
+/// Reading progress of a long list: (entries read, entries the service says there are).
+pub type ReadProgress<'a> = &'a (dyn Fn(usize, usize) + Send + Sync);
 
 // ------------------------------------------------------------ fetch
 
@@ -82,13 +98,19 @@ fn host_of(text: &str) -> String {
     url::Url::parse(text.trim()).ok().and_then(|u| u.host_str().map(|h| h.to_lowercase())).unwrap_or_default()
 }
 
+#[cfg(test)]
 pub async fn fetch(sc: &SoundCloud, data_dir: &Path, text: &str) -> Result<Remote, String> {
+    fetch_with(sc, data_dir, text, &|_, _| {}).await
+}
+
+/// [`fetch`], reporting how far a long list has been read.
+pub async fn fetch_with(sc: &SoundCloud, data_dir: &Path, text: &str, progress: ReadProgress<'_>) -> Result<Remote, String> {
     let text = text.trim();
     if let Some((kind, id)) = spotify::parse_link(text) {
-        return spotify::fetch(data_dir, &kind, &id).await;
+        return spotify::fetch(data_dir, &kind, &id, progress).await;
     }
     if apple::is_link(text) {
-        return apple::fetch(text).await;
+        return apple::fetch(text, progress).await;
     }
     let host = host_of(text);
     if host == "soundcloud.com" || host.ends_with(".soundcloud.com") || host == "snd.sc" {
@@ -96,13 +118,18 @@ pub async fn fetch(sc: &SoundCloud, data_dir: &Path, text: &str) -> Result<Remot
     }
     if host == "youtu.be" || host == "youtube.com" || host.ends_with(".youtube.com") {
         let music = host == "music.youtube.com";
-        let tracks = Yt::global().link(text).await?;
+        let (title, tracks) = Yt::global().link_titled(text, progress).await?;
         if tracks.is_empty() {
             return Err("No tracks found in this YouTube link.".into());
         }
-        let name = if tracks.len() == 1 { tracks[0].title.clone() } else if music { "YouTube Music playlist".into() } else { "YouTube playlist".into() };
+        let name = match title {
+            Some(t) if !t.trim().is_empty() => t,
+            _ if tracks.len() == 1 => tracks[0].title.clone(),
+            _ if music => "YouTube Music playlist".into(),
+            _ => "YouTube playlist".into(),
+        };
         let cover = tracks[0].artwork.clone();
-        return Ok(Remote { name, cover, source: if music { "ytmusic" } else { "youtube" }, total: tracks.len(), partial: false, note: String::new(), tracks: tracks.into_iter().map(Item::ready).collect() });
+        return Ok(Remote { name, cover, source: if music { "ytmusic" } else { "youtube" }, total: tracks.len(), partial: false, note: String::new(), tracks: tracks.into_iter().map(Item::ready).collect(), skipped: Vec::new() });
     }
     Err("Paste a Spotify, Apple Music, SoundCloud or YouTube link.".into())
 }
@@ -115,16 +142,33 @@ async fn soundcloud(sc: &SoundCloud, url: &str) -> Result<Remote, String> {
             (t.title.clone(), t.artwork.clone(), vec![t])
         }
         Some("playlist") | Some("system-playlist") => {
-            let tracks: Vec<Track> = sc.hydrate(&data["tracks"]).await.iter().filter(|t| playable(t)).map(map_track).collect();
-            let cover = data["artwork_url"].as_str().map(|a| crate::soundcloud::artwork(a, "t500x500")).or_else(|| tracks.first().map(|t| t.artwork.clone())).unwrap_or_default();
-            (data["title"].as_str().unwrap_or("SoundCloud playlist").to_string(), cover, tracks)
+            let listed = data["tracks"].as_array().map_or(0, Vec::len);
+            let full = sc.hydrate(&data["tracks"]).await;
+            // A song SoundCloud won't stream here (Go+ preview, region) is still imported: it is
+            // looked up like a Spotify song instead of being dropped.
+            let items: Vec<Item> = full
+                .iter()
+                .map(|t| {
+                    let m = map_track(t);
+                    if playable(t) { Item::ready(m) } else { Item::new(m.title, m.artist, m.duration) }
+                })
+                .collect();
+            let cover = data["artwork_url"].as_str().map(|a| crate::soundcloud::artwork(a, "t500x500")).or_else(|| items.iter().find_map(|i| i.track.as_ref().map(|t| t.artwork.clone()))).unwrap_or_default();
+            let total = (data["track_count"].as_u64().unwrap_or(0) as usize).max(listed);
+            let name = data["title"].as_str().unwrap_or("SoundCloud playlist").to_string();
+            if items.is_empty() {
+                return Err("This SoundCloud playlist has no tracks noxx can read.".into());
+            }
+            let partial = items.len() < total;
+            let note = if partial { format!("SoundCloud returned {} of {total} tracks (the rest are private or removed).", items.len()) } else { String::new() };
+            return Ok(Remote { name, cover, source: "soundcloud", total, partial, note, tracks: items, skipped: Vec::new() });
         }
         other => return Err(format!("This SoundCloud link is a {}, not a playlist or track.", other.unwrap_or("page"))),
     };
     if tracks.is_empty() {
         return Err("This SoundCloud playlist has no playable tracks.".into());
     }
-    Ok(Remote { name, cover, source: "soundcloud", total: tracks.len(), partial: false, note: String::new(), tracks: tracks.into_iter().map(Item::ready).collect() })
+    Ok(Remote { name, cover, source: "soundcloud", total: tracks.len(), partial: false, note: String::new(), tracks: tracks.into_iter().map(Item::ready).collect(), skipped: Vec::new() })
 }
 
 // ------------------------------------------------------------ matching
@@ -225,21 +269,31 @@ async fn match_one(sc: &SoundCloud, prefer: &str, it: &Item) -> Result<Option<Tr
 pub struct Outcome {
     pub tracks: Vec<Track>,
     pub unmatched: Vec<Item>,
+    /// Indexes of items that matched a song already in the list (saved once).
+    pub duplicates: Vec<usize>,
     pub errors: usize,
     pub common_error: String,
     pub cancelled: bool,
 }
 
+/// One finished item, for progress: (done, total, matched so far, index, its result).
+pub struct Step<'a> {
+    pub done: usize,
+    pub total: usize,
+    pub matched: usize,
+    pub index: usize,
+    pub result: &'a Result<Option<Track>, String>,
+}
+
 /// Matches every item, PARALLEL at a time, keeping the original order.
-pub async fn match_all(sc: &SoundCloud, prefer: &str, items: Vec<Item>, cancel: &AtomicBool, progress: impl Fn(usize, usize, usize)) -> Result<Outcome, String> {
+pub async fn match_all(sc: &SoundCloud, prefer: &str, items: Vec<Item>, cancel: &AtomicBool, progress: impl Fn(Step<'_>)) -> Result<Outcome, String> {
     let total = items.len();
     let done = AtomicUsize::new(0);
     let found = AtomicUsize::new(0);
     let errs = AtomicUsize::new(0);
     let abort = AtomicBool::new(false);
-    progress(0, total, 0);
-    let results: Vec<(Item, Result<Option<Track>, String>)> = stream::iter(items)
-        .map(|it| {
+    let results: Vec<(Item, Result<Option<Track>, String>)> = stream::iter(items.into_iter().enumerate())
+        .map(|(index, it)| {
             let (done, found, errs, abort, progress) = (&done, &found, &errs, &abort, &progress);
             async move {
                 if cancel.load(Ordering::Relaxed) || abort.load(Ordering::Relaxed) {
@@ -260,7 +314,7 @@ pub async fn match_all(sc: &SoundCloud, prefer: &str, items: Vec<Item>, cancel: 
                     }
                     _ => {}
                 }
-                progress(d, total, found.load(Ordering::Relaxed));
+                progress(Step { done: d, total, matched: found.load(Ordering::Relaxed), index, result: &r });
                 (it, r)
             }
         })
@@ -270,14 +324,16 @@ pub async fn match_all(sc: &SoundCloud, prefer: &str, items: Vec<Item>, cancel: 
     if abort.load(Ordering::Relaxed) {
         return Err("Search isn't responding, so nothing could be matched. Check your connection and try again.".into());
     }
-    let mut out = Outcome { tracks: Vec::new(), unmatched: Vec::new(), errors: 0, common_error: String::new(), cancelled: cancel.load(Ordering::Relaxed) };
+    let mut out = Outcome { tracks: Vec::new(), unmatched: Vec::new(), duplicates: Vec::new(), errors: 0, common_error: String::new(), cancelled: cancel.load(Ordering::Relaxed) };
     let mut counts: HashMap<String, usize> = HashMap::new();
     let mut seen = std::collections::HashSet::new();
-    for (it, r) in results {
+    for (i, (it, r)) in results.into_iter().enumerate() {
         match r {
             Ok(Some(t)) => {
                 if seen.insert(t.id.clone()) {
                     out.tracks.push(t);
+                } else {
+                    out.duplicates.push(i);
                 }
             }
             Ok(None) => out.unmatched.push(it),
@@ -290,6 +346,15 @@ pub async fn match_all(sc: &SoundCloud, prefer: &str, items: Vec<Item>, cancel: 
     }
     out.common_error = counts.into_iter().max_by_key(|(_, n)| *n).map(|(e, _)| e).unwrap_or_default();
     Ok(out)
+}
+
+/// "soundcloud" | "youtube" | "ytmusic" for a matched track.
+fn source_name(t: &Track) -> &'static str {
+    match t.source.as_str() {
+        "ytm" | "ytmusic" => "ytmusic",
+        _ if t.id.starts_with("yt:") => "youtube",
+        _ => "soundcloud",
+    }
 }
 
 // ------------------------------------------------------------ jobs
@@ -311,8 +376,19 @@ async fn run(app: &AppHandle, args: Value) -> super::Out {
     let sc = state.sc.clone();
     let emit_app = app.clone();
     let job_id = job.clone();
-    let res = match_all(&sc, &prefer, items, &cancel, move |done, total, matched| {
-        emit_app.events.emit(crate::CoreEvent::ImportProgress { job: job_id.clone(), done, total, matched });
+    let res = match_all(&sc, &prefer, items, &cancel, move |st: Step<'_>| {
+        let outcome = match st.result {
+            Ok(Some(t)) => ImportOutcome::Found { title: t.title.clone(), artist: t.artist.clone(), source: source_name(t).into() },
+            Ok(None) => ImportOutcome::NotFound,
+            Err(e) => ImportOutcome::Failed { error: e.clone() },
+        };
+        emit_app.events.emit(crate::CoreEvent::ImportProgress {
+            job: job_id.clone(),
+            done: st.done,
+            total: st.total,
+            matched: st.matched,
+            step: Some(ImportStep { index: st.index, outcome }),
+        });
     })
     .await;
     JOBS.lock().unwrap().remove(&job);
@@ -342,6 +418,7 @@ async fn run(app: &AppHandle, args: Value) -> super::Out {
         "matched": matched,
         "added": added,
         "unmatched": out.unmatched,
+        "duplicates": out.duplicates,
         "errors": out.errors,
         "commonError": out.common_error,
     }))
@@ -355,7 +432,15 @@ pub async fn handle(app: &AppHandle, cmd: &str, args: Value) -> super::Out {
         "fetch" => {
             let url = args["url"].as_str().unwrap_or("");
             let sc = state.sc.clone();
-            Ok(json!(fetch(&sc, &dir, url).await?))
+            // With a job id, long lists report how far they have been read.
+            let job = args["job"].as_str().filter(|j| !j.is_empty()).map(str::to_string);
+            let bus = app.events.clone();
+            let progress = move |read: usize, total: usize| {
+                if let Some(job) = &job {
+                    bus.emit(crate::CoreEvent::ImportReading { job: job.clone(), read, total });
+                }
+            };
+            Ok(json!(fetch_with(&sc, &dir, url, &progress).await?))
         }
         "run" => run(app, args).await,
         // Same song on YouTube Music / YouTube, used when SoundCloud has no playable stream.
@@ -432,7 +517,7 @@ mod tests {
                 Err(e) => format!("error {e}"),
             });
         }
-        let out = match_all(&sc, "soundcloud", items, &none, |_, _, _| {}).await.expect("match");
+        let out = match_all(&sc, "soundcloud", items, &none, |_| {}).await.expect("match");
         println!("match_all: {}/{n} in {:?}", out.tracks.len(), t0.elapsed());
         assert!(out.tracks.len() * 2 >= n, "at least half should match");
     }

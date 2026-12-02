@@ -574,13 +574,30 @@ impl SoundCloud {
             return list;
         }
         let batches: Vec<String> = missing.chunks(HYDRATE_BATCH).map(|c| c.join(",")).collect();
-        let results: Vec<Result<Value>> = stream::iter(batches)
-            .map(|ids| async move { self.api("/tracks", &[("ids", ids)]).await })
+        let results: Vec<(String, Result<Value>)> = stream::iter(batches)
+            .map(|ids| async move {
+                let r = self.api("/tracks", &[("ids", ids.clone())]).await;
+                (ids, r)
+            })
             .buffer_unordered(HYDRATE_PARALLEL)
             .collect()
             .await;
+        // A batch that failed (timeout, 429) is tried once more, so long playlists don't lose
+        // a block of songs in the middle.
+        let mut ok = Vec::new();
+        for (ids, r) in results {
+            match r {
+                Ok(v) => ok.push(v),
+                Err(_) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                    if let Ok(v) = self.api("/tracks", &[("ids", ids)]).await {
+                        ok.push(v);
+                    }
+                }
+            }
+        }
         let mut by_id: HashMap<String, Value> = HashMap::new();
-        for batch in results.into_iter().flatten() {
+        for batch in ok {
             if let Value::Array(items) = batch {
                 for t in items {
                     if let Some(id) = id_of(&t) {

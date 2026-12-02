@@ -36,6 +36,11 @@ fn load(dir: &Path) -> Option<Saved> {
     std::fs::read(path(dir)).ok().and_then(|b| serde_json::from_slice::<Saved>(&b).ok()).filter(|s| !s.sp_dc.is_empty())
 }
 
+/// The saved `sp_dc` session cookie, if signed in (never logged or shown).
+pub fn sp_dc(dir: &Path) -> Option<String> {
+    load(dir).map(|s| s.sp_dc)
+}
+
 /// What's saved, without asking Spotify: { signedIn, name, state: "signed-in" | "signed-out" }.
 pub fn status(dir: &Path) -> Value {
     match load(dir) {

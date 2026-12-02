@@ -468,6 +468,9 @@ pub struct SoundPrefs {
     pub speed_pitch: f32,
     /// Semitones −12..12.
     pub pitch: f32,
+    /// Volume gain of the effect chain, 0..2 (fx.js "Volume gain" 0–200 %).
+    #[serde(default = "one")]
+    pub gain: f32,
     pub normalize: bool,
     /// Last applied preset key.
     pub preset: String,
@@ -491,6 +494,7 @@ impl Default for SoundPrefs {
             speed: 1.0,
             speed_pitch: 1.0,
             pitch: 0.0,
+            gain: 1.0,
             normalize: false,
             preset: "default".into(),
             smooth_presets: true,
@@ -515,7 +519,7 @@ impl SoundPrefs {
         if self.speed != 1.0 || self.speed_pitch != 1.0 || self.pitch != 0.0 {
             parts.push("Speed / pitch");
         }
-        if self.distortion > 0.0 || self.echo > 0.0 || self.reverb > 0.0 {
+        if self.distortion > 0.0 || self.echo > 0.0 || self.reverb > 0.0 || self.gain != 1.0 {
             parts.push("Effects");
         }
         if self.tone.iter().chain(self.bands.iter()).any(|v| *v != 0.0) {
@@ -539,6 +543,7 @@ impl SoundPrefs {
             && self.speed == 1.0
             && self.speed_pitch == 1.0
             && self.pitch == 0.0
+            && self.gain == 1.0
             && !self.normalize
     }
 
@@ -572,11 +577,13 @@ impl SoundPrefs {
         n.speed = m(a.speed, b.speed);
         n.speed_pitch = m(a.speed_pitch, b.speed_pitch);
         n.pitch = m(a.pitch, b.pitch);
+        n.gain = m(a.gain, b.gain);
         n
     }
 
+    /// A built-in preset (fx.js applyPreset): it sets the Audio values only; the enhancer
+    /// and Normalize stay as they are.
     pub fn apply_preset(&mut self, key: &str) {
-        let keep = (self.smooth_presets, self.persist);
         let mut n = SoundPrefs {
             preset: key.to_string(),
             ..SoundPrefs::default()
@@ -593,12 +600,86 @@ impl SoundPrefs {
                 n.speed_pitch = 1.25;
                 n.reverb = 20.0;
             }
-            "distortion" => n.distortion = 75.0,
+            "distortion" => {
+                n.distortion = 75.0;
+                n.gain = 1.25;
+            }
             _ => {}
         }
-        (n.smooth_presets, n.persist) = keep;
-        *self = n;
+        self.set_audio(&n);
+        self.preset = key.to_string();
     }
+
+    /// "Reset audio settings" (fx.js resetAll): the Audio values and the enhancer back to
+    /// the defaults. Normalize, smoothing and "Save sound settings" stay.
+    pub fn reset_all(&mut self) {
+        let keep = (self.normalize, self.smooth_presets, self.persist);
+        *self = SoundPrefs::default();
+        (self.normalize, self.smooth_presets, self.persist) = keep;
+    }
+
+    /// Copies the Audio values (what a preset holds: tempo, pitch, gain, effects, EQ).
+    pub fn set_audio(&mut self, a: &SoundPrefs) {
+        self.speed = a.speed;
+        self.speed_pitch = a.speed_pitch;
+        self.pitch = a.pitch;
+        self.gain = a.gain;
+        self.reverb = a.reverb;
+        self.distortion = a.distortion;
+        self.echo = a.echo;
+        self.tone = a.tone;
+        self.bands = a.bands;
+    }
+
+    /// A custom preset (`custom_*`): its Audio values.
+    pub fn apply_custom(&mut self, p: &SoundPreset) {
+        self.set_audio(&p.sound);
+        self.preset = p.id.clone();
+    }
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+/// A saved sound (fx.js custom presets, `fx.presets`): only the Audio values count.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SoundPreset {
+    /// `custom_<base36>`
+    pub id: String,
+    /// ≤ 28 characters.
+    pub name: String,
+    pub sound: SoundPrefs,
+}
+
+impl SoundPreset {
+    pub const MAX_NAME: usize = 28;
+
+    /// A new preset of `sound`'s Audio values, named `name` (trimmed, ≤ 28 chars). None
+    /// for an empty name.
+    pub fn new(name: &str, sound: &SoundPrefs, now_ms: u128) -> Option<SoundPreset> {
+        let name: String = name.trim().chars().take(Self::MAX_NAME).collect();
+        if name.is_empty() {
+            return None;
+        }
+        let mut s = SoundPrefs::default();
+        s.set_audio(sound);
+        Some(SoundPreset { id: format!("custom_{}", base36(now_ms)), name, sound: s })
+    }
+}
+
+fn base36(mut n: u128) -> String {
+    const D: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    if n == 0 {
+        return "0".into();
+    }
+    let mut out = Vec::new();
+    while n > 0 {
+        out.push(D[(n % 36) as usize]);
+        n /= 36;
+    }
+    out.reverse();
+    String::from_utf8(out).unwrap_or_default()
 }
 
 /// One rebindable action (ui.md §6).
@@ -832,6 +913,9 @@ pub struct Prefs {
     pub updates_auto: bool,
     // Sound
     pub sound: SoundPrefs,
+    /// Custom sound presets (fx.js `fx.presets`), in the order they were saved.
+    #[serde(default)]
+    pub sound_presets: Vec<SoundPreset>,
     pub sleep_minutes: Option<u32>,
     // Keys: action → in-app combos (GPUI keystroke syntax) and system-wide.
     pub keys: HashMap<Shortcut, Vec<String>>,
@@ -951,6 +1035,7 @@ impl Default for Prefs {
             multi_instance: false,
             updates_auto: true,
             sound: SoundPrefs::default(),
+            sound_presets: Vec::new(),
             sleep_minutes: None,
             keys: Shortcut::ALL
                 .iter()

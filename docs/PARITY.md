@@ -38,7 +38,7 @@ Research notes the port is based on: `docs/port/backend.md`, `docs/port/ui.md`, 
 | History | ✅ |
 | Lyrics (LRCLIB, translation) | ✅ |
 | Discover, mixes, radio / My Wave sources (APIs still return `serde_json::Value` for the big page shapes) | 🟡 |
-| Imports: Spotify (guest, web, PKCE), Apple Music, SoundCloud/YouTube links, matcher | ✅ |
+| Imports: Spotify (signed-in `sp_dc` pathfinder first, then PKCE, then anonymous; whole playlists by walking pages by the entries returned), Apple Music (amp-api pages past 100), SoundCloud/YouTube links (up to 200 pages), matcher (exact artist + title + duration, refuses covers/remixes/re-uploads) with progress events per song | ✅ |
 | Spotify Liked songs via `sp_dc` sign-in: pasting `sp_dc` works and is in the UI (Settings > Integrations > Spotify account: Open Spotify, Sign in = paste the cookie, Sign out, Import Liked songs, expired/unknown check on open and 20 s after start); the in-app webview sign-in stays a stub | 🟡 |
 | Discord Rich Presence (one IPC worker per process, kept process-wide on purpose) | ✅ |
 | Settings (backend flags + `prefs.json` for former localStorage prefs, debounced save, session 20 back / 500 ahead) | ✅ |
@@ -88,13 +88,13 @@ Research notes the port is based on: `docs/port/backend.md`, `docs/port/ui.md`, 
 | Context menus, toasts, modals | 🟡 |
 | Settings: all tabs from `docs/port/ui.md` §5 | 🟡 |
 | Settings > Integrations: SoundCloud card (name + avatar, "Session expired, sign in again" + Sign in when expired/unknown, Sync likes with result toast, last synced time, Reconnect, Disconnect), Spotify account, YouTube (yt-dlp status/download, album version), Discord + customize, Import playlists rows (Spotify, YouTube, YouTube Music, SoundCloud, Apple Music → the link import modal). Not yet: the Spotify top-bar pill, the import dialog's Spotify tabs (export files, developer app / PKCE sign-in) and Apple Music export files | 🟡 |
-| Sound settings UI: EQ, effects, tempo/pitch, presets, crossfade, sleep timer | 🟡 |
+| Sound panel: floating card above the player-bar button (6 tabs: Enhancer, Speed & Pitch, Audio FX, Equalizer, Sleep, Presets; saved custom presets; volume gain; summary + reset), same sections in Settings > Sound; crossfade in Settings > Tracks | ✅ |
 | Looks: accent colour (HSL), album auto-colour, card opacity, glow, darken, banner/background image | ✅ `ui/glow.rs`. Album glow = the cover (remote covers fetched over http, 300 px variant) shrunk to 96 px, blurred, `saturate(1.2) brightness(.8)`, stretched to 130% of the window, opacity Album glow × Cover background brightness (Tauri `--nx-glow` × `--cover-bg-brightness`), 200 ms cross-fade. Layers: mesh → glow → background image → frost → darken; cards see-through (Card opacity) whenever something is behind them; Performance mode drops the glow and the frost and makes cards solid (`body.perf`). Banners: Track banners, Banner fit / blur / opacity / fade, banner media replaces only the banner (not the glow) |
 | Blur (glass, `backdrop-filter`) | 🟡 GPUI has no backdrop blur. Approximation: what sits behind the cards is the background image (the glow and mesh are already soft), so a second copy of it, blurred by √(bg blur² + Blur²) with `saturate(120%)` and baked on a worker, is drawn cut to each card's rect (side bar in Full, main, right panel, player) under the see-through cards. Not blurred: the glow/mesh (already soft) and anything else on the window; the copy's corners are square under the card's rounded ones |
 | Background mesh gradient (Advanced: mesh, follows intensity, colour from cover) | ✅ themes.js `meshGradient` baked to a 160 px image (farthest-corner ellipses, fade to the ground); hidden under the cover background and background media like the Tauri app. No mesh brightness / point / speed editor (not in the GPUI prefs) |
 | Layout: Minimal / Full (Settings > Theme) | ✅ Minimal: Home, Discover, Library (tabs), Downloads on the ground. Full: Home, Discover, Likes, Playlists, History, My files, Downloads in a glass side bar card, Library pages titled by page without tabs, back / forward in the top bar. Not ported: Queue as a side bar page (the queue is in the right panel), Home source chips |
 | Background video | ⏸ |
-| Imports UI | 🟡 |
+| Imports UI: dialog with source chips, multi-link paste + detection, Import into, live progress (reading, matched X of N, per-song found / not found / skipped), Stop, summary with Open playlist; Spotify Liked songs through the same dialog. Not yet: export-file imports | 🟡 |
 | Downloads + offline mode UI | 🟡 |
 | Local files (drag and drop onto the window) | ⬜ |
 | File/folder pickers, open URL / path, reveal in folder (`system::dialogs`: rfd + opener) | 🟡 |

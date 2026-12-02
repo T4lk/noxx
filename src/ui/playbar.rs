@@ -3,7 +3,7 @@
 
 use super::covers::stroke_line;
 use super::widgets::{cover, probe, spinner, tip};
-use super::{Cmd, Layout, NoxxApp, RightMode, Route, SettingsTab, SliderDrag};
+use super::{Cmd, Layout, NoxxApp, RightMode, SliderDrag};
 use crate::assets::icon;
 use crate::model::{Repeat, fmt_time};
 use crate::theme::*;
@@ -398,8 +398,9 @@ impl NoxxApp {
             .when(sound_changed || sleeping, |d| {
                 d.child(div().absolute().top(px(5.0)).right(px(5.0)).size(px(6.0)).rounded_full().bg(c(ACCENT)))
             })
+            .child(self.sound_anchor())
             .tooltip(tip("Sound"))
-            .on_click(cx.listener(|this, _, _, cx| this.go(Route::Settings(SettingsTab::Sound), cx)));
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_sound_panel(cx)));
         let lyrics = self
             .icon_btn("pb-lyrics", IconName::Music, 34.0, 17.0, right_mode == RightMode::Lyrics, cx)
             .tooltip(tip("Lyrics"))

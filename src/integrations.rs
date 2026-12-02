@@ -4,7 +4,6 @@
 //! (`Backend::spotify` …); the views only read [`Integrations`].
 
 use crate::app_state::AppState;
-use crate::model::PlaylistCard;
 use gpui_kit::Context;
 use std::time::{Duration, SystemTime};
 
@@ -173,7 +172,6 @@ pub struct Integrations {
     pub spotify: Option<SpotifyInfo>,
     /// Signing in / out or checking.
     pub spotify_busy: bool,
-    pub importing_likes: bool,
     pub discord: Option<DiscordInfo>,
     pub discord_cfg: Option<DiscordConfig>,
     pub sc_last_sync: Option<SystemTime>,
@@ -284,36 +282,6 @@ impl AppState {
                         s.toast("Signed out of Spotify", cx);
                     }
                     Err(e) => s.toast_err(format!("{e:#}"), cx),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Imports the signed-in Spotify account's Liked songs as a new playlist.
-    pub fn import_spotify_likes(&mut self, cx: &mut Context<Self>) {
-        if self.integrations.importing_likes {
-            return;
-        }
-        self.integrations.importing_likes = true;
-        self.toast("Reading your Spotify Liked songs…", cx);
-        cx.notify();
-        let f = self.backend().import_spotify_likes();
-        cx.spawn(async move |this, cx| {
-            let r: anyhow::Result<PlaylistCard> = f.await;
-            let _ = this.update(cx, |s, cx| {
-                s.integrations.importing_likes = false;
-                match r {
-                    Ok(card) => {
-                        s.toast(format!("Imported “{}” · {} songs", card.title, card.track_count), cx);
-                        s.reload_library(cx);
-                    }
-                    Err(e) => {
-                        s.toast_err(format!("{e:#}"), cx);
-                        // An expired sign-in was forgotten: show it.
-                        s.load_spotify(false, cx);
-                    }
                 }
                 cx.notify();
             });

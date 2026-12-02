@@ -820,6 +820,13 @@ The workstreams are ordered by user impact. File overlap is kept small, and the 
 
 **Done when** it matches `discord.js:136-180`, `imports.js:547-584`, `fx.js:651-718`, `:888-916`, `cache.js:83-91`, `home.js:380-510`.
 
+**Status (feat/w6-sound-import):**
+- Sound panel: done. `src/ui/sound.rs` is a popover anchored above the player-bar button (fade + 10 px rise in 140 ms, out in 120 ms; outside click / Esc close). It has fx.js's 6 tabs, custom presets (save, rename, delete; stored in core `fx.presets`), volume gain (`fx.audio.volume`), the summary footer and Reset. Settings › Sound shows the same sections.
+- Imports: done. `src/ui/import_dialog.rs` replaces the link modal: source chips, multi-link paste, detection, Import into, progress from core `ImportReading`/`ImportProgress` events (throttled to 80 ms), per-song status, Stop, and a summary with Open playlist. Integrations rows open it with the platform preselected; Liked songs use it too.
+- Spotify playlists stopped at 100: the playlist path never used the `sp_dc` session and fell back to the 100-song embed page; the guest pager also assumed 100 per page and stopped quietly on the first failed page. Fixed, with fixture tests.
+- Matcher: it now requires the artist, an exact title after removing noise, and a duration within 5 s. It refuses cover/remix/live/sped-up uploads unless the source title has the same word.
+- Not done: the Discord preview card, the Spotify export-file and PKCE tabs, cached songs, and the Home "See all"/customise views and rail pins.
+
 **Suggested order:**
 1. W1, then W2. Together they fix the main complaint.
 2. W3, after or with `feat/anim`.

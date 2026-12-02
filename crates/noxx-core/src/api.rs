@@ -731,6 +731,11 @@ impl ImportsApi {
     pub async fn fetch(&self, url: &str) -> Result<Value> {
         self.0.call("imports.fetch", json!({ "url": url })).await
     }
+    /// [`ImportsApi::fetch`] that reports long reads as `ImportReading { job, .. }` events.
+    /// Entries that can't be imported come back in `skipped: [{title, artist, reason}]`.
+    pub async fn fetch_job(&self, url: &str, job: &str) -> Result<Value> {
+        self.0.call("imports.fetch", json!({ "url": url, "job": job })).await
+    }
     /// Matches items (6 at a time, `ImportProgress` events) and saves a local playlist.
     /// `target`: an existing playlist id, or None for a new one. `prefer`: soundcloud | youtube | ytmusic.
     pub async fn run(&self, job: &str, name: &str, items: Value, target: Option<&str>, prefer: &str) -> Result<Value> {
