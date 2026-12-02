@@ -234,6 +234,19 @@ impl PlayerState {
     }
 
     /// Append songs to the context (radio / autoplay refill).
+    /// Radio from the song that is playing: it keeps playing (no restart) and
+    /// `more` becomes what follows it. The user queue is kept.
+    pub fn radio_from_current(&mut self, more: Vec<TrackRow>) -> bool {
+        let Some(cur) = self.current.clone() else { return false };
+        self.shuffle = false;
+        self.queue = vec![cur];
+        self.radio = None;
+        self.order = vec![0];
+        self.queue_pos = 0;
+        self.extend_context(more);
+        true
+    }
+
     pub fn extend_context(&mut self, more: Vec<TrackRow>) {
         for t in more {
             if self.queue.iter().any(|q| q.key == t.key) {
@@ -265,6 +278,16 @@ mod tests {
 
     fn none(_: &TrackRow) -> bool {
         false
+    }
+
+    #[test]
+    fn radio_from_current_keeps_the_song() {
+        let mut p = PlayerState::default();
+        p.play_list(list(3), 1, Some(true));
+        assert!(p.radio_from_current(vec![t(1), t(7), t(8)]));
+        assert_eq!(p.current.as_ref().unwrap().key, "t1");
+        assert_eq!(p.peek_next().unwrap().key, "t7");
+        assert_eq!(p.queue.len(), 3);
     }
 
     #[test]

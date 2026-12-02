@@ -184,6 +184,9 @@ pub struct AppState {
     /// Keys of liked songs (the truth for every heart in every list).
     pub liked: HashSet<String>,
     pub sleep: Option<Sleep>,
+    /// A running preset blend (dropping it stops it) and where it has got to.
+    sound_tween: Option<Task<()>>,
+    sound_now: Option<SoundPrefs>,
     /// Cache, yt-dlp, update and output device info for Settings.
     pub sys: crate::prefs_bridge::SysInfo,
     /// The restored session's song is shown but not loaded: the first play loads it.
@@ -226,6 +229,8 @@ impl AppState {
             tr_toggled: HashSet::new(),
             liked: HashSet::new(),
             sleep: None,
+            sound_tween: None,
+            sound_now: None,
             sys: Default::default(),
             session_pending,
             search_seq: 0,
@@ -783,7 +788,14 @@ impl AppState {
         let crossfade = self.prefs.crossfade;
         f(&mut self.prefs);
         if self.prefs.sound != before {
-            self.backend.set_sound(&self.prefs.sound);
+            let preset = self.prefs.sound.preset != before.preset;
+            if preset && self.prefs.sound.smooth_presets {
+                self.blend_sound(before, cx);
+            } else {
+                self.sound_tween = None;
+                self.sound_now = None;
+                self.backend.set_sound(&self.prefs.sound);
+            }
         }
         if self.prefs.crossfade != crossfade {
             self.repreload();
@@ -791,6 +803,29 @@ impl AppState {
         self.backend.save_prefs(&self.prefs);
         cx.emit(AppEvent::PrefsChanged);
         cx.notify();
+    }
+
+    /// "Smooth preset transitions": blend the engine from `from` to the
+    /// current sound over 400 ms with a smoothstep (fx.js setAudioSettings).
+    /// The sliders show the new values at once; only the sound glides.
+    fn blend_sound(&mut self, from: SoundPrefs, cx: &mut Context<Self>) {
+        const MS: f32 = 400.0;
+        // A blend still running starts from where it got to.
+        let from = self.sound_now.take().unwrap_or(from);
+        let t0 = Instant::now();
+        self.sound_tween = Some(cx.spawn(async move |this, cx| loop {
+            let k = (t0.elapsed().as_secs_f32() * 1000.0 / MS).min(1.0);
+            let e = k * k * (3.0 - 2.0 * k);
+            let alive = this.update(cx, |s, _| {
+                let now = SoundPrefs::mix(&from, &s.prefs.sound, e);
+                s.backend.set_sound(&now);
+                s.sound_now = (k < 1.0).then_some(now);
+            });
+            if alive.is_err() || k >= 1.0 {
+                break;
+            }
+            cx.background_executor().timer(Duration::from_millis(16)).await;
+        }));
     }
 
     // ------------------------------------------------------------ playback
@@ -1107,9 +1142,15 @@ impl AppState {
         let f = self.backend.radio(seed.clone(), vec![seed.key.clone()]);
         self.toast(format!("Starting {label}"), cx);
         self.run(f, cx, move |s, more, cx| {
-            let mut list = vec![seed];
-            list.extend(more);
-            s.play_list(list, 0, Some(false), cx);
+            let playing = s.player.current.as_ref().is_some_and(|c| c.key == seed.key);
+            if playing && s.player.radio_from_current(more.clone()) {
+                // The seed is the song playing: keep it going, only the queue after it changes.
+                s.repreload();
+            } else {
+                let mut list = vec![seed];
+                list.extend(more);
+                s.play_list(list, 0, Some(false), cx);
+            }
             s.player.radio = Some(label);
             cx.notify();
         });

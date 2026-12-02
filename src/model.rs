@@ -541,6 +541,29 @@ impl SoundPrefs {
         ("distortion", "Distortion hard"),
     ];
 
+    /// The sound `e` (0..1) of the way from `a` to `b`: numbers blend, switches
+    /// take `b`'s (fx.js setAudioSettings).
+    pub fn mix(a: &SoundPrefs, b: &SoundPrefs, e: f32) -> SoundPrefs {
+        let m = |x: f32, y: f32| x + (y - x) * e;
+        let mut n = b.clone();
+        n.vocal = m(a.vocal, b.vocal);
+        n.air = m(a.air, b.air);
+        n.bass = m(a.bass, b.bass);
+        for i in 0..3 {
+            n.tone[i] = m(a.tone[i], b.tone[i]);
+        }
+        for i in 0..10 {
+            n.bands[i] = m(a.bands[i], b.bands[i]);
+        }
+        n.distortion = m(a.distortion, b.distortion);
+        n.echo = m(a.echo, b.echo);
+        n.reverb = m(a.reverb, b.reverb);
+        n.speed = m(a.speed, b.speed);
+        n.speed_pitch = m(a.speed_pitch, b.speed_pitch);
+        n.pitch = m(a.pitch, b.pitch);
+        n
+    }
+
     pub fn apply_preset(&mut self, key: &str) {
         let keep = (self.smooth_presets, self.persist);
         let mut n = SoundPrefs {
