@@ -143,6 +143,10 @@ pub enum Cmd {
     ClearRecent,
     ShowShortcuts,
     EditLyricsOffset(i64),
+    RenamePlaylist(String, String),
+    DeletePlaylist(String, String),
+    RemoveFromPlaylist(String, String),
+    DownloadAll(Vec<TrackRow>),
 }
 
 pub struct NoxxApp {
@@ -181,6 +185,11 @@ pub struct NoxxApp {
     lyrics_seen: Option<String>,
     rebinding: Option<Shortcut>,
     last_frame: Instant,
+    /// The last settings tab (the sidebar's Settings reopens it).
+    pub(crate) settings_tab: SettingsTab,
+    /// My Wave coverflow: the card in the middle.
+    pub(crate) wave_focus: usize,
+    wave_wheel_at: Instant,
     _subs: Vec<Subscription>,
 }
 
@@ -223,7 +232,6 @@ impl NoxxApp {
                     })
                     .detach();
                 }
-                _ => {}
             }),
             cx.subscribe_in(&modal_input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter { .. } = ev {
@@ -269,9 +277,13 @@ impl NoxxApp {
             lyrics_seen: None,
             rebinding: None,
             last_frame: Instant::now(),
+            settings_tab: SettingsTab::Interface,
+            wave_focus: 0,
+            wave_wheel_at: Instant::now(),
             _subs: subs,
         };
-        actions::bind_keys(&me.state.read(cx).prefs, cx);
+        let prefs = me.state.read(cx).prefs.clone();
+        actions::bind_keys(&prefs, cx);
         me
     }
 
@@ -477,6 +489,10 @@ impl NoxxApp {
             Cmd::Search(q) => self.run_search(q, window, cx),
             Cmd::ClearRecent => st.update(cx, |s, cx| s.clear_recent_searches(cx)),
             Cmd::ShowShortcuts => self.open_modal(ModalKind::Shortcuts, window, cx),
+            Cmd::RenamePlaylist(id, name) => self.open_modal(ModalKind::RenamePlaylist(id, name), window, cx),
+            Cmd::DeletePlaylist(id, name) => self.open_modal(ModalKind::DeletePlaylist(id, name), window, cx),
+            Cmd::RemoveFromPlaylist(id, key) => st.update(cx, |s, cx| s.remove_from_playlist(&id, &key, cx)),
+            Cmd::DownloadAll(list) => st.update(cx, |s, cx| s.download(list, cx)),
             Cmd::EditLyricsOffset(d) => {
                 let key = st.read(cx).player.current.as_ref().map(|t| t.key.clone());
                 st.update(cx, |s, cx| s.update_prefs(cx, |p| p.nudge_lyrics_offset(key.as_deref(), d)));
@@ -974,7 +990,8 @@ impl NoxxApp {
                 p.keys.insert(sc, combo.into_iter().collect());
             })
         });
-        actions::bind_keys(&self.state.read(cx).prefs, cx);
+        let prefs = self.state.read(cx).prefs.clone();
+        actions::bind_keys(&prefs, cx);
         let _ = window;
         cx.notify();
     }

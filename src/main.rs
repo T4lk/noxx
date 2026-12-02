@@ -68,7 +68,7 @@ fn main() {
             cx.new(|cx| ui::NoxxApp::new(state, window, cx))
         })
         .expect("failed to open the window");
-        cx.on_window_closed(|cx| {
+        cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
             }

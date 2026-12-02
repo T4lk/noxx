@@ -203,7 +203,7 @@ struct Sim {
     pos_ms: u64,
     dur_ms: u64,
     speed: f32,
-    gen: u64,
+    epoch: u64,
 }
 
 struct Store {
@@ -300,7 +300,7 @@ impl DemoBackend {
         }
     }
 
-    fn gen(&self) -> Gen {
+    fn make(&self) -> Gen {
         Gen {
             art: self.art.clone(),
         }
@@ -532,7 +532,7 @@ impl Backend for DemoBackend {
             signed_in: true,
             expired: false,
             name: Some("noxx listener".into()),
-            avatar: self.gen().art(17),
+            avatar: self.make().art(17),
         };
         self.store.lock().unwrap().account = a.clone();
         ok(a)
@@ -545,20 +545,20 @@ impl Backend for DemoBackend {
     }
 
     fn home(&self) -> Fut<HomeFeed> {
-        let g = self.gen();
+        let g = self.make();
         let st = self.store.lock().unwrap();
         ok(home_feed(&g, &st))
     }
 
     fn refresh_mixes(&self) -> Fut<HomeFeed> {
-        let g = self.gen();
+        let g = self.make();
         let mut st = self.store.lock().unwrap();
         st.mixes_made = true;
         ok(home_feed(&g, &st))
     }
 
     fn search(&self, source: Source, query: String, offset: usize) -> Fut<SearchPage> {
-        let g = self.gen();
+        let g = self.make();
         let base = hash(&format!("{query}{source:?}")) % 100_000 + 10_000 + offset as u64;
         let total = 20 + (base % 3) as usize * 20;
         let n = total.saturating_sub(offset).min(20);
@@ -591,7 +591,7 @@ impl Backend for DemoBackend {
     }
 
     fn discover(&self) -> Fut<DiscoverFeed> {
-        let g = self.gen();
+        let g = self.make();
         ok(DiscoverFeed {
             wave: g.tracks(7000, 15, Source::SoundCloud),
             wave_basis: "Picked from what's trending. Like a few songs to make it yours".into(),
@@ -613,7 +613,7 @@ impl Backend for DemoBackend {
     }
 
     fn library(&self) -> Fut<LibrarySnapshot> {
-        let g = self.gen();
+        let g = self.make();
         let st = self.store.lock().unwrap();
         let playlists = (0..6)
             .map(|i| PlaylistCard {
@@ -638,7 +638,7 @@ impl Backend for DemoBackend {
     }
 
     fn playlist(&self, id: String) -> Fut<PlaylistPage> {
-        let g = self.gen();
+        let g = self.make();
         let st = self.store.lock().unwrap();
         if id == "likes" {
             return ok(PlaylistPage {
@@ -683,7 +683,7 @@ impl Backend for DemoBackend {
     }
 
     fn album(&self, id: String) -> Fut<PlaylistPage> {
-        let g = self.gen();
+        let g = self.make();
         let n = id.trim_start_matches("album:").parse::<u64>().unwrap_or(hash(&id));
         let (artist, _) = g.artist_of(n);
         let a = g.album(n, artist);
@@ -710,7 +710,7 @@ impl Backend for DemoBackend {
     }
 
     fn mix(&self, id: String) -> Fut<PlaylistPage> {
-        let g = self.gen();
+        let g = self.make();
         let n = hash(&id);
         let tracks = g.tracks(n % 40_000 + 60_000, 40, Source::SoundCloud);
         let kind = if id.contains("Daily") {
@@ -739,7 +739,7 @@ impl Backend for DemoBackend {
     }
 
     fn artist(&self, id: String) -> Fut<ArtistPage> {
-        let g = self.gen();
+        let g = self.make();
         let i: usize = id.trim_start_matches("artist:").parse().unwrap_or(0);
         let a = g.artist(i);
         let mut popular = g.tracks(i as u64 * 1000 + 40_000, 10, Source::SoundCloud);
@@ -766,11 +766,11 @@ impl Backend for DemoBackend {
     }
 
     fn lyrics(&self, track: TrackRow) -> Fut<Lyrics> {
-        ok(self.gen().lyrics(&track))
+        ok(self.make().lyrics(&track))
     }
 
     fn radio(&self, seed: TrackRow, avoid: Vec<String>) -> Fut<Vec<TrackRow>> {
-        let g = self.gen();
+        let g = self.make();
         let base = hash(&seed.key) % 80_000 + 100_000 + avoid.len() as u64 * 37;
         let list = g
             .tracks(base, 20, seed.source)
@@ -790,7 +790,7 @@ impl Backend for DemoBackend {
         } else {
             7000
         };
-        ok(self.gen().tracks(base, 15, Source::SoundCloud))
+        ok(self.make().tracks(base, 15, Source::SoundCloud))
     }
 
     fn set_liked(&self, track: TrackRow, liked: bool) -> Fut<bool> {
@@ -836,11 +836,38 @@ impl Backend for DemoBackend {
         ok(true)
     }
 
+    fn remove_from_playlist(&self, playlist_id: String, track_key: String) -> Fut<()> {
+        let mut st = self.store.lock().unwrap();
+        if let Some((card, tracks)) = st.local_playlists.iter_mut().find(|(c, _)| c.id == playlist_id) {
+            tracks.retain(|t| t.key != track_key);
+            card.track_count = tracks.len();
+            card.subtitle = format!("Playlist · {} songs", tracks.len());
+        }
+        ok(())
+    }
+
+    fn rename_playlist(&self, playlist_id: String, name: String) -> Fut<()> {
+        let mut st = self.store.lock().unwrap();
+        if let Some((card, _)) = st.local_playlists.iter_mut().find(|(c, _)| c.id == playlist_id) {
+            card.title = name;
+        }
+        ok(())
+    }
+
+    fn delete_playlist(&self, playlist_id: String) -> Fut<()> {
+        self.store
+            .lock()
+            .unwrap()
+            .local_playlists
+            .retain(|(c, _)| c.id != playlist_id);
+        ok(())
+    }
+
     fn import_playlist(&self, url: String) -> Fut<PlaylistCard> {
         if !url.starts_with("http") {
             return Box::pin(async { Err(anyhow::anyhow!("That doesn't look like a playlist link")) });
         }
-        let g = self.gen();
+        let g = self.make();
         let n = hash(&url);
         let tracks = g.tracks(n % 30_000 + 200_000, 24, Source::SoundCloud);
         let card = PlaylistCard {
@@ -911,7 +938,7 @@ impl Backend for DemoBackend {
     fn play(&self, track: &TrackRow, start_ms: u64) {
         {
             let mut s = self.sim.lock().unwrap();
-            s.gen += 1;
+            s.epoch += 1;
             s.playing = true;
             s.pos_ms = start_ms;
             s.dur_ms = track.duration_ms;
@@ -928,11 +955,11 @@ impl Backend for DemoBackend {
         // "Resolve" the stream for a moment.
         let tx = self.tx.clone();
         let sim = self.sim.clone();
-        let gen = self.sim.lock().unwrap().gen;
+        let epoch = self.sim.lock().unwrap().epoch;
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(180));
             let s = sim.lock().unwrap();
-            if s.gen == gen {
+            if s.epoch == epoch {
                 let _ = tx.send(BackendEvent::State {
                     playing: s.playing,
                     loading: false,
@@ -1063,7 +1090,7 @@ mod tests {
     #[test]
     fn synced_lyrics_are_sorted() {
         let b = DemoBackend::new();
-        let g = b.gen();
+        let g = b.make();
         for n in 0..40 {
             let t = g.track(n, Source::SoundCloud);
             let l = block(b.lyrics(t));
@@ -1075,7 +1102,7 @@ mod tests {
     fn playlists_take_songs_once() {
         let b = DemoBackend::new();
         let card = block(b.create_playlist("Test".into()));
-        let t = b.gen().track(1, Source::SoundCloud);
+        let t = b.make().track(1, Source::SoundCloud);
         assert!(block(b.add_to_playlist(card.id.clone(), t.clone())));
         assert!(!block(b.add_to_playlist(card.id.clone(), t)));
         let p = block(b.playlist(card.id));

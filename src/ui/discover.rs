@@ -1,0 +1,323 @@
+//! Discover (discover.js): the My Wave card with its coverflow, For you,
+//! Stations, Your artists and Song radio.
+
+use super::home::{card_w, per_row};
+use super::widgets::{Kind, cover, page_title, soft_shadow, tip};
+use super::{Cmd, Layout, NoxxApp};
+use crate::app_state::Load;
+use crate::assets::icon;
+use crate::model::TrackRow;
+use crate::motion;
+use crate::theme::*;
+#[allow(unused_imports)]
+use crate::theme::{px, rx, tx};
+use gpui_kit::assets::IconName;
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+/// Scale and opacity of a coverflow card `d` steps from the focused one.
+pub fn flow_look(d: usize) -> (f32, f32) {
+    match d {
+        0 => (1.0, 1.0),
+        1 | 2 => (0.72, 0.6),
+        _ => (0.5, 0.0),
+    }
+}
+
+impl NoxxApp {
+    pub(super) fn discover_view(&mut self, lay: Layout, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let st = self.state.read(cx);
+        let feed = match &st.discover {
+            Load::Ready(d) => d.clone(),
+            other => {
+                let el = Self::loading_state(other).unwrap_or_else(|| div().into_any_element());
+                return self.page("discover", vec![page_title("Discover").into_any_element(), el]);
+            }
+        };
+        let signed_in = st.account.signed_in;
+        let wave_on = st.prefs.my_wave;
+        let current = st.player.current.clone();
+        let cw = lay.content_w();
+        let mut out: Vec<AnyElement> = vec![page_title("Discover").into_any_element()];
+
+        if wave_on {
+            out.push(self.wave_card(&feed.wave, &feed.wave_basis, cw, lay.body_h, cx));
+        }
+
+        let w = card_w(cw, per_row(cw, 150.0, 18.0), 18.0).min(190.0);
+        if !signed_in {
+            let btn = self
+                .button("dc-connect", Some(IconName::Cloud), Some("Connect SoundCloud".into()), Kind::Accent, 34.0, cx)
+                .on_click(cx.listener(|this, _, w, cx| this.open_modal(super::ModalKind::SignIn, w, cx)));
+            out.push(self.section(
+                "For you",
+                None,
+                div()
+                    .p(px(20.0))
+                    .rounded(rx(16.0))
+                    .bg(c(RAISED))
+                    .flex()
+                    .items_center()
+                    .gap(px(18.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(tx(14.0))
+                            .text_color(c(DIM))
+                            .child("Connect SoundCloud to see the mixes and stations it makes for you."),
+                    )
+                    .child(btn)
+                    .into_any_element(),
+            ));
+        } else if !feed.for_you.is_empty() {
+            let cards: Vec<AnyElement> = feed.for_you.iter().map(|p| self.playlist_card(p, w, cx)).collect();
+            let body = self.hrow("dc-foryou", cards, 18.0);
+            out.push(self.section("For you", None, body));
+        }
+        if !feed.stations.is_empty() {
+            let cards: Vec<AnyElement> = feed.stations.iter().map(|m| self.mix_card(m, w, cx)).collect();
+            let body = self.hrow("dc-stations", cards, 18.0);
+            out.push(self.section("Stations", None, body));
+        }
+        if !feed.artists.is_empty() {
+            let cards: Vec<AnyElement> = feed.artists.iter().map(|a| self.artist_card(a, 132.0, cx)).collect();
+            let body = self.hrow("dc-artists", cards, 18.0);
+            out.push(self.section("Your artists", None, body));
+        }
+
+        // Song radio from what is playing.
+        let radio_body = match current {
+            Some(t) => {
+                let t2 = t.clone();
+                let btn = self
+                    .button("dc-radio", Some(IconName::Radio), Some("Start radio".into()), Kind::Accent, 34.0, cx)
+                    .on_click(cx.listener(move |this, _, w, cx| this.run(Cmd::StartRadio(t2.clone()), w, cx)));
+                div()
+                    .p(px(16.0))
+                    .rounded(rx(16.0))
+                    .bg(c(RAISED))
+                    .flex()
+                    .items_center()
+                    .gap(px(16.0))
+                    .child(cover(t.artwork.as_deref(), 56.0, 10.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().text_size(tx(15.0)).font_weight(FontWeight::SEMIBOLD).child(format!("{} radio", t.title)))
+                            .child(div().truncate().text_size(tx(13.0)).text_color(c(DIM)).child("Songs like the one playing now, and it keeps going.")),
+                    )
+                    .child(btn)
+                    .into_any_element()
+            }
+            None => div()
+                .p(px(18.0))
+                .rounded(rx(16.0))
+                .bg(c(RAISED))
+                .text_size(tx(14.0))
+                .text_color(c(DIM))
+                .child("Play a song, then start a radio from it here or from any song's ⋯ menu.")
+                .into_any_element(),
+        };
+        out.push(self.section("Song radio", None, radio_body));
+        self.page("discover", out)
+    }
+
+    fn wave_card(&mut self, wave: &[TrackRow], basis: &str, cw: f32, body_h: f32, cx: &mut Context<Self>) -> AnyElement {
+        let n = wave.len();
+        let focus = self.wave_focus.min(n.saturating_sub(1));
+        let card = (body_h * 0.32).clamp(150.0, 250.0);
+        let refresh = self
+            .icon_btn("wave-refresh", IconName::RefreshCw, 34.0, 16.0, false, cx)
+            .tooltip(tip("New songs"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.wave_focus = 0;
+                this.state.update(cx, |s, cx| s.refresh_wave(cx))
+            }));
+        let play = self
+            .button("wave-play", Some(IconName::Play), Some("Play wave".into()), Kind::Accent, 34.0, cx)
+            .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.play_wave(cx))));
+
+        // Coverflow: the focused card full size, two either side smaller.
+        let mut flow = div()
+            .id("wave-flow")
+            .relative()
+            .w_full()
+            .h(px(card + 8.0))
+            .overflow_hidden()
+            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                let d = ev.delta.pixel_delta(gpui_kit::px(20.0));
+                let v = f32::from(if f32::from(d.x).abs() > f32::from(d.y).abs() { d.x } else { d.y });
+                if v.abs() < 1.0 {
+                    return;
+                }
+                let now = std::time::Instant::now();
+                if now.duration_since(this.wave_wheel_at).as_millis() < 160 {
+                    return;
+                }
+                this.wave_wheel_at = now;
+                if v < 0.0 {
+                    this.wave_focus = (this.wave_focus + 1).min(n.saturating_sub(1));
+                } else {
+                    this.wave_focus = this.wave_focus.saturating_sub(1);
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }));
+        let center = cw / 2.0 - 40.0;
+        for (i, t) in wave.iter().enumerate() {
+            let d = i.abs_diff(focus);
+            if d > 3 {
+                continue;
+            }
+            let (s, o) = flow_look(d);
+            let size = card * s;
+            let side = if i < focus { -1.0 } else { 1.0 };
+            let step = card * 0.62;
+            let shift = match d {
+                0 => 0.0,
+                1 => step,
+                2 => step + card * 0.5,
+                _ => step + card,
+            } * side;
+            let x = center + shift - size / 2.0;
+            let y = (card - size) / 2.0;
+            let wave_list = wave.to_vec();
+            let el = div()
+                .id(SharedString::from(format!("wave-{i}")))
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .size(px(size))
+                .rounded(rx(16.0))
+                .shadow(soft_shadow())
+                .opacity(o)
+                .cursor_pointer()
+                .child(cover(t.artwork.as_deref(), size, 16.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if i == this.wave_focus {
+                        let list = wave_list.clone();
+                        this.state.update(cx, |s, cx| {
+                            s.play_list(list, i, Some(false), cx);
+                            s.player.radio = Some("My Wave".into());
+                        });
+                    } else {
+                        this.wave_focus = i;
+                        cx.notify();
+                    }
+                }))
+                .with_animation(
+                    SharedString::from(format!("wave-{i}-{focus}")),
+                    motion::anim(motion::FADE_MS + 40),
+                    |d, t| d.opacity(0.4 + 0.6 * t),
+                );
+            // The focused card paints last so it sits on top.
+            if d == 0 {
+                continue;
+            }
+            flow = flow.child(el);
+        }
+        if let Some(t) = wave.get(focus) {
+            let wave_list = wave.to_vec();
+            let size = card;
+            flow = flow.child(
+                div()
+                    .id("wave-focus")
+                    .absolute()
+                    .left(px(center - size / 2.0))
+                    .top_0()
+                    .size(px(size))
+                    .rounded(rx(16.0))
+                    .shadow(soft_shadow())
+                    .cursor_pointer()
+                    .child(cover(t.artwork.as_deref(), size, 16.0))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let list = wave_list.clone();
+                        this.state.update(cx, |s, cx| {
+                            s.play_list(list, focus, Some(false), cx);
+                            s.player.radio = Some("My Wave".into());
+                        });
+                    }))
+                    .with_animation(("wave-focus", focus as u64), motion::anim(motion::FADE_MS), |d, t| {
+                        d.opacity(0.5 + 0.5 * t)
+                    }),
+            );
+        }
+        let meta = wave.get(focus).map(|t| {
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(2.0))
+                .child(div().text_size(tx(16.0)).font_weight(FontWeight::BOLD).child(t.title.clone()))
+                .child(div().text_size(tx(13.0)).text_color(c(DIM)).child(t.artist.clone()))
+        });
+        let arrows = |this: &mut Self, key: &str, glyph: IconName, delta: i32, cx: &mut Context<Self>| {
+            this.icon_btn(key.to_string(), glyph, 32.0, 16.0, false, cx)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let f = this.wave_focus as i32 + delta;
+                    this.wave_focus = f.clamp(0, n.saturating_sub(1) as i32) as usize;
+                    cx.notify();
+                }))
+        };
+        let left = arrows(self, "wave-left", IconName::ChevronLeft, -1, cx);
+        let right = arrows(self, "wave-right", IconName::ChevronRight, 1, cx);
+        div()
+            .w_full()
+            .p(px(20.0))
+            .rounded(rx(16.0))
+            .bg(c(RAISED))
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .size(px(40.0))
+                            .rounded_full()
+                            .bg(c(HIGHEST))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon(IconName::AudioLines, 18.0, c(TEXT))),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().text_size(tx(18.0)).font_weight(FontWeight::BOLD).child("My Wave"))
+                            .child(div().truncate().text_size(tx(13.0)).text_color(c(DIM)).child(basis.to_string())),
+                    )
+                    .child(refresh)
+                    .child(play),
+            )
+            .child(flow)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(16.0))
+                    .child(left)
+                    .children(meta)
+                    .child(right),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::flow_look;
+
+    #[test]
+    fn coverflow_fades_with_distance() {
+        assert_eq!(flow_look(0), (1.0, 1.0));
+        assert_eq!(flow_look(2), (0.72, 0.6));
+        assert_eq!(flow_look(3).1, 0.0);
+    }
+}

@@ -500,7 +500,7 @@ impl NoxxApp {
                     );
                 }),
             )
-            .on_scroll_wheel(cx.listener(move |this, ev: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
                 let dy = f32::from(ev.delta.pixel_delta(gpui_kit::px(20.0)).y);
                 if dy == 0.0 {
                     return;

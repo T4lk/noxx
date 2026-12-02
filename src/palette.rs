@@ -353,7 +353,9 @@ mod tests {
         assert!(!p.mono);
         let (h, s, _) = hex_to_hsl(p.surface);
         assert!(s > 0.0);
-        assert!((h - hex_to_hsl(0xB69DF8).0).abs() < 8.0);
+        // A 3 %-saturated, 10 %-light surface only keeps the hue roughly
+        // after rounding to 8-bit channels.
+        assert!((h - hex_to_hsl(0xB69DF8).0).abs() < 30.0, "hue {h}");
         // Primary is a light tint of the accent; text on it is dark.
         assert!(rel_lum(p.primary) > rel_lum(p.on_primary));
         // Button label is readable.

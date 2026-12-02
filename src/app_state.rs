@@ -69,6 +69,9 @@ pub trait Backend: 'static {
     fn set_liked(&self, track: TrackRow, liked: bool) -> Fut<bool>;
     fn create_playlist(&self, name: String) -> Fut<PlaylistCard>;
     fn add_to_playlist(&self, playlist_id: String, track: TrackRow) -> Fut<bool>;
+    fn remove_from_playlist(&self, playlist_id: String, track_key: String) -> Fut<()>;
+    fn rename_playlist(&self, playlist_id: String, name: String) -> Fut<()>;
+    fn delete_playlist(&self, playlist_id: String) -> Fut<()>;
     fn import_playlist(&self, url: String) -> Fut<PlaylistCard>;
     fn download(&self, tracks: Vec<TrackRow>) -> Fut<()>;
     fn follow(&self, artist_id: String, on: bool) -> Fut<bool>;
@@ -552,6 +555,47 @@ impl AppState {
             }
             cx.notify();
         });
+    }
+
+    pub fn remove_from_playlist(&mut self, id: &str, key: &str, cx: &mut Context<Self>) {
+        let pk = PageKey::Playlist(id.to_string());
+        if let Some(Load::Ready(p)) = self.pages.get_mut(&pk) {
+            p.tracks.retain(|t| t.key != key);
+            p.card.track_count = p.tracks.len();
+        }
+        if let Load::Ready(lib) = &mut self.library
+            && let Some(p) = lib.local_playlists.iter_mut().find(|p| p.id == id)
+        {
+            p.track_count = p.track_count.saturating_sub(1);
+        }
+        cx.notify();
+        let f = self.backend.remove_from_playlist(id.to_string(), key.to_string());
+        self.run(f, cx, |s, _, cx| s.toast("Removed from the playlist", cx));
+    }
+
+    pub fn rename_playlist(&mut self, id: &str, name: String, cx: &mut Context<Self>) {
+        let pk = PageKey::Playlist(id.to_string());
+        if let Some(Load::Ready(p)) = self.pages.get_mut(&pk) {
+            p.card.title = name.clone();
+        }
+        if let Load::Ready(lib) = &mut self.library
+            && let Some(p) = lib.local_playlists.iter_mut().find(|p| p.id == id)
+        {
+            p.title = name.clone();
+        }
+        cx.notify();
+        let f = self.backend.rename_playlist(id.to_string(), name);
+        self.run(f, cx, |s, _, cx| s.toast("Playlist renamed", cx));
+    }
+
+    pub fn delete_playlist(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.pages.remove(&PageKey::Playlist(id.to_string()));
+        if let Load::Ready(lib) = &mut self.library {
+            lib.local_playlists.retain(|p| p.id != id);
+        }
+        cx.notify();
+        let f = self.backend.delete_playlist(id.to_string());
+        self.run(f, cx, |s, _, cx| s.toast("Playlist deleted", cx));
     }
 
     pub fn import_playlist(&mut self, url: String, cx: &mut Context<Self>) {

@@ -77,6 +77,8 @@ impl NoxxApp {
         let liked = st.is_liked(&t.key);
         let id = SharedString::from(format!("tr-{:?}-{ix}", std::mem::discriminant(src)));
         let src2 = src.clone();
+        let src3 = src.clone();
+        let src4 = src.clone();
         let t_menu = t.clone();
         let t_like = t.clone();
         let t_queue = t.clone();
@@ -139,7 +141,7 @@ impl NoxxApp {
                     move |this, ev: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         let pos = ev.position();
-                        this.open_track_menu(&t_menu2, None, pos, cx);
+                        this.open_row_menu(&t_menu2, &src3, pos, cx);
                     },
                 )),
             );
@@ -163,7 +165,7 @@ impl NoxxApp {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    this.open_track_menu(&t_menu, None, ev.position, cx);
+                    this.open_row_menu(&t_menu, &src4, ev.position, cx);
                 }),
             )
             .child(div().w(px(26.0)).flex_none().flex().justify_center().child(index))

@@ -4382,11 +4382,13 @@ dependencies = [
  "env_logger",
  "flume",
  "gpui-kit",
+ "image",
  "log",
  "noxx-audio",
  "noxx-core",
  "serde",
  "serde_json",
+ "smallvec",
  "windows-sys 0.101.0",
  "winresource",
 ]

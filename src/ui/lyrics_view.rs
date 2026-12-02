@@ -175,7 +175,7 @@ impl NoxxApp {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.lyrics_scroll)
-            .on_scroll_wheel(cx.listener(|this, _: &ScrollWheelEvent, _, _| {
+            .on_scroll(cx.listener(|this, _: &ScrollEvent, _, _| {
                 this.lyrics_hold = Some(Instant::now() + Duration::from_millis(2500));
             }))
             .child(div().h(px(pad)))
@@ -462,7 +462,8 @@ fn _icon_used() -> IconName {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::sweep_runs;
+    use gpui_kit::hsla;
 
     #[test]
     fn sweep_runs_cover_the_text() {

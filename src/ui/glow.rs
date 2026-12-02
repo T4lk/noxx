@@ -216,7 +216,7 @@ impl NoxxApp {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{auto_color, to_bgra};
 
     #[test]
     fn auto_colour_finds_the_dominant_hue() {

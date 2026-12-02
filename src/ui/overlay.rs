@@ -115,6 +115,10 @@ pub enum ModalKind {
     ImportPlaylist,
     Shortcuts,
     SignIn,
+    /// Rename a local playlist (id, current name).
+    RenamePlaylist(String, String),
+    /// Delete a local playlist (id, name).
+    DeletePlaylist(String, String),
 }
 
 pub struct Modal {
@@ -377,17 +381,22 @@ impl NoxxApp {
         let (value, placeholder) = match &kind {
             ModalKind::CreatePlaylist(_) => ("", "My playlist"),
             ModalKind::ImportPlaylist => ("", "https://soundcloud.com/… or a Spotify / YouTube link"),
+            ModalKind::RenamePlaylist(_, name) => (name.as_str(), "Playlist name"),
             _ => ("", ""),
         };
-        let has_input = matches!(kind, ModalKind::CreatePlaylist(_) | ModalKind::ImportPlaylist);
+        let (value, placeholder) = (value.to_string(), placeholder.to_string());
+        let has_input = matches!(
+            kind,
+            ModalKind::CreatePlaylist(_) | ModalKind::ImportPlaylist | ModalKind::RenamePlaylist(..)
+        );
         self.modal = Some(Modal {
             kind,
             epoch: self.modal_seq,
         });
         if has_input {
             self.modal_input.update(cx, |s, cx| {
-                s.set_value(value.to_string(), window, cx);
-                s.set_placeholder(placeholder.to_string(), window, cx);
+                s.set_value(value.clone(), window, cx);
+                s.set_placeholder(placeholder.clone(), window, cx);
             });
             let h = self.modal_input.read(cx).focus_handle(cx);
             window.focus(&h, cx);
@@ -418,6 +427,17 @@ impl NoxxApp {
                 self.state.update(cx, |s, cx| s.import_playlist(text, cx));
             }
             ModalKind::SignIn => self.state.update(cx, |s, cx| s.sign_in(cx)),
+            ModalKind::RenamePlaylist(id, _) => {
+                if !text.is_empty() {
+                    self.state.update(cx, |s, cx| s.rename_playlist(&id, text, cx));
+                }
+            }
+            ModalKind::DeletePlaylist(id, _) => {
+                self.state.update(cx, |s, cx| s.delete_playlist(&id, cx));
+                if self.route == super::Route::Playlist(id) {
+                    self.go_back(cx);
+                }
+            }
             ModalKind::Shortcuts => {}
         }
         window.focus(&self.focus, cx);
@@ -460,6 +480,14 @@ impl NoxxApp {
                 420.0,
             ),
             ModalKind::Shortcuts => ("Keyboard shortcuts", None, None, false, 560.0),
+            ModalKind::RenamePlaylist(..) => ("Rename playlist", None, Some("Rename"), true, 420.0),
+            ModalKind::DeletePlaylist(_, name) => (
+                "Delete playlist?",
+                Some(format!("“{name}” will be deleted. The songs stay in your library.")),
+                Some("Delete"),
+                false,
+                420.0,
+            ),
         };
         let shortcuts = matches!(m.kind, ModalKind::Shortcuts);
         let mut panel = div()

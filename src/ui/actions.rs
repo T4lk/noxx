@@ -44,28 +44,29 @@ thread_local! {
     static BOUND: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
-fn binding(sc: Shortcut, combo: &str) -> Option<KeyBinding> {
-    let ctx = Some(if sc.while_typing() { TYPING } else { NOT_TYPING });
-    // Validate first: a bad combo in the prefs must not panic.
-    Keystroke::parse(combo.split(' ').next().unwrap_or("")).ok()?;
-    Some(match sc {
-        Shortcut::PlayPause => KeyBinding::new(combo, PlayPause, ctx),
-        Shortcut::Next => KeyBinding::new(combo, NextTrack, ctx),
-        Shortcut::Prev => KeyBinding::new(combo, PrevTrack, ctx),
-        Shortcut::SeekFwd => KeyBinding::new(combo, SeekForward, ctx),
-        Shortcut::SeekBack => KeyBinding::new(combo, SeekBackward, ctx),
-        Shortcut::VolUp => KeyBinding::new(combo, VolumeUp, ctx),
-        Shortcut::VolDown => KeyBinding::new(combo, VolumeDown, ctx),
-        Shortcut::Mute => KeyBinding::new(combo, Mute, ctx),
-        Shortcut::Like => KeyBinding::new(combo, LikeCurrent, ctx),
-        Shortcut::Shuffle => KeyBinding::new(combo, ToggleShuffle, ctx),
-        Shortcut::Repeat => KeyBinding::new(combo, CycleRepeat, ctx),
-        Shortcut::Search => KeyBinding::new(combo, FocusSearch, ctx),
-        Shortcut::Back => KeyBinding::new(combo, GoBack, ctx),
-        Shortcut::Forward => KeyBinding::new(combo, GoForward, ctx),
-        Shortcut::ShowWindow => KeyBinding::new(combo, ShowWindow, ctx),
-        Shortcut::MiniPlayer => KeyBinding::new(combo, MiniPlayer, ctx),
-    })
+fn binding(sc: Shortcut, combo: &str, cx: &App) -> Option<KeyBinding> {
+    let ctx = if sc.while_typing() { TYPING } else { NOT_TYPING };
+    let pred = KeyBindingContextPredicate::parse(ctx).ok().map(std::rc::Rc::new);
+    let action: Box<dyn Action> = match sc {
+        Shortcut::PlayPause => Box::new(PlayPause),
+        Shortcut::Next => Box::new(NextTrack),
+        Shortcut::Prev => Box::new(PrevTrack),
+        Shortcut::SeekFwd => Box::new(SeekForward),
+        Shortcut::SeekBack => Box::new(SeekBackward),
+        Shortcut::VolUp => Box::new(VolumeUp),
+        Shortcut::VolDown => Box::new(VolumeDown),
+        Shortcut::Mute => Box::new(Mute),
+        Shortcut::Like => Box::new(LikeCurrent),
+        Shortcut::Shuffle => Box::new(ToggleShuffle),
+        Shortcut::Repeat => Box::new(CycleRepeat),
+        Shortcut::Search => Box::new(FocusSearch),
+        Shortcut::Back => Box::new(GoBack),
+        Shortcut::Forward => Box::new(GoForward),
+        Shortcut::ShowWindow => Box::new(ShowWindow),
+        Shortcut::MiniPlayer => Box::new(MiniPlayer),
+    };
+    // A bad combo in the prefs must not panic: `load` reports it.
+    KeyBinding::load(combo, action, pred, false, None, cx).ok()
 }
 
 /// (Re)bind the shortcuts from the prefs. Later bindings win in GPUI, so a
@@ -80,7 +81,7 @@ pub fn bind_keys(prefs: &Prefs, cx: &mut App) {
             .cloned()
             .unwrap_or_else(|| sc.default_keys().iter().map(|s| s.to_string()).collect());
         for k in keys {
-            if let Some(b) = binding(sc, &k) {
+            if let Some(b) = binding(sc, &k, cx) {
                 list.push(b);
                 combos.push(k);
             }
@@ -88,10 +89,11 @@ pub fn bind_keys(prefs: &Prefs, cx: &mut App) {
     }
     BOUND.with(|b| {
         let mut b = b.borrow_mut();
+        let pred = KeyBindingContextPredicate::parse(TYPING).ok().map(std::rc::Rc::new);
         let dropped: Vec<KeyBinding> = b
             .iter()
             .filter(|k| !combos.contains(k))
-            .map(|k| KeyBinding::new(k, NoAction, Some(TYPING)))
+            .filter_map(|k| KeyBinding::load(k, Box::new(NoAction), pred.clone(), false, None, cx).ok())
             .collect();
         cx.bind_keys(dropped);
         *b = combos;
@@ -215,7 +217,9 @@ impl NoxxApp {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::combo_label;
+    use crate::model::Shortcut;
+    use gpui_kit::Keystroke;
 
     #[test]
     fn labels_read_like_the_web_app() {
