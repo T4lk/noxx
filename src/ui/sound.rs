@@ -217,7 +217,29 @@ impl NoxxApp {
         }
         let sleep_rows = vec![self.row("Sleep timer", Some(&left), div().into_any_element()), sleep_chips.into_any_element()];
 
+        // ---- output device
+        let (devices, current) = {
+            let st = self.state.read(cx);
+            (st.sys.devices.clone(), st.prefs.output_device.clone())
+        };
+        let mut choices: Vec<(String, Cmd)> = vec![(
+            "System default".to_string(),
+            Cmd::Prefs(std::rc::Rc::new(|p: &mut Prefs| p.output_device = None)),
+        )];
+        for d in &devices {
+            let name = d.clone();
+            choices.push((d.clone(), Cmd::Prefs(std::rc::Rc::new(move |p: &mut Prefs| p.output_device = Some(name.clone())))));
+        }
+        let label = match &current {
+            Some(d) if !devices.is_empty() && !devices.contains(d) => format!("{d} (not connected)"),
+            Some(d) => d.clone(),
+            None => "System default".to_string(),
+        };
+        let device_dd = self.dropdown("out-device", label, choices, 240.0, cx);
+        let output = vec![self.row("Output device", Some("Where noxx plays."), device_dd)];
+
         vec![
+            self.group("Output", output),
             self.group("Presets", presets),
             self.group("Speed and pitch", tempo),
             self.group("Enhancer", enhancer),

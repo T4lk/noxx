@@ -192,6 +192,9 @@ impl NoxxApp {
 
     pub fn set_settings_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         self.settings_tab = tab;
+        if matches!(tab, SettingsTab::Storage | SettingsTab::Integrations | SettingsTab::Sound) {
+            self.state.update(cx, |s, cx| s.refresh_sys(cx));
+        }
         if matches!(self.route, Route::Settings(_)) {
             // Switching tabs is not a history step.
             self.route = Route::Settings(tab);
@@ -205,6 +208,10 @@ impl NoxxApp {
 
     pub(super) fn settings_view(&mut self, tab: SettingsTab, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.settings_tab = tab;
+        if !self.state.read(cx).sys.loaded {
+            let st = self.state.clone();
+            cx.defer(move |cx| st.update(cx, |s, cx| s.refresh_sys(cx)));
+        }
         let narrow = lay.main_w < 700.0;
         let mut nav = div().flex().gap(px(2.0)).when(!narrow, |d| d.flex_col().w(px(180.0)).flex_none());
         for (t, label, glyph) in TABS {
@@ -813,7 +820,19 @@ impl NoxxApp {
 
     fn integrations_tab(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let acct = self.state.read(cx).account.clone();
-        let sc = if acct.signed_in {
+        let sc = if acct.signed_in && acct.expired {
+            let again = self
+                .button("sc-again", Some(IconName::LogIn), Some("Reconnect".into()), Kind::Accent, 32.0, cx)
+                .on_click(cx.listener(|this, _, w, cx| this.open_modal(super::ModalKind::SignIn, w, cx)));
+            let out = self
+                .button("sc-out", Some(IconName::LogOut), Some("Disconnect".into()), Kind::OnRaised, 32.0, cx)
+                .on_click(cx.listener(|this, _, w, cx| this.run(Cmd::SignOut, w, cx)));
+            self.row(
+                &format!("SoundCloud · {}", acct.name.clone().unwrap_or_default()),
+                Some("Your SoundCloud session expired. Reconnect to sync your likes again."),
+                div().flex().gap(px(6.0)).child(again).child(out).into_any_element(),
+            )
+        } else if acct.signed_in {
             let sync = self
                 .button("sc-sync", Some(IconName::RefreshCw), Some("Sync likes".into()), Kind::OnRaised, 32.0, cx)
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -838,14 +857,34 @@ impl NoxxApp {
                 cx,
             )
         };
-        let yt = vec![self.toggle_row(
-            "album-ver",
-            "Album version of music videos",
-            Some("Play the album recording instead of the video's audio when there is one."),
-            |p| p.album_version,
-            |p, v| p.album_version = v,
-            cx,
-        )];
+        let tools = self.state.read(cx).sys.tools.clone();
+        let (tools_desc, tools_btn) = match &tools {
+            None => ("Checking…".to_string(), None),
+            Some(t) if t.downloading => (format!("Downloading yt-dlp… {}%", t.percent), None),
+            Some(t) => match (&t.ytdlp, &t.error) {
+                (_, Some(e)) => (format!("Download failed: {e}"), Some("Try again")),
+                (Some(path), None) => (format!("Installed · {path}"), Some("Update")),
+                (None, None) => ("Needed for some YouTube songs and downloads.".to_string(), Some("Download")),
+            },
+        };
+        let tools_ctl = match tools_btn {
+            Some(label) => self
+                .button("ytdlp", Some(IconName::Download), Some(label.into()), Kind::OnRaised, 32.0, cx)
+                .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.install_ytdlp(cx))))
+                .into_any_element(),
+            None => div().into_any_element(),
+        };
+        let yt = vec![
+            self.row("yt-dlp", Some(&tools_desc), tools_ctl),
+            self.toggle_row(
+                "album-ver",
+                "Album version of music videos",
+                Some("Play the album recording instead of the video's audio when there is one."),
+                |p| p.album_version,
+                |p, v| p.album_version = v,
+                cx,
+            ),
+        ];
         let discord = vec![self.toggle_row(
             "discord",
             "Discord status",
@@ -886,14 +925,32 @@ impl NoxxApp {
             })
             .unwrap_or_default();
         let limit = st.prefs.cache_limit_gb;
-        let music = st.prefs.music_folder.clone();
+        let folders_now = st.prefs.local_folders.clone();
         let dls = st.prefs.download_folder.clone();
+        let cache_desc = match &st.sys.cache {
+            Some(ci) => format!(
+                "{} songs · {} of {} · other data {}",
+                ci.songs,
+                crate::prefs_bridge::fmt_bytes(ci.song_bytes),
+                crate::prefs_bridge::fmt_bytes(ci.limit_bytes),
+                crate::prefs_bridge::fmt_bytes(ci.other_bytes)
+            ),
+            None => "Counting…".to_string(),
+        };
         let lib = vec![self.row("Your library", Some(&summary), div().into_any_element())];
         let sizes: [(f32, &'static str); 6] = [(0.5, "0.5 GB"), (1.0, "1 GB"), (3.0, "3 GB"), (5.0, "5 GB"), (10.0, "10 GB"), (20.0, "20 GB")];
         let size_seg = self.segmented("cache-size", &sizes, limit, |this, v, _, cx| this.set_prefs(cx, |p| p.cache_limit_gb = v), cx);
         let cache = vec![
             self.toggle_row("song-cache", "Song cache", Some("Keeps songs you play so they start instantly next time."), |p| p.song_cache, |p, v| p.song_cache = v, cx),
             self.row("Cache size", None, size_seg.into_any_element()),
+            self.button_row(
+                "cache-clear",
+                "Clear cache",
+                Some(&cache_desc),
+                "Clear",
+                |this, _, cx| this.state.update(cx, |s, cx| s.load_cache_info(true, cx)),
+                cx,
+            ),
             self.toggle_row("auto-likes", "Liked songs offline", Some("Download songs you like automatically."), |p| p.auto_likes, |p, v| p.auto_likes = v, cx),
             self.slider_row(
                 "auto-likes-max",
@@ -908,24 +965,45 @@ impl NoxxApp {
                 cx,
             ),
         ];
-        let folders = vec![
-            self.button_row(
-                "music-folder",
-                "Music folder",
-                Some(music.as_deref().unwrap_or("Not set")),
-                "Choose",
-                |this, _, cx| this.pick_folder(super::library::FolderPref::Music, cx),
-                cx,
-            ),
-            self.button_row(
-                "dl-folder-set",
-                "Download folder",
-                Some(dls.as_deref().unwrap_or("The default Music folder")),
-                "Choose",
-                |this, _, cx| this.pick_folder(super::library::FolderPref::Downloads, cx),
-                cx,
-            ),
-        ];
+        let mut folders = Vec::new();
+        for (i, f) in folders_now.iter().enumerate() {
+            let rm = self
+                .button(format!("local-rm-{i}"), Some(IconName::X), None, Kind::OnRaised, 32.0, cx)
+                .tooltip(super::widgets::tip("Remove from My files"));
+            let f2 = f.clone();
+            let rm = rm.on_click(cx.listener(move |this, _, _, cx| {
+                let f = f2.clone();
+                this.set_prefs(cx, |p| {
+                    p.local_folders.retain(|x| *x != f);
+                    p.music_folder = p.local_folders.first().cloned();
+                })
+            }));
+            folders.push(self.row(f, None, rm.into_any_element()));
+        }
+        let add = self
+            .button("music-folder", Some(IconName::Plus), Some("Add folder".into()), Kind::OnRaised, 32.0, cx)
+            .on_click(cx.listener(|this, _, _, cx| this.pick_folder(super::library::FolderPref::Music, cx)));
+        let rescan = self
+            .button("local-rescan", Some(IconName::RefreshCw), Some("Rescan".into()), Kind::OnRaised, 32.0, cx)
+            .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.rescan_local(cx))));
+        folders.push(self.row(
+            "My files",
+            Some(if folders_now.is_empty() { "Add folders with your music to play them in noxx." } else { "Folders noxx plays your own music from." }),
+            div().flex().gap(px(6.0)).child(add).children((!folders_now.is_empty()).then_some(rescan)).into_any_element(),
+        ));
+        let choose = self
+            .button("dl-folder-set", None, Some("Choose".into()), Kind::OnRaised, 32.0, cx)
+            .on_click(cx.listener(|this, _, _, cx| this.pick_folder(super::library::FolderPref::Downloads, cx)));
+        let reset = dls.is_some().then(|| {
+            self.button("dl-folder-reset", Some(IconName::X), None, Kind::OnRaised, 32.0, cx)
+                .tooltip(super::widgets::tip("Back to the default folder"))
+                .on_click(cx.listener(|this, _, _, cx| this.set_prefs(cx, |p| p.download_folder = None)))
+        });
+        folders.push(self.row(
+            "Download folder",
+            Some(dls.as_deref().unwrap_or("The default Music folder")),
+            div().flex().gap(px(6.0)).child(choose).children(reset).into_any_element(),
+        ));
         vec![
             self.group("Library", lib),
             self.group("Cache and offline", cache),
@@ -991,7 +1069,30 @@ impl NoxxApp {
         ];
         let updates = vec![
             self.toggle_row("upd-auto", "Check for updates automatically", None, |p| p.updates_auto, |p, v| p.updates_auto = v, cx),
-            self.button_row("upd-now", "Check now", None, "Check", |this, _, cx| this.info("You have the latest noxx", cx), cx),
+            {
+                let st = self.state.read(cx);
+                let desc = if st.sys.checking_update {
+                    "Checking…".to_string()
+                } else {
+                    match &st.sys.update {
+                        Some(u) if u.available => format!(
+                            "noxx {} is available{}",
+                            u.version.clone().unwrap_or_default(),
+                            if u.manual { " · get it from the download page" } else { "" }
+                        ),
+                        Some(u) => format!("You have the latest noxx ({})", u.current),
+                        None => String::new(),
+                    }
+                };
+                self.button_row(
+                    "upd-now",
+                    "Check now",
+                    (!desc.is_empty()).then_some(desc.as_str()),
+                    "Check",
+                    |this, _, cx| this.state.update(cx, |s, cx| s.check_update(cx)),
+                    cx,
+                )
+            },
         ];
         vec![self.group("About", about), self.group("Updates", updates)]
     }
