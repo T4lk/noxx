@@ -53,6 +53,8 @@ pub struct Session {
     pub v: u32,
     /// Tracks in play order: at most 20 before `pos` and 500 after it.
     pub tracks: Vec<Track>,
+    /// The Tauri app saved `-1` for "nothing playing yet"; that reads as 0.
+    #[serde(deserialize_with = "lenient_pos")]
     pub pos: usize,
     pub current: Option<Track>,
     /// "Play next" / "Add to queue" items (at most 200).
@@ -61,6 +63,11 @@ pub struct Session {
     pub at: f64,
     /// Radio / My Wave state to resume (`dc.auto`), opaque to the core.
     pub auto: Option<Value>,
+}
+
+fn lenient_pos<'de, D: serde::Deserializer<'de>>(d: D) -> Result<usize, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(v.as_f64().filter(|n| n.is_finite() && *n > 0.0).map(|n| n as usize).unwrap_or(0))
 }
 
 impl Session {
@@ -709,5 +716,11 @@ mod tests {
         assert_eq!(s.resume_at(), 0.0, "within 5 s of the end");
         s.at = 50.0;
         assert_eq!(s.resume_at(), 50.0);
+    }
+
+    #[test]
+    fn session_pos_minus_one_loads() {
+        let s: Session = serde_json::from_value(serde_json::json!({ "v": 1, "tracks": [], "pos": -1, "current": null, "user_queue": [], "at": 0.0 })).unwrap();
+        assert_eq!(s.pos, 0);
     }
 }

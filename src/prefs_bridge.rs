@@ -373,6 +373,7 @@ pub fn to_gpui(c: &cp::Prefs, settings: &Settings, only: &GpuiOnly) -> Prefs {
             120..240 => RailMode::Normal,
             _ => RailMode::Wide,
         },
+        rail_wide_width: c.rail_wide_width.clamp(280, 380) as f32,
         m3_cover: c.m3_cover,
         music_sources: match c.music_sources.as_str() {
             "sc" => MusicSources::SoundCloud,
@@ -529,11 +530,12 @@ pub fn apply(p: &Prefs, c: &mut cp::Prefs) {
         120..240 => RailMode::Normal,
         _ => RailMode::Wide,
     };
-    if rail_now != p.rail {
+    c.rail_wide_width = (p.rail_wide_width.round() as u32).clamp(280, 380);
+    if rail_now != p.rail || p.rail == RailMode::Wide {
         c.rail_width = match p.rail {
             RailMode::Icons => 80,
             RailMode::Normal => 184,
-            RailMode::Wide => c.rail_wide_width.clamp(280, 380),
+            RailMode::Wide => c.rail_wide_width,
         };
     }
     c.m3_cover = p.m3_cover;
@@ -1362,6 +1364,7 @@ mod tests {
         p.autoplay = false;
         p.resume_session = false;
         p.rail = RailMode::Wide;
+        p.rail_wide_width = 350.0;
         p.music_sources = MusicSources::YouTube;
         p.np_cover = NpCover::Shaped;
         p.mini_viz = MiniViz::Dots;
