@@ -222,6 +222,7 @@ impl NoxxApp {
         div()
             .size_full()
             .relative()
+            .overflow_hidden()
             .child(super::widgets::probe(&host))
             .children(bg)
             .children(glow)

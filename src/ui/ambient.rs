@@ -75,6 +75,20 @@ impl OrbState {
     }
 }
 
+/// Clear the outer ring of an orb canvas (straight alpha, so the colour stays and the
+/// upscale has no dark rim): the host's edge then blends the last real texel with a
+/// clear one, a soft fade instead of a hard, flickering line.
+pub fn orb_pad((w, h, mut px): (u32, u32, Vec<u8>)) -> (u32, u32, Vec<u8>) {
+    for y in 0..h {
+        for x in 0..w {
+            if x == 0 || y == 0 || x + 1 == w || y + 1 == h {
+                px[((y * w + x) * 4 + 3) as usize] = 0;
+            }
+        }
+    }
+    (w, h, px)
+}
+
 /// One radial-gradient orb on the canvas: centre, radius, global alpha, colour.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Orb {
@@ -349,7 +363,12 @@ impl NoxxApp {
         let canvas = self.amb.canvases.entry(key).or_default();
         let redraw = wanted && canvas.at.is_none_or(|t| now.duration_since(t) >= orb_frame().saturating_sub(Duration::from_millis(2)));
         if redraw || canvas.img.is_none() {
-            let px = orb_pixels(w, h, &orbs(&st, k, centre, a, b));
+            // One extra texel all round, drawn outside the host: GPUI's atlas has no
+            // padding and samples linearly, so the image's outer half-texel picks up
+            // whatever sits next to it in the atlas and flickers. That band now lies
+            // outside the panel, where the clip hides it.
+            let (cx0, cy0, base) = centre;
+            let px = orb_pad(orb_pixels(w + 2, h + 2, &orbs(&st, k, (cx0 + 1.0, cy0 + 1.0, base), a, b)));
             if let Some(img) = super::glow::render_image(px) {
                 if let Some(old) = canvas.img.replace(img) {
                     self.amb.old.push(old);
@@ -365,13 +384,17 @@ impl NoxxApp {
         }
         // nowplaying.css:77-79: opacity .85, .7 on light themes.
         let alpha = if light { 0.7 } else { 0.85 };
+        // The image reaches one texel past each edge (see orb_pad); its corners stay
+        // concentric with the host's.
+        let (tw, th) = (host_w / w as f32, host_h / h as f32);
         Some(
             div()
                 .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .child(img(orb_img).size_full().object_fit(ObjectFit::Fill).opacity(alpha * vis).rounded(rx(crate::theme::CARD_R)))
+                .top(px(-th))
+                .left(px(-tw))
+                .w(px(host_w + 2.0 * tw))
+                .h(px(host_h + 2.0 * th))
+                .child(img(orb_img).size_full().object_fit(ObjectFit::Fill).opacity(alpha * vis).rounded(rx(crate::theme::CARD_R + tw.min(th))))
                 .into_any_element(),
         )
     }
