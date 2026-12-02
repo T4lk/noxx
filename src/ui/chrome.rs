@@ -37,6 +37,46 @@ pub fn rail_snap(w: f32) -> (RailMode, f32) {
     }
 }
 
+/// Side bar pages (look-noxx.js): Minimal has Home, Discover, Library (one page with
+/// tabs) and Downloads; Full has every page.
+pub fn rail_items(full: bool, show_local: bool) -> Vec<(&'static str, &'static str, IconName, Route)> {
+    let mut v = vec![
+        ("home", "Home", IconName::House, Route::Home),
+        ("discover", "Discover", IconName::Compass, Route::Discover),
+    ];
+    if full {
+        v.push(("likes", "Likes", IconName::Heart, Route::Library(LibTab::Likes)));
+        v.push(("playlists", "Playlists", IconName::ListMusic, Route::Library(LibTab::Playlists)));
+        v.push(("history", "History", IconName::Clock, Route::Library(LibTab::History)));
+        if show_local {
+            v.push(("files", "My files", IconName::FileMusic, Route::Library(LibTab::Files)));
+        }
+    } else {
+        v.push(("library", "Library", IconName::Library, Route::Library(LibTab::Likes)));
+    }
+    v.push(("downloads", "Downloads", IconName::Download, Route::Library(LibTab::Downloads)));
+    v
+}
+
+/// The side bar item a page lights up.
+pub fn rail_active(route: &Route, full: bool) -> &'static str {
+    match route {
+        Route::Home => "home",
+        Route::Discover | Route::Artist(_) | Route::Mix(_) => "discover",
+        Route::Library(LibTab::Downloads) => "downloads",
+        Route::Library(t) if full => match t {
+            LibTab::Likes => "likes",
+            LibTab::History => "history",
+            LibTab::Files => "files",
+            _ => "playlists",
+        },
+        Route::Playlist(_) | Route::Album(_) if full => "playlists",
+        Route::Library(_) | Route::Playlist(_) | Route::Album(_) => "library",
+        Route::Settings(_) => "settings",
+        _ => "",
+    }
+}
+
 pub fn source_icon(s: Source) -> IconName {
     match s {
         Source::SoundCloud => IconName::Cloud,
@@ -268,6 +308,27 @@ impl NoxxApp {
                 }
             }));
 
+        // Full layout: back / forward next to the wordmark (look-noxx.js; Minimal hides
+        // `.nav-history`).
+        let history = super::glow::full_layout(&self.state.read(cx).prefs).then(|| {
+            let (can_back, can_fwd) = (!self.back.is_empty(), !self.fwd.is_empty());
+            let back = self
+                .icon_btn("nav-back", IconName::ChevronLeft, 30.0, 17.0, false, cx)
+                .occlude()
+                .when(!can_back, |d| d.opacity(0.4))
+                .tooltip(tip("Back"))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)));
+            let fwd = self
+                .icon_btn("nav-fwd", IconName::ChevronRight, 30.0, 17.0, false, cx)
+                .occlude()
+                .when(!can_fwd, |d| d.opacity(0.4))
+                .tooltip(tip("Forward"))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _, _, cx| this.go_forward(cx)));
+            div().flex().flex_none().items_center().gap(px(2.0)).ml(px(14.0)).child(back).child(fwd)
+        });
+
         div()
             .id("topbar")
             .h(px(TOPBAR_H))
@@ -302,6 +363,7 @@ impl NoxxApp {
                     .text_color(c(TEXT))
                     .child("noxx"),
             )
+            .children(history)
             .child(div().flex_1())
             .child(div().flex().items_center().gap(px(14.0)).child(account).child(controls))
             .child(search)
@@ -388,22 +450,13 @@ impl NoxxApp {
     /// The sidebar: Home, Discover, Library, Downloads … Settings at the bottom.
     pub(super) fn rail(&mut self, lay: Layout, cx: &mut Context<Self>) -> AnyElement {
         let icons = lay.icons;
-        let active = match &self.route {
-            Route::Home => "home",
-            Route::Discover | Route::Artist(_) | Route::Mix(_) => "discover",
-            Route::Library(LibTab::Downloads) => "downloads",
-            Route::Library(_) | Route::Playlist(_) | Route::Album(_) => "library",
-            Route::Settings(_) => "settings",
-            _ => "",
+        let (full, show_local) = {
+            let p = &self.state.read(cx).prefs;
+            (super::glow::full_layout(p), p.show_local)
         };
-        let items: [(&str, &str, IconName, Route); 4] = [
-            ("home", "Home", IconName::House, Route::Home),
-            ("discover", "Discover", IconName::Compass, Route::Discover),
-            ("library", "Library", IconName::Library, Route::Library(LibTab::Likes)),
-            ("downloads", "Downloads", IconName::Download, Route::Library(LibTab::Downloads)),
-        ];
+        let active = rail_active(&self.route, full);
         let mut col = div().flex().flex_col().gap(px(3.0)).pt(px(8.0));
-        for (key, label, glyph, route) in items {
+        for (key, label, glyph, route) in rail_items(full, show_local) {
             col = col.child(self.rail_item(key, label, glyph, route, active == key, icons, cx));
         }
         let rail_cell = self.cell("rail-box");
@@ -414,6 +467,9 @@ impl NoxxApp {
             .relative()
             .flex()
             .flex_col()
+            // Full: the side bar is a glass card like the others (look-noxx.css
+            // `:not(.nx-min) body.docked .rail`); Minimal: it sits on the ground.
+            .when(full, |d| d.bg(c(PANEL)).rounded(rx(CARD_R)).px(px(8.0)).pb(px(8.0)))
             .child(probe(&rail_cell))
             .child(col);
         // Resize edge (Tauri `sidebar-resize-edge`): 10 px over the rail's right edge and the
@@ -663,6 +719,27 @@ mod rail_tests {
         assert_eq!(rail_snap(333.4), (RailMode::Wide, 333.0));
         assert_eq!(rail_snap(900.0), (RailMode::Wide, RAIL_WIDE_MAX));
         assert_eq!(rail_wide_w(f32::NAN), 320.0);
+    }
+
+    #[test]
+    fn full_layout_puts_every_page_in_the_side_bar() {
+        use super::{LibTab, Route, rail_active, rail_items};
+        let keys = |full, local| rail_items(full, local).into_iter().map(|i| i.0).collect::<Vec<_>>();
+        assert_eq!(keys(false, true), ["home", "discover", "library", "downloads"]);
+        assert_eq!(keys(true, true), ["home", "discover", "likes", "playlists", "history", "files", "downloads"]);
+        assert!(!keys(true, false).contains(&"files"));
+        assert_eq!(rail_active(&Route::Library(LibTab::History), false), "library");
+        assert_eq!(rail_active(&Route::Library(LibTab::History), true), "history");
+        assert_eq!(rail_active(&Route::Playlist("x".into()), true), "playlists");
+        assert_eq!(rail_active(&Route::Playlist("x".into()), false), "library");
+        assert_eq!(rail_active(&Route::Library(LibTab::Downloads), true), "downloads");
+        // Every active key is an item (or Settings) in its layout.
+        for full in [false, true] {
+            for r in [Route::Home, Route::Discover, Route::Library(LibTab::Likes), Route::Library(LibTab::Playlists), Route::Library(LibTab::Files)] {
+                let a = rail_active(&r, full);
+                assert!(keys(full, true).contains(&a), "{a} {full}");
+            }
+        }
     }
 
     #[test]
