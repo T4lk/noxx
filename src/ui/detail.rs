@@ -174,7 +174,11 @@ impl NoxxApp {
                 art,
                 kicker: page.kicker.clone(),
                 title: page.card.title.clone(),
-                sub: format!("{} · {} · {}", page.card.subtitle, plural(n, "song", "songs"), fmt_total(total)),
+                sub: [page.card.subtitle.clone(), plural(n, "song", "songs"), fmt_total(total)]
+                    .into_iter()
+                    .filter(|p| !p.trim().is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · "),
                 description: page.description.clone(),
             },
             actions,

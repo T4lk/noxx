@@ -508,10 +508,13 @@ impl NoxxApp {
             Cmd::ImportPlaylist => self.open_modal(ModalKind::ImportPlaylist, window, cx),
             Cmd::StartRadio(t) => st.update(cx, |s, cx| s.start_radio(t, cx)),
             Cmd::GoArtist(t) => {
-                if let Some(id) = t.artist_id {
-                    self.go(Route::Artist(id), cx);
-                } else {
-                    self.info(format!("No artist page for {}", t.artist), cx);
+                // SoundCloud uploaders open by id; YouTube channels, local files and the
+                // rest open the SoundCloud profile of that name.
+                let named = !t.artist.trim().is_empty() && !t.artist.to_lowercase().starts_with("unknown");
+                match t.artist_id.filter(|id| t.source == Source::SoundCloud && id.bytes().all(|b| b.is_ascii_digit())) {
+                    Some(id) => self.go(Route::Artist(id), cx),
+                    None if named => self.go(Route::Artist(format!("name:{}", t.artist)), cx),
+                    None => self.info(format!("No artist page for {}", t.artist), cx),
                 }
             }
             Cmd::GoAlbum(t) => {

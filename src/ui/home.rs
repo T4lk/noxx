@@ -190,10 +190,14 @@ impl NoxxApp {
     pub fn mix_card(&mut self, m: &MixCard, w: f32, cx: &mut Context<Self>) -> AnyElement {
         let id = m.id.clone();
         let band = match m.kind {
-            MixKind::Daily => None,
-            MixKind::Repeat => Some(330.0),
+            MixKind::Daily | MixKind::Station => None,
             _ => Some(m.hue),
         };
+        // home.js coverHtml: "Daily Mix" over a big number for Daily Mixes.
+        let daily = (m.kind == MixKind::Daily).then(|| {
+            let num = m.title.rsplit(' ').next().and_then(|n| n.parse::<u32>().ok());
+            (num.map(|_| "Daily Mix".to_string()).unwrap_or_else(|| m.title.clone()), num.map(|n| format!("{n:02}")))
+        });
         let art = div()
             .relative()
             .size(px(w))
@@ -214,21 +218,20 @@ impl NoxxApp {
                     .text_size(tx(12.5))
                     .font_weight(FontWeight::BOLD)
                     .text_color(c(0xFFFFFF))
-                    .truncate()
-                    .child(m.title.clone())
+                    .child(div().min_w_0().truncate().child(m.title.clone()))
             }))
-            .when(m.kind == MixKind::Daily, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .left(px(10.0))
-                        .bottom(px(8.0))
-                        .text_size(tx(20.0))
-                        .font_weight(FontWeight::EXTRA_BOLD)
-                        .text_color(c(0xFFFFFF))
-                        .child(m.title.clone()),
-                )
-            })
+            .children(daily.map(|(label, num)| {
+                div()
+                    .absolute()
+                    .left(px(10.0))
+                    .right(px(10.0))
+                    .bottom(px(8.0))
+                    .flex()
+                    .flex_col()
+                    .text_color(c(0xFFFFFF))
+                    .child(div().truncate().text_size(tx(12.5)).font_weight(FontWeight::BOLD).child(label))
+                    .children(num.map(|n| div().text_size(tx(26.0)).line_height(tx(28.0)).font_weight(FontWeight::EXTRA_BOLD).child(n)))
+            }))
             .into_any_element();
         self.card(
             format!("mc-{}", m.id),
@@ -298,7 +301,7 @@ impl NoxxApp {
         // Quick picks: 3 columns of 54 px tiles.
         let tw = card_w(cw, 3, 10.0);
         let mut tiles = Vec::new();
-        for (i, p) in home.quick_picks.iter().take(6).enumerate() {
+        for (i, p) in home.quick_picks.iter().take(9).enumerate() {
             let id = p.id.clone();
             let kind = p.kind;
             let art = if kind == PlaylistKind::Liked {
@@ -326,10 +329,10 @@ impl NoxxApp {
                             .child(p.title.clone()),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let r = if kind == PlaylistKind::Mix {
-                            Route::Mix(id.clone())
-                        } else {
-                            Route::Playlist(id.clone())
+                        let r = match (kind, id.as_str()) {
+                            (PlaylistKind::Mix, _) => Route::Mix(id.clone()),
+                            (_, "history") => Route::Library(super::LibTab::History),
+                            _ => Route::Playlist(id.clone()),
                         };
                         this.go(r, cx)
                     }))
@@ -339,9 +342,14 @@ impl NoxxApp {
         out.push(self.grid(tiles, 10.0));
 
         if home.mixes_pending {
-            let btn = self
-                .button("make-mixes", Some(IconName::RefreshCw), Some("Make mixes now".into()), Kind::Accent, 34.0, cx)
-                .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.refresh_mixes(cx))));
+            let building = home.mixes_building;
+            let action: AnyElement = if building {
+                super::widgets::spinner("mixes-spin", 22.0, c(DIM)).into_any_element()
+            } else {
+                self.button("make-mixes", Some(IconName::RefreshCw), Some("Make mixes now".into()), Kind::Accent, 34.0, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.refresh_mixes(cx))))
+                    .into_any_element()
+            };
             out.push(
                 div()
                     .w_full()
@@ -370,42 +378,69 @@ impl NoxxApp {
                             .flex_col()
                             .gap(px(4.0))
                             .child(
-                                div()
-                                    .text_size(tx(17.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .child("Your mixes show up after a few plays"),
+                                div().text_size(tx(17.0)).font_weight(FontWeight::BOLD).child(if building {
+                                    "Making your mixes…"
+                                } else {
+                                    "Your mixes show up after a few plays"
+                                }),
                             )
                             .child(div().text_size(tx(14.0)).text_color(c(DIM)).child(
                                 "Like and play a few songs. noxx turns what you listen to into Daily Mixes, genre and era mixes, artist mixes and On Repeat.",
                             )),
                     )
-                    .child(btn)
+                    .child(action)
                     .into_any_element(),
             );
-        } else if !home.made_for_you.is_empty() {
-            let n = 4;
-            let w = card_w(cw, n, 16.0);
+        }
+
+        // home.js sections, in its default order.
+        let groups: [(&'static str, &'static str, &[MixKind]); 5] = [
+            ("Made for you", "mixes-daily", &[MixKind::Daily]),
+            ("On Repeat", "mixes-repeat", &[MixKind::Repeat]),
+            ("Your genre mixes", "mixes-genre", &[MixKind::Genre]),
+            ("Your era mixes", "mixes-era", &[MixKind::Era]),
+            ("Artist mixes", "mixes-artist", &[MixKind::Artist]),
+        ];
+        let mw = card_w(cw, per_row(cw, 170.0, 16.0).clamp(3, 6), 16.0);
+        for (title, id, kinds) in groups {
             let cards: Vec<AnyElement> = home
                 .made_for_you
                 .iter()
-                .take(8)
-                .map(|m| self.mix_card(m, w, cx))
+                .filter(|m| kinds.contains(&m.kind))
+                .take(12)
+                .map(|m| self.mix_card(m, mw, cx))
                 .collect();
-            let body = self.hrow("mixes-row", cards, 16.0);
-            out.push(self.section("Made for you", None, body));
+            if !cards.is_empty() {
+                let body = self.hrow(id, cards, 16.0);
+                out.push(self.section(title, None, body));
+            }
+        }
+
+        if !home.sc_mixes.is_empty() {
+            let cards: Vec<AnyElement> = home.sc_mixes.iter().take(12).map(|p| self.playlist_card(p, mw, cx)).collect();
+            let body = self.hrow("sc-mixes-row", cards, 16.0);
+            out.push(self.section("From SoundCloud", None, body));
+        }
+
+        if !home.artists.is_empty() {
+            let w = card_w(cw, per_row(cw, 120.0, 18.0), 18.0).min(150.0);
+            let cards: Vec<AnyElement> = home.artists.iter().map(|a| self.artist_card(a, w, cx)).collect();
+            let body = self.hrow("artists-row", cards, 18.0);
+            out.push(self.section("Your artists", None, body));
         }
 
         if !home.trending.is_empty() {
-            let w = card_w(cw, 4, 16.0);
+            let w = card_w(cw, per_row(cw, 170.0, 16.0).clamp(3, 6), 16.0);
             let cards: Vec<AnyElement> = home
                 .trending
                 .iter()
-                .take(12)
+                .take(24)
                 .enumerate()
                 .map(|(i, t)| self.track_card(t, i, ListSrc::Trending, w, cx))
                 .collect();
             let body = self.hrow("trend-row", cards, 16.0);
-            out.push(self.section("Trending now", None, body));
+            let title = if home.trending_title.is_empty() { "Trending now" } else { home.trending_title.as_str() };
+            out.push(self.section(title, None, body));
         }
 
         if jump && !home.jump_back.is_empty() {
@@ -419,13 +454,6 @@ impl NoxxApp {
                 .collect();
             let body = self.hrow("jump-row", cards, 14.0);
             out.push(self.section("Jump back in", None, body));
-        }
-
-        if !home.artists.is_empty() {
-            let w = card_w(cw, per_row(cw, 120.0, 18.0), 18.0).min(150.0);
-            let cards: Vec<AnyElement> = home.artists.iter().map(|a| self.artist_card(a, w, cx)).collect();
-            let body = self.hrow("artists-row", cards, 18.0);
-            out.push(self.section("Your artists", None, body));
         }
         self.page("home", out)
     }
