@@ -322,21 +322,87 @@ pub fn ui_ms(ms: u64) -> u64 {
     if style() == Style::Subtle { ms * 3 / 4 } else { ms }
 }
 
-/// Asks for one more frame of the view being drawn, after [`frame`]: the
-/// driver for [`Glide`] / [`Tween`]. One pending tick per view, so idle views
-/// cost nothing and many running animations still repaint once per frame.
+/// Tauri caps every drawing loop at 30 fps in performance mode and at 15 fps
+/// while another window has focus (app.js:144-151 `FPS_UNFOCUSED`, `slotMs`).
+pub const PERF_FRAME: Duration = Duration::from_micros(33_333);
+pub const UNFOCUSED_FRAME: Duration = Duration::from_micros(66_667);
+
+/// The frame interval a drawing loop of `window` runs at: the "Animation
+/// frame rate" setting, capped like Tauri's `slotMs` (app.js:149-151).
+pub fn loop_interval(window: &Window) -> Duration {
+    let mut d = frame();
+    if PERF.with(|p| p.get()) {
+        d = d.max(PERF_FRAME);
+    }
+    if !window.is_window_active() {
+        d = d.max(UNFOCUSED_FRAME);
+    }
+    d
+}
+
+/// The clock frame slots are counted on (Tauri counts on `performance.now()`).
+fn slot_epoch() -> Instant {
+    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *EPOCH.get_or_init(Instant::now)
+}
+
+/// The start of the frame slot after the one `now` is in, for slots of
+/// `interval` (app.js:157-159 `slot = floor(now / ms)`, next = `(slot+1)·ms`).
+pub fn next_slot(now: Instant, interval: Duration) -> Instant {
+    let epoch = slot_epoch();
+    let ms = interval.as_nanos().max(1);
+    let since = now.saturating_duration_since(epoch).as_nanos();
+    let slot = since / ms;
+    epoch + Duration::from_nanos(((slot + 1) * ms) as u64)
+}
+
+/// How early a display frame may land and still count for its slot: half a
+/// millisecond, so a vsync that lands just before the boundary is not wasted
+/// on a whole extra refresh (Tauri re-requests a frame in that case).
+const SLOT_SLACK: Duration = Duration::from_micros(500);
+
+/// Runs `f` on the first display frame at or after `at` (app.js:153-163
+/// `nextFrame`): sleeps on a timer until 4 ms before, then waits for display
+/// frames, so loops land on vsync at an even rate instead of drifting by the
+/// render time. Nothing runs while the window gets no frames (minimised).
+pub fn at_frame(window: &Window, cx: &mut App, at: Instant, f: impl FnOnce(&mut Window, &mut App) + 'static) {
+    fn poll(window: &Window, at: Instant, f: Box<dyn FnOnce(&mut Window, &mut App)>) {
+        window.on_next_frame(move |window, cx| {
+            if Instant::now() + SLOT_SLACK >= at {
+                f(window, cx)
+            } else {
+                poll(window, at, f)
+            }
+        });
+    }
+    let f: Box<dyn FnOnce(&mut Window, &mut App)> = Box::new(f);
+    let wait = at.saturating_duration_since(Instant::now()).saturating_sub(Duration::from_millis(4));
+    if wait.is_zero() {
+        poll(window, at, f);
+        return;
+    }
+    let handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(wait).await;
+        let _ = handle.update(cx, |_, window, _| poll(window, at, f));
+    })
+    .detach();
+}
+
+/// Asks for one more frame of the view being drawn, on the next frame slot
+/// of [`loop_interval`]: the driver for [`Glide`] / [`Tween`]. One pending
+/// tick per view, so idle views cost nothing and many running animations
+/// still repaint once per frame.
 pub fn request_tick(window: &mut Window, cx: &mut App) {
     let view = window.current_view();
     if !TICKS.with(|t| t.borrow_mut().insert(view)) {
         return;
     }
-    let dt = frame();
-    cx.spawn(async move |cx| {
-        cx.background_executor().timer(dt).await;
+    let at = next_slot(Instant::now(), loop_interval(window));
+    at_frame(window, cx, at, move |_, cx| {
         TICKS.with(|t| t.borrow_mut().remove(&view));
-        cx.update(|cx| cx.notify(view));
-    })
-    .detach();
+        cx.notify(view);
+    });
 }
 
 // ------------------------------------------------------------------ tweens
@@ -614,9 +680,24 @@ pub fn drive(cell: &std::rc::Rc<std::cell::Cell<Option<Tween>>>, target: f32, ms
 
 #[cfg(test)]
 mod tests {
-    use super::{Glide, Path, Rect, STRETCH_SPLIT, Tween, ease, frame_interval};
+    use super::{Glide, Path, Rect, STRETCH_SPLIT, Tween, ease, frame_interval, next_slot};
     use std::time::{Duration, Instant};
     use crate::model::FrameRate;
+
+    #[test]
+    fn frames_land_on_even_slots() {
+        // Tauri nextFrame: the next slot boundary, never the current one, and
+        // successive slots are exactly one interval apart however late a frame ran.
+        let ms = Duration::from_micros(33_333);
+        next_slot(Instant::now(), ms); // starts the slot clock
+        let now = Instant::now();
+        let a = next_slot(now, ms);
+        assert!(a > now && a - now <= ms);
+        let b = next_slot(a + Duration::from_millis(9), ms);
+        assert_eq!(b - a, ms);
+        let c = next_slot(b + Duration::from_millis(1), ms);
+        assert_eq!(c - b, ms);
+    }
 
     #[test]
     fn curve_is_monotone_and_ends_right() {

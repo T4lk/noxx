@@ -63,6 +63,10 @@ pub trait Backend: 'static {
     fn album(&self, id: String) -> Fut<PlaylistPage>;
     fn mix(&self, id: String) -> Fut<PlaylistPage>;
     fn artist(&self, id: String) -> Fut<ArtistPage>;
+    /// The next page of an artist's uploads (`next` is the cursor from the page before).
+    fn artist_tracks(&self, _id: String, _next: String) -> Fut<ArtistTracks> {
+        Box::pin(async { Ok(ArtistTracks::default()) })
+    }
     fn lyrics(&self, track: TrackRow) -> Fut<Lyrics>;
     /// Lyrics lines translated to `to` (one per line, blank lines kept).
     fn translate_lyrics(&self, _lines: Vec<String>, _to: String) -> Fut<Vec<String>> {
@@ -532,6 +536,36 @@ impl AppState {
                     Err(e) => Load::Failed(format!("{e:#}")),
                 },
             );
+            cx.notify();
+        });
+    }
+
+    /// Loads the next page of an artist's uploads (infinite scroll of "All tracks").
+    pub fn artist_more(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(Load::Ready(a)) = self.artists.get_mut(id) else {
+            return;
+        };
+        let Some(next) = a.tracks_next.clone() else {
+            return;
+        };
+        if a.tracks_loading || a.tracks_failed {
+            return;
+        }
+        a.tracks_loading = true;
+        let f = self.backend.artist_tracks(a.artist.id.clone(), next);
+        let k = id.to_string();
+        self.run_or(f, cx, move |s, r, cx| {
+            if let Some(Load::Ready(a)) = s.artists.get_mut(&k) {
+                match r {
+                    Ok(p) => a.merge_tracks(p.tracks, p.next),
+                    Err(e) => {
+                        // Stay on this cursor; the next scroll tries again.
+                        a.tracks_loading = false;
+                        a.tracks_failed = true;
+                        s.toast_err(format!("{e:#}"), cx);
+                    }
+                }
+            }
             cx.notify();
         });
     }

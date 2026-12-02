@@ -721,9 +721,10 @@ pub async fn artist(c: &Arc<Core>, conv: &Conv, id: String) -> anyhow::Result<Ar
             if matches!(s(x, "kind").as_str(), "single" | "ep") { singles.push(a) } else { albums.push(a) }
         }
     }
+    let uploads = conv.rows_of(&v["tracks"]);
     let mut popular = conv.rows_of(&v["top"]);
     if popular.is_empty() {
-        popular = conv.rows_of(&v["tracks"]);
+        popular = uploads.clone();
     }
     if let Some(name) = id.strip_prefix(BY_NAME)
         && popular.len() < 5
@@ -754,7 +755,28 @@ pub async fn artist(c: &Arc<Core>, conv: &Conv, id: String) -> anyhow::Result<Ar
         related: arr(&v["related"]).filter_map(artist_card).collect(),
         bio: opt(&s(&v, "description")),
         following: v["following"].as_bool().unwrap_or(false),
+        playlists: arr(&v["playlists"]).filter_map(album_card).collect(),
+        track_count: v["trackCount"].as_u64().unwrap_or(0).max(uploads.len() as u64),
+        tracks: uploads,
+        tracks_next: next_cursor(&v["tracksNext"]),
+        tracks_loading: false,
+        tracks_failed: false,
     })
+}
+
+/// A paging cursor from core JSON: empty or missing means no more pages.
+fn next_cursor(v: &Value) -> Option<String> {
+    v.as_str().filter(|n| !n.is_empty()).map(str::to_string)
+}
+
+/// One more page of an artist's uploads (`id` is the SoundCloud user id).
+pub async fn artist_tracks(c: &Arc<Core>, conv: &Conv, id: String, next: String) -> anyhow::Result<ArtistTracks> {
+    let uid = core_id(&id);
+    if !is_num(&uid) {
+        return Err(anyhow!("No more tracks for this artist"));
+    }
+    let v = c.discover().artist_tracks(&uid, Some(next.as_str()).filter(|n| !n.is_empty())).await?;
+    Ok(ArtistTracks { tracks: conv.rows_of(&v["tracks"]), next: next_cursor(&v["next"]) })
 }
 
 pub async fn follow(c: &Arc<Core>, id: String, on: bool) -> anyhow::Result<bool> {
@@ -793,9 +815,16 @@ pub async fn translate(c: &Arc<Core>, lines: Vec<String>, to: String) -> anyhow:
 
 #[cfg(test)]
 mod tests {
-    use super::{artist_args, artist_card, mix_card, release_kicker};
+    use super::{artist_args, artist_card, mix_card, next_cursor, release_kicker};
     use crate::model::{MixKind, Source};
     use serde_json::json;
+
+    #[test]
+    fn empty_cursor_ends_paging() {
+        assert_eq!(next_cursor(&json!("")), None);
+        assert_eq!(next_cursor(&json!(null)), None);
+        assert_eq!(next_cursor(&json!("https://api-v2.soundcloud.com/users/1/tracks?offset=x")).as_deref(), Some("https://api-v2.soundcloud.com/users/1/tracks?offset=x"));
+    }
 
     #[test]
     fn mix_artists_get_a_page_id() {

@@ -38,6 +38,12 @@ impl NoxxApp {
         m.insert("docked", self.sw("docked", |p| p.docked_shell, |p, v| p.docked_shell = v, cx));
         m.insert("rail", self.seg("rail", &[(RailMode::Icons, "Icons only"), (RailMode::Normal, "Icons and labels"), (RailMode::Wide, "Your Library")], |p| p.rail, |p, v| p.rail = v, cx));
         m.insert("m3-cover", self.sw("m3-cover", |p| p.m3_cover, |p, v| p.m3_cover = v, cx));
+        m.insert("cover-morph", self.sw("cover-morph", |p| p.cover_morph, |p, v| p.cover_morph = v, cx));
+        {
+            let mut shapes: Vec<(Option<u8>, &'static str)> = vec![(None, "The current one")];
+            shapes.extend(crate::ui::shapes::NAMES.iter().enumerate().map(|(i, n)| (Some(i as u8), *n)));
+            m.insert("cover-shape", self.pick("cover-shape", &shapes, |p| p.cover_shape, |p, v| p.cover_shape = v, 170.0, cx));
+        }
         m.insert(
             "sources",
             self.pick(

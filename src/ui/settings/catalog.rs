@@ -69,6 +69,7 @@ pub enum Need {
     Translate,
     Karaoke,
     NotAutoTheme,
+    KeepShape,
     NpGlow,
     Discord,
     AutoLikes,
@@ -90,6 +91,7 @@ impl Need {
             Need::Translate => p.lyrics_translate,
             Need::Karaoke => p.lyrics_karaoke,
             Need::NotAutoTheme => p.theme_mode != ThemeMode::Auto,
+            Need::KeepShape => !p.cover_morph,
             Need::NpGlow => p.np_glow,
             Need::Discord => p.discord_rpc,
             Need::AutoLikes => p.auto_likes,
@@ -110,6 +112,7 @@ impl Need {
             Need::Translate => "Turn on Translate lyrics first",
             Need::Karaoke => "Turn on Highlight words as they are sung first",
             Need::NotAutoTheme => "The playing cover sets this while Theme mode is Auto",
+            Need::KeepShape => "Turn off Morph shaped covers to pick one shape",
             Need::NpGlow => "Turn on Glow behind the cover first",
             Need::Discord => "Turn on Discord Rich Presence first",
             Need::AutoLikes => "Turn on Keep liked songs downloaded first",
@@ -160,7 +163,9 @@ pub const DEFS: &[Def] = &[
     Def { group: "Search", id: "search-hist", title: "Recent searches", desc: "Shows your last searches under the empty search box.", keys: "history", ..D },
     Def { group: "Search", id: "search-artists", title: "Artists in results", desc: "Shows matching SoundCloud artists above the songs.", keys: "show artists soundcloud", ..D },
     Def { group: "Search", id: "albums", title: "Albums in results", desc: "Shows matching albums in search results.", keys: "", ..D },
-    Def { group: "Player bar", id: "m3-cover", title: "Shaped cover", desc: "The cover in the player bar morphs between shapes, with a wavy progress ring.", keys: "player bar ring shape m3", ..D },
+    Def { group: "Player bar", id: "m3-cover", title: "Shaped cover", desc: "The cover in the player bar takes a rounded shape, with a progress ring around it.", keys: "player bar ring shape m3", ..D },
+    Def { group: "Player bar", id: "cover-morph", title: "Morph shaped covers", desc: "Shaped covers here and in Now playing change shape every few seconds. Off keeps one shape.", keys: "shape morph animation cover", ..D },
+    Def { group: "Player bar", id: "cover-shape", title: "Shape to keep", desc: "The one shape the covers stay in.", keys: "shape cover morph", need: Need::KeepShape, ..D },
     Def { group: "Player bar", id: "bar-wave", title: "Wave visualizer", desc: "Small bars next to the cover that move with the music.", keys: "player bar bars", ..D },
     Def { group: "Player bar", id: "wavy", title: "Wavy progress bar", desc: "The played part of the progress bar is a moving wave.", keys: "seek bar", ..D },
     Def { group: "Player bar", id: "knob", title: "Progress bar knob", desc: "Shows a dot at the current position.", keys: "seek bar handle", ..D },
@@ -657,6 +662,9 @@ mod tests {
     #[test]
     fn needs_follow_the_parent_switch() {
         let mut p = Prefs::default();
+        assert!(!def("cover-shape").unwrap().need.on(&p));
+        p.cover_morph = false;
+        assert!(def("cover-shape").unwrap().need.on(&p));
         p.banners = false;
         assert!(!def("ban-fade").unwrap().need.on(&p));
         p.banners = true;

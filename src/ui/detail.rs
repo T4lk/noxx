@@ -4,7 +4,7 @@
 use super::home::{card_w, liked_art, per_row};
 use super::tracks::RowOpts;
 use super::widgets::{Kind, cover, empty_state, soft_shadow, tiny};
-use super::{Cmd, Item, Layout, ListSrc, NoxxApp};
+use super::{ArtCat, Cmd, Item, Layout, ListSrc, NoxxApp};
 use crate::app_state::{Load, PageKey};
 use crate::assets::icon;
 use crate::model::{PlaylistKind, TrackRow, fmt_count, fmt_total, plural};
@@ -264,8 +264,7 @@ impl NoxxApp {
             );
 
         // ---- action bar
-        let s1 = src.clone();
-        let s2 = src.clone();
+        let (id1, id2) = (id.to_string(), id.to_string());
         let play = self
             .surface("ar-play", c(ACCENT), c(ACCENT_HOVER), c(ACCENT_PRESS), 28.0, cx)
             .size(px(56.0))
@@ -274,11 +273,11 @@ impl NoxxApp {
             .justify_center()
             .cursor_pointer()
             .child(icon(IconName::Play, 24.0, c(ON_ACCENT)))
-            .on_click(cx.listener(move |this, _, _, cx| this.play_all(&s1, false, cx)));
+            .on_click(cx.listener(move |this, _, _, cx| this.play_artist(&id1, false, cx)));
         let shuffle = self
             .icon_btn("ar-shuffle", IconName::Shuffle, 42.0, 20.0, false, cx)
             .tooltip(super::widgets::tip("Shuffle"))
-            .on_click(cx.listener(move |this, _, _, cx| this.play_all(&s2, true, cx)));
+            .on_click(cx.listener(move |this, _, _, cx| this.play_artist(&id2, true, cx)));
         let aid = id.to_string();
         let follow = self
             .button(
@@ -313,26 +312,46 @@ impl NoxxApp {
 
         let mut out: Vec<AnyElement> = vec![bar.into_any_element()];
         let rows = self.track_rows(src, 5, RowOpts::default(), cx);
+        let more = (a.popular.len() > 5).then(|| self.show_all("ar-all-popular", id, ArtCat::Popular, cx));
         out.push(self.section(
             "Popular",
-            None,
+            more,
             div().flex().flex_col().mx(px(-14.0)).children(rows).into_any_element(),
         ));
         let w = card_w(cw, per_row(cw, 140.0, 18.0), 18.0).min(172.0);
         if !a.albums.is_empty() {
             let cards: Vec<AnyElement> = a.albums.iter().map(|x| self.album_card(x, w, cx)).collect();
             let body = self.hrow("ar-albums", cards, 18.0);
-            out.push(self.section("Albums", None, body));
+            let more = self.show_all("ar-all-albums", id, ArtCat::Albums, cx);
+            out.push(self.section("Albums", Some(more), body));
         }
         if !a.singles.is_empty() {
             let cards: Vec<AnyElement> = a.singles.iter().map(|x| self.album_card(x, w, cx)).collect();
             let body = self.hrow("ar-singles", cards, 18.0);
-            out.push(self.section("Singles and EPs", None, body));
+            let more = self.show_all("ar-all-singles", id, ArtCat::Singles, cx);
+            out.push(self.section("Singles and EPs", Some(more), body));
+        }
+        if !a.playlists.is_empty() {
+            let cards: Vec<AnyElement> = a.playlists.iter().map(|x| self.album_card(x, w, cx)).collect();
+            let body = self.hrow("ar-playlists", cards, 18.0);
+            let more = self.show_all("ar-all-playlists", id, ArtCat::Playlists, cx);
+            out.push(self.section("Playlists", Some(more), body));
+        }
+        if !a.tracks.is_empty() {
+            let rows = self.track_rows(ListSrc::ArtistTracks(id.to_string()), 5, RowOpts::default(), cx);
+            let total = (a.track_count as usize).max(a.tracks.len());
+            let more = self.show_all("ar-all-tracks", id, ArtCat::Tracks, cx);
+            out.push(self.section(
+                &format!("All tracks · {total}"),
+                Some(more),
+                div().flex().flex_col().mx(px(-14.0)).children(rows).into_any_element(),
+            ));
         }
         if !a.related.is_empty() {
             let cards: Vec<AnyElement> = a.related.iter().map(|x| self.artist_card(x, 132.0, cx)).collect();
             let body = self.hrow("ar-related", cards, 18.0);
-            out.push(self.section("Fans also like", None, body));
+            let more = self.show_all("ar-all-related", id, ArtCat::Related, cx);
+            out.push(self.section("Fans also like", Some(more), body));
         }
         if let Some(bio) = &a.bio {
             out.push(self.section(

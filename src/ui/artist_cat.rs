@@ -1,0 +1,176 @@
+//! An artist's category pages (Tauri `dc-artist-cat`): every popular song, all
+//! uploads (more load as you scroll), albums, singles, playlists and related artists.
+
+use super::home::{card_w, per_row};
+use super::tracks::RowOpts;
+use super::widgets::{Kind, page_title};
+use super::{ArtCat, Layout, ListSrc, NoxxApp, Route};
+use crate::app_state::Load;
+use crate::model::plural;
+use crate::theme::*;
+#[allow(unused_imports)]
+use crate::theme::{px, rx, tx};
+use gpui_kit::assets::IconName;
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+impl ArtCat {
+    pub fn title(self) -> &'static str {
+        match self {
+            ArtCat::Popular => "Popular",
+            ArtCat::Tracks => "All tracks",
+            ArtCat::Albums => "Albums",
+            ArtCat::Singles => "Singles and EPs",
+            ArtCat::Playlists => "Playlists",
+            ArtCat::Related => "Fans also like",
+        }
+    }
+}
+
+/// Whether more uploads should be requested: the list is near its end (`last` is
+/// the last visible row of `count`) and a next page exists.
+pub fn wants_more(last: usize, count: usize, has_next: bool) -> bool {
+    has_next && last + 6 >= count
+}
+
+impl NoxxApp {
+    pub(super) fn artist_cat_view(&mut self, id: &str, cat: ArtCat, lay: Layout, cx: &mut Context<Self>) -> AnyElement {
+        let a = match self.state.read(cx).artists.get(id) {
+            Some(Load::Ready(a)) => a.clone(),
+            Some(other) => return Self::loading_state(other).unwrap_or_else(|| div().into_any_element()),
+            None => return super::widgets::centered_spinner("artist-cat-spin"),
+        };
+        let back = self
+            .icon_btn("ac-back", IconName::ChevronLeft, 38.0, 20.0, false, cx)
+            .tooltip(super::widgets::tip("Back to artist"))
+            .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)));
+        let name = a.artist.name.clone();
+        let (sub, tracks_src) = match cat {
+            ArtCat::Popular => (
+                format!("{name} · {}", plural(a.popular.len(), "song", "songs")),
+                Some(ListSrc::ArtistPopular(id.to_string())),
+            ),
+            ArtCat::Tracks => {
+                let total = (a.track_count as usize).max(a.tracks.len());
+                let loaded = if a.tracks_next.is_some() { format!(" · {} loaded", a.tracks.len()) } else { String::new() };
+                (format!("{name} · {}{loaded}", plural(total, "track", "tracks")), Some(ListSrc::ArtistTracks(id.to_string())))
+            }
+            ArtCat::Albums => (format!("{name} · {}", plural(a.albums.len(), "album", "albums")), None),
+            ArtCat::Singles => (format!("{name} · {}", plural(a.singles.len(), "release", "releases")), None),
+            ArtCat::Playlists => (format!("{name} · {}", plural(a.playlists.len(), "playlist", "playlists")), None),
+            ArtCat::Related => (format!("Artists {name}'s fans listen to"), None),
+        };
+        let mut actions: Vec<AnyElement> = Vec::new();
+        if let Some(src) = tracks_src.clone() {
+            actions = self.play_buttons("ac", src, cx);
+            if cat == ArtCat::Tracks && a.tracks_failed && a.tracks_next.is_some() {
+                let aid = id.to_string();
+                actions.push(
+                    self.button("ac-retry", None, Some("Load more".into()), Kind::Raised, 34.0, cx)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let aid = aid.clone();
+                            this.state.update(cx, |s, cx| {
+                                if let Some(Load::Ready(a)) = s.artists.get_mut(&aid) {
+                                    a.tracks_failed = false;
+                                }
+                                s.artist_more(&aid, cx)
+                            })
+                        }))
+                        .into_any_element(),
+                );
+            }
+        }
+        let head = div()
+            .flex_none()
+            .px(px(28.0))
+            .pt(px(24.0))
+            .pb(px(12.0))
+            .flex()
+            .items_center()
+            .gap(px(14.0))
+            .child(back)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(page_title(cat.title()))
+                    .child(div().truncate().text_size(tx(13.5)).text_color(c(DIM)).child(sub)),
+            )
+            .child(div().flex().gap(px(8.0)).children(actions))
+            .into_any_element();
+
+        if let Some(src) = tracks_src {
+            let n = match cat {
+                ArtCat::Popular => a.popular.len(),
+                _ => a.tracks.len(),
+            };
+            let body = if n == 0 {
+                super::widgets::empty_state(
+                    IconName::Music,
+                    if cat == ArtCat::Popular { "No popular songs yet" } else { "No tracks yet" },
+                    None,
+                )
+            } else {
+                self.track_list(src, RowOpts::default(), cx)
+            };
+            return div().size_full().flex().flex_col().child(head).child(body).into_any_element();
+        }
+
+        let cw = lay.content_w();
+        let w = card_w(cw, per_row(cw, 150.0, 18.0), 18.0).min(190.0);
+        let cards: Vec<AnyElement> = match cat {
+            ArtCat::Albums => a.albums.iter().map(|x| self.album_card(x, w, cx)).collect(),
+            ArtCat::Singles => a.singles.iter().map(|x| self.album_card(x, w, cx)).collect(),
+            ArtCat::Playlists => a.playlists.iter().map(|x| self.album_card(x, w, cx)).collect(),
+            _ => a.related.iter().map(|x| self.artist_card(x, 132.0, cx)).collect(),
+        };
+        let body = if cards.is_empty() {
+            super::widgets::empty_state(IconName::Music, "Nothing here yet", None)
+        } else {
+            self.grid(cards, 18.0)
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(head)
+            .child(div().flex_1().min_h_0().child(self.page("artist-cat", vec![body])))
+            .into_any_element()
+    }
+
+    /// Play (or shuffle) everything of an artist: the popular songs, then every other upload
+    /// loaded so far.
+    pub fn play_artist(&mut self, id: &str, shuffle: bool, cx: &mut Context<Self>) {
+        let list = match self.state.read(cx).artists.get(id) {
+            Some(Load::Ready(a)) => a.play_queue(),
+            _ => return,
+        };
+        self.state.update(cx, |s, cx| {
+            if shuffle {
+                s.shuffle_list(list, cx)
+            } else {
+                s.play_list(list, 0, Some(false), cx)
+            }
+        });
+    }
+
+    /// The "Show all" link on the right of an artist page section.
+    pub(super) fn show_all(&mut self, key: &'static str, id: &str, cat: ArtCat, cx: &mut Context<Self>) -> AnyElement {
+        let id = id.to_string();
+        self.button(key, None, Some("Show all".into()), Kind::Quiet, 30.0, cx)
+            .on_click(cx.listener(move |this, _, _, cx| this.go(Route::ArtistCat(id.clone(), cat), cx)))
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wants_more;
+
+    #[test]
+    fn loads_more_near_the_end_only_with_a_cursor() {
+        assert!(wants_more(45, 50, true));
+        assert!(!wants_more(10, 50, true));
+        assert!(!wants_more(49, 50, false));
+    }
+}

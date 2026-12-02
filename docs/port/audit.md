@@ -745,7 +745,7 @@ The workstreams are ordered by user impact. File overlap is kept small, and the 
 - Interface › Size and text: UI scale, Text size, Corner roundness, Panel opacity, Text opacity
 - Interface › Layout: Layout, Side bar, Docked layout, Show My files, Search bar position, Arrow cursor everywhere
 - Interface › Search: Search engine, Recent searches, Artists in results, Albums in results
-- Interface › Player bar: Shaped cover, Wave visualizer, Wavy progress bar, Progress bar knob, Progress bar track
+- Interface › Player bar: Shaped cover, Morph shaped covers, Shape to keep [morph off], Wave visualizer, Wavy progress bar, Progress bar knob, Progress bar track
 - Interface › Now playing panel: Cover style, Tint pages with the cover colour, Up next, About the artist, Credits
 - Interface › Full-screen karaoke: Visualizer without lyrics, Visualizer under lyrics, Visualizer opacity, smoothness, sensitivity
 - Interface › Mini player: Mini player, Where it opens, Cover, Visualizer, Open when noxx is minimized
@@ -800,6 +800,24 @@ The workstreams are ordered by user impact. File overlap is kept small, and the 
 - After all of the above, a grep for each pref field outside `settings.rs`/`model.rs`/`prefs_bridge.rs` finds at least one real reader.
 
 ### W3: Shaped covers, progress ring and seek bar: rendering and frame pacing (the user's "looks bad and slow fps")
+
+**Status (`feat/w3-covers`): done, with the compromises noted.**
+- Clip: done. Each frame of the Tauri canvas is drawn on the CPU with tiny-skia (`src/ui/cover_sprite.rs`): anti-aliased shape fill, the art as a bicubic image pattern (centre-cropped square, Lanczos-prescaled off the main thread), shown as one image. No row strips, no dark outline. A frame is only redrawn when its inputs change (nothing during a hold or while paused).
+- Shadow: done. A real Gaussian (3 box passes), `#00000048`, blur 10→18, y 4→8 in device px as a canvas does.
+- Size: done. Shape 70 in a 72 slot, 120 canvas. Hover grows 16 % and lifts 4 px over 160 ms (Tauri eases exponentially at `dt·12`; kept under the 200 ms rule).
+- Ring: done. No audio push; gap 5, width 2.4, 240 steps, played arc solid `--primary` (at least 2 steps), rest dash `[0.1, 5.5]` at 0.4. Deliberate change asked by the user: the rest dots are phased from the top, so they stay in place instead of creeping with the played point.
+- `Ring::Wave` and the audio ring on the now-playing cover: removed (Tauri has none).
+- Colours: the fill is `HOVER` (= `--container-high` #222224 in the noxx theme, `ui.md:269`); the ring and rest dots are `ACCENT` (`--primary`).
+- Timelines: the bar morphs first, then holds (2000 / 1250 ms, starts on shape 0, one shared shape history). It keeps turning and morphing under reduce motion and performance mode, as in Tauri.
+- Now-playing cover: `min(100 %, 264)` in the right panel (the GPUI-only now-playing page fills its box). 120-point clip, no ring, turn or shadow. Holds 4.2 s on a timer with no frames, then morphs over 1.2 s. It stops when paused, hidden, or with motion off.
+- New setting "Morph shaped cover" (default on), with "Shape to keep" when it is off (GPUI-only, in `gpui-prefs.json`; Tauri has no such setting). The row sits under "Shaped cover in the bottom bar".
+- Frame pacing: done. Frames land on vsync at even slots, like Tauri's `nextFrame` (`motion::next_slot` / `at_frame`, which `request_tick` now uses too). Rates: 30 fps playing, 60 while a hover or drag eases, never above the "Animation frame rate" setting, 30 in performance mode, 15 unfocused. Nothing runs while paused and still, or minimised.
+- **Compromise: the root view still re-renders on every tick.** In gpui-pre, notifying any view marks all its ancestors dirty, and the window root is always drawn uncached (`window.rs` `mark_view_dirty`, `draw_roots`). A cover sub-entity therefore cannot skip `NoxxApp::render`. The real fix is to wrap the heavy subtrees (page, right panel) in `.cached()` views. That is a follow-up across workstreams.
+- Not done here: the lyrics view's own 33 ms timer (`lyrics_view.rs`, W5) should move to `request_tick`.
+- Seek bar: done. Box 28, `PAD` 5.5. `shownFrac` eases at `dt·45` (`·32` dragging). The knob eases at `dt·20` and snaps the last 2 % (≤ 200 ms): line `4+knob`, radius `5.5+2.5·knob`, and never shown with the knob setting off. Rest dots are 3 px with period 6.1, from x+8, `--primary`@0.4. The played line is at 0.95 with its `shadowBlur 6` glow drawn as three stacked strokes fitted to the Gaussian. Deliberate change asked by the user: the rest dots sit on a fixed grid snapped to device pixels, where Tauri's dash starts at the knob and slides.
+- Art resolution: `images::sized` is now dpr-aware (UI scale × display scale).
+- One source of truth per frame: the shadow, fill, clip and ring of a cover all come from the same outline (same shapes, `e` and turn), drawn into one image, so they cannot drift apart. The now-playing fill shows only while there is no art, so no coloured fringe appears at the edge.
+- The heart is removed from the shape set at the user's request (24 shapes, so morphs never pick it). Tauri has 25.
 
 **Files:**
 - `src/ui/covers.rs`, `src/ui/shapes.rs` (morph-then-hold order), `src/ui/playbar.rs` (slot 72 / shape 70, seek box 28, PAD 5.5, glow, eased `shownFrac` and knob, `no-knob` semantics), `src/ui/images.rs` (dpr-aware `sized()`).

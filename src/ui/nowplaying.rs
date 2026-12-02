@@ -99,7 +99,7 @@ impl NoxxApp {
                             .left_0()
                             .when(!shaped, |d| d.rounded(rx(16.0)).shadow(soft_shadow()))
                             .child(if shaped {
-                                self.shaped_cover(super::covers::Which::Np, t.artwork.as_deref(), art * 0.84, art, Some(super::covers::Ring::Wave))
+                                self.np_cover("np", t.artwork.as_deref(), art, window, cx)
                             } else {
                                 cover(t.artwork.as_deref(), art, 16.0)
                             }),

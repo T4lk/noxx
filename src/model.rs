@@ -319,6 +319,44 @@ pub struct ArtistPage {
     pub related: Vec<ArtistCard>,
     pub bio: Option<String>,
     pub following: bool,
+    /// The artist's own playlists / sets (not albums).
+    pub playlists: Vec<AlbumCard>,
+    /// Every upload, newest first, as far as it has loaded (the "All tracks" list).
+    pub tracks: Vec<TrackRow>,
+    /// Cursor for the next page of uploads; `None` once they are all in.
+    pub tracks_next: Option<String>,
+    /// How many uploads the profile says there are.
+    pub track_count: u64,
+    /// A page of uploads is being fetched.
+    pub tracks_loading: bool,
+    /// The last page failed: scrolling doesn't retry by itself, "Load more" does.
+    pub tracks_failed: bool,
+}
+
+impl ArtistPage {
+    /// Adds a page of uploads, skipping songs already listed.
+    pub fn merge_tracks(&mut self, more: Vec<TrackRow>, next: Option<String>) {
+        let mut have: std::collections::HashSet<String> = self.tracks.iter().map(|t| t.key.clone()).collect();
+        self.tracks.extend(more.into_iter().filter(|t| have.insert(t.key.clone())));
+        self.tracks_next = next.filter(|n| !n.is_empty());
+        self.tracks_loading = false;
+        self.tracks_failed = false;
+    }
+
+    /// What Play and Shuffle use: the popular songs first, then every other upload.
+    pub fn play_queue(&self) -> Vec<TrackRow> {
+        let mut seen: std::collections::HashSet<&str> = self.popular.iter().map(|t| t.key.as_str()).collect();
+        let mut q = self.popular.clone();
+        q.extend(self.tracks.iter().filter(|t| seen.insert(t.key.as_str())).cloned());
+        q
+    }
+}
+
+/// One page of an artist's uploads.
+#[derive(Clone, Debug, Default)]
+pub struct ArtistTracks {
+    pub tracks: Vec<TrackRow>,
+    pub next: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -849,6 +887,17 @@ pub struct Prefs {
     /// picked so choosing Picture again brings it back (GPUI-only).
     #[serde(default)]
     pub bg_media_last: Option<String>,
+    /// Shaped covers morph between shapes (Tauri always does; GPUI-only switch).
+    #[serde(default = "yes")]
+    pub cover_morph: bool,
+    /// With morphing off: the shape kept (index into the shape list), or None to
+    /// stay on whichever shape is showing (GPUI-only).
+    #[serde(default)]
+    pub cover_shape: Option<u8>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for Prefs {
@@ -968,6 +1017,8 @@ impl Default for Prefs {
             frame_rate: FrameRate::Display,
             settings_tab: String::new(),
             bg_media_last: None,
+            cover_morph: true,
+            cover_shape: None,
         }
     }
 }
@@ -1060,6 +1111,61 @@ pub fn greeting(hour: u32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn row(key: &str) -> TrackRow {
+        TrackRow {
+            key: key.into(),
+            title: key.into(),
+            artist: "a".into(),
+            artist_id: None,
+            album: None,
+            duration_ms: 1000,
+            artwork: None,
+            source: Source::SoundCloud,
+            liked: false,
+            genre: None,
+            url: None,
+        }
+    }
+
+    fn page(popular: &[&str]) -> ArtistPage {
+        ArtistPage {
+            artist: ArtistCard { id: "1".into(), name: "A".into(), avatar: None, followers: None, source: Source::SoundCloud },
+            banner: None,
+            verified: false,
+            popular: popular.iter().map(|k| row(k)).collect(),
+            albums: vec![],
+            singles: vec![],
+            related: vec![],
+            bio: None,
+            following: false,
+            playlists: vec![],
+            tracks: vec![],
+            tracks_next: Some("c1".into()),
+            track_count: 0,
+            tracks_loading: true,
+            tracks_failed: true,
+        }
+    }
+
+    #[test]
+    fn artist_pages_merge_without_duplicates() {
+        let mut p = page(&[]);
+        p.merge_tracks(vec![row("a"), row("b")], Some("c2".into()));
+        p.merge_tracks(vec![row("b"), row("c")], Some(String::new()));
+        let keys: Vec<&str> = p.tracks.iter().map(|t| t.key.as_str()).collect();
+        assert_eq!(keys, ["a", "b", "c"]);
+        assert_eq!(p.tracks_next, None);
+        assert!(!p.tracks_loading && !p.tracks_failed);
+    }
+
+    #[test]
+    fn artist_play_queue_is_popular_then_the_rest() {
+        let mut p = page(&["b", "x"]);
+        p.merge_tracks(vec![row("a"), row("b"), row("c")], None);
+        let keys: Vec<String> = p.play_queue().into_iter().map(|t| t.key).collect();
+        assert_eq!(keys, ["b", "x", "a", "c"]);
+    }
 
     #[test]
     fn times_format() {

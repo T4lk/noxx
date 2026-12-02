@@ -34,6 +34,73 @@ pub fn wave_points(x0: f32, xk: f32, cy: f32, half_h: f32, k: f32, phase: f32) -
     pts
 }
 
+/// Seek bar geometry (style.css:392 `.wave` 28 px tall; app.js:2396 `PAD`; app.js:2421
+/// rest dots 3 px, dash `[0.1, 6]` from 8 px past the knob; app.js:2437-2440 played line
+/// `4 + knobAnim` at 0.95 with `shadowBlur 6`; app.js:2455 knob `5.5 + 2.5·knobAnim`).
+pub const SEEK_H: f32 = 28.0;
+const SEEK_PAD: f32 = 5.5;
+const REST_W: f32 = 3.0;
+const REST_DASH: [f32; 2] = [0.1, 6.0];
+const REST_FROM: f32 = 8.0;
+const PLAYED_ALPHA: f32 = 0.95;
+/// Canvas `shadowBlur` of the played line, device px (Gaussian σ = blur / 2).
+const PLAYED_GLOW: f32 = 6.0;
+
+/// The standard normal CDF (Abramowitz & Stegun 7.1.26 erf, |error| < 1.5e-7).
+fn phi(x: f32) -> f32 {
+    let z = (x as f64).abs() / std::f64::consts::SQRT_2;
+    let t = 1.0 / (1.0 + 0.3275911 * z);
+    let poly = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+    let erf = 1.0 - poly * (-z * z).exp();
+    let erf = if x < 0.0 { -erf } else { erf };
+    (0.5 * (1.0 + erf)) as f32
+}
+
+/// Halo of a canvas `shadowBlur` around a line `w` wide: the line's coverage blurred
+/// by a Gaussian of `sigma`, at distance `d` from its centre line, times `alpha`.
+pub fn glow_at(w: f32, sigma: f32, alpha: f32, d: f32) -> f32 {
+    alpha * (phi((d + w / 2.0) / sigma) - phi((d - w / 2.0) / sigma))
+}
+
+/// GPUI cannot blur a path, so the glow under the played line is three wider strokes,
+/// widths and alphas chosen so the stacked halo outside the line follows
+/// [`glow_at`] band by band. Returns (stroke width, alpha), widest last.
+pub fn glow_layers(w: f32, sigma: f32, alpha: f32) -> [(f32, f32); 3] {
+    let half = w / 2.0;
+    let edges = [0.8f32, 1.8, 3.0].map(|m| half + sigma * m);
+    let mids = [(half + edges[0]) / 2.0, (edges[0] + edges[1]) / 2.0, (edges[1] + edges[2]) / 2.0];
+    let mut a = [0.0f32; 3];
+    // Outermost first: inside band i, layers i.. overlap: 1 - Π(1 - a_j) = target.
+    let mut outer = 1.0f32;
+    for i in (0..3).rev() {
+        let t = glow_at(w, sigma, alpha, mids[i]).clamp(0.0, 0.99);
+        a[i] = (1.0 - (1.0 - t) / outer).clamp(0.0, 1.0);
+        outer *= 1.0 - a[i];
+    }
+    [(edges[0] * 2.0, a[0]), (edges[1] * 2.0, a[1]), (edges[2] * 2.0, a[2])]
+}
+
+/// Centres of the rest dots between `from` and `to`: a `[0.1, 6]` round-capped
+/// dash (app.js:2421-2426), one dot per period. Tauri starts the dash at the
+/// knob (x + 8), so its dots slide along as the song plays; here they sit on a grid
+/// fixed to the bar's start `x0` and snapped to device pixels (`sf`), so they stay
+/// put and the played line simply covers them (the user asked for steady dots).
+pub fn rest_dots(x0: f32, from: f32, to: f32, k: f32, sf: f32) -> Vec<f32> {
+    let period = (REST_DASH[0] + REST_DASH[1]) * k;
+    let first = ((from - x0) / period).ceil().max(0.0);
+    let mut out = Vec::new();
+    let mut n = first;
+    loop {
+        let c = x0 + n * period + REST_DASH[0] * k / 2.0;
+        if c >= to {
+            break;
+        }
+        out.push((c * sf).round() / sf);
+        n += 1.0;
+    }
+    out
+}
+
 impl NoxxApp {
     /// A transport button: dim, TEXT with a dot under it when on.
     fn ctrl_btn(&mut self, key: &str, glyph: IconName, on: bool, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -69,65 +136,65 @@ impl NoxxApp {
         let knob = st.prefs.progress_knob;
         let dots = st.prefs.progress_bg;
         let wavy = st.prefs.wavy_progress;
-        let frac = self
+        let target = self
             .seek_preview
             .unwrap_or(if has { pos as f32 / dur as f32 } else { 0.0 })
             .clamp(0.0, 1.0);
         let phase = self.fx.wavy_phase;
+        let dragging = self.seek_preview.is_some();
         if wavy && has {
-            self.fx.use_wavy(self.seek_preview.is_some());
+            self.fx.use_wavy(dragging);
         }
         let cell = self.cell(key);
         let cell_move = cell.clone();
         let held = self.drag.as_ref().is_some_and(|d| d.key.as_ref() == key);
         let hovered = self.seek_hover.is_some() || held;
-        let played = c(ACCENT);
-        let rest = c(TEXT).opacity(0.4);
+        let (shown, knob_t) = self.fx.seek_step(key, target, dragging, hovered && has);
+        let frac = target;
+        let primary = c(ACCENT); // --primary
         let k = scale();
         let bar = canvas(
             move |_, _, _| (),
             move |b, _, window, _| {
+                let u = |v: f32| v * k;
                 let h = f32::from(b.size.height);
                 let w = f32::from(b.size.width);
-                let x0 = f32::from(b.left());
-                let cy = f32::from(b.top()) + h / 2.0;
-                let line = if hovered { 5.0 } else { 4.0 } * k;
-                let xk = x0 + w * frac;
-                if dots {
-                    let step = 6.0 * k;
-                    let r = 1.5 * k;
-                    let mut x = xk + step;
-                    while x < x0 + w - r {
+                let left = f32::from(b.left());
+                let mid = f32::from(b.top()) + h / 2.0;
+                let (x0, x1) = (left + u(SEEK_PAD), left + w - u(SEEK_PAD));
+                let x = x0 + shown * (x1 - x0);
+                // The dotted rest (app.js:2416-2427).
+                if dots && x1 > x + u(REST_FROM) {
+                    let r = u(REST_W) / 2.0;
+                    for cx in rest_dots(x0, x + u(REST_FROM), x1, k, window.scale_factor().max(0.5)) {
+                        let my = (mid * window.scale_factor()).round() / window.scale_factor().max(0.5);
                         window.paint_quad(
                             fill(
-                                Bounds::new(point(gpui_kit::px(x - r), gpui_kit::px(cy - r)), size(gpui_kit::px(2.0 * r), gpui_kit::px(2.0 * r))),
-                                rest,
+                                Bounds::new(point(gpui_kit::px(cx - r), gpui_kit::px(my - r)), size(gpui_kit::px(2.0 * r), gpui_kit::px(2.0 * r))),
+                                primary.opacity(0.4),
                             )
                             .corner_radii(gpui_kit::px(r)),
                         );
-                        x += step;
                     }
                 }
-                if frac > 0.0 && wavy && xk - x0 > 1.0 {
-                    let pts = wave_points(x0, xk, cy, h / 2.0, k, phase);
-                    stroke_line(window, &pts, line, false, played.opacity(0.95));
-                } else if frac > 0.0 {
-                    window.paint_quad(
-                        fill(
-                            Bounds::new(point(gpui_kit::px(x0), gpui_kit::px(cy - line / 2.0)), size(gpui_kit::px((xk - x0).max(line)), gpui_kit::px(line))),
-                            played,
-                        )
-                        .corner_radii(gpui_kit::px(line / 2.0)),
-                    );
+                // The played line with its glow (app.js:2433-2452).
+                if x > x0 + u(1.0) {
+                    let line = u(4.0 + knob_t);
+                    let pts = if wavy { wave_points(x0, x, mid, h / 2.0, k, phase) } else { vec![(x0, mid), (x, mid)] };
+                    let sigma = PLAYED_GLOW / 2.0 / window.scale_factor().max(0.5);
+                    for (gw, ga) in glow_layers(line, sigma, PLAYED_ALPHA).into_iter().rev() {
+                        if ga > 0.002 {
+                            stroke_line(window, &pts, gw, false, primary.opacity(ga));
+                        }
+                    }
+                    stroke_line(window, &pts, line, false, primary.opacity(PLAYED_ALPHA));
                 }
-                if knob || hovered {
-                    let r = if hovered { 7.0 } else { 5.5 } * k;
+                // The knob, never with "Progress bar knob" off (app.js:2453-2457).
+                if knob {
+                    let r = u(5.5 + 2.5 * knob_t);
                     window.paint_quad(
-                        fill(
-                            Bounds::new(point(gpui_kit::px(xk - r), gpui_kit::px(cy - r)), size(gpui_kit::px(2.0 * r), gpui_kit::px(2.0 * r))),
-                            played,
-                        )
-                        .corner_radii(gpui_kit::px(r)),
+                        fill(Bounds::new(point(gpui_kit::px(x - r), gpui_kit::px(mid - r)), size(gpui_kit::px(2.0 * r), gpui_kit::px(2.0 * r))), primary)
+                            .corner_radii(gpui_kit::px(r)),
                     );
                 }
             },
@@ -136,7 +203,7 @@ impl NoxxApp {
         let hover_tip = self.seek_hover.filter(|_| has).map(|f| {
             div()
                 .absolute()
-                .bottom(px(22.0))
+                .bottom(px(SEEK_H + 4.0))
                 .left(relative(f))
                 .ml(px(-22.0))
                 .w(px(44.0))
@@ -164,7 +231,7 @@ impl NoxxApp {
         });
         div()
             .id(key)
-            .h(px(20.0))
+            .h(px(SEEK_H))
             .when_some(width, |d, w| d.w(px(w)))
             .when(width.is_none(), |d| d.flex_1())
             .min_w_0()
@@ -273,7 +340,7 @@ impl NoxxApp {
             .into_any_element()
     }
 
-    pub(super) fn playbar(&mut self, lay: Layout, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn playbar(&mut self, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let st = self.state.read(cx);
         let cur = st.player.current.clone();
         let liked = cur.as_ref().is_some_and(|t| st.is_liked(&t.key));
@@ -296,7 +363,7 @@ impl NoxxApp {
                 .id("pb-cover")
                 .cursor_pointer()
                 .when(!shaped, |d| d.rounded(rx(9.0)).shadow(super::widgets::soft_shadow()))
-                .child(if shaped { self.bar_cover(art, frac, cx) } else { cover(art, 52.0, 9.0) })
+                .child(if shaped { self.bar_cover(art, frac, window, cx) } else { cover(art, 52.0, 9.0) })
                 .tooltip(tip("Now playing"))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_now_playing(cx)));
             let text = match &cur {
@@ -521,5 +588,33 @@ mod tests {
         let big = wave_points(0.0, 600.0, 0.0, 24.0, 2.0, 0.0);
         let peak = big.iter().map(|p| p.1.abs()).fold(0.0, f32::max);
         assert!(peak <= 10.0 + 1e-4 && peak > 8.0, "peak {peak}");
+    }
+
+    #[test]
+    fn rest_dots_stay_on_a_fixed_grid() {
+        // As the knob moves the dots ahead of it do not move; they only disappear.
+        let a = super::rest_dots(10.0, 50.0, 200.0, 1.0, 1.5);
+        let b = super::rest_dots(10.0, 53.7, 200.0, 1.0, 1.5);
+        assert!(b.iter().all(|x| a.contains(x)), "{a:?} {b:?}");
+        assert!(a.len() > b.len());
+        assert!(a.iter().all(|x| *x >= 50.0 - 0.34 && *x < 200.0));
+        // Period 6.1 px, positions on the device grid.
+        assert!(a.windows(2).all(|w| (w[1] - w[0] - 6.1).abs() < 0.7));
+        assert!(a.iter().all(|x| ((x * 1.5) - (x * 1.5).round()).abs() < 1e-3));
+    }
+
+    #[test]
+    fn glow_layers_follow_the_blurred_line() {
+        let (w, sigma, alpha) = (4.0f32, 2.0, 0.95);
+        let layers = super::glow_layers(w, sigma, alpha);
+        // Widest last, alphas in 0..1.
+        assert!(layers.windows(2).all(|p| p[0].0 < p[1].0));
+        assert!(layers.iter().all(|l| l.1 >= 0.0 && l.1 <= 1.0));
+        let stacked = |d: f32| 1.0 - layers.iter().filter(|l| l.0 / 2.0 > d).map(|l| 1.0 - l.1).product::<f32>();
+        for d in [2.8f32, 4.6, 7.0] {
+            let t = super::glow_at(w, sigma, alpha, d);
+            assert!((stacked(d) - t).abs() < 0.08, "d {d}: {} vs {t}", stacked(d));
+        }
+        assert_eq!(stacked(w / 2.0 + sigma * 3.0 + 0.1), 0.0);
     }
 }
