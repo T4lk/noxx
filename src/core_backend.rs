@@ -12,13 +12,15 @@ use crate::app_state::{Backend, BackendEvent, Fut};
 use crate::model::*;
 use anyhow::{Context as _, anyhow};
 use noxx_audio::{DspSettings, Engine, EngineConfig, EngineEvent, Input, PlayState, TrackId};
-use noxx_core::{Core, CoreEvent, Paths, Track, YtSource};
+use noxx_core::{Core, CoreEvent, Paths, Track};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+mod browse;
 
 /// Where the GPUI app keeps its own view prefs (the core's `prefs.json` has the Tauri shape).
 const PREFS_FILE: &str = "gpui-prefs.json";
@@ -206,80 +208,6 @@ fn year(v: &Value) -> Option<u16> {
         .or_else(|| s(v, "year").get(..4).and_then(|y| y.parse().ok()))
 }
 
-fn artist_card(v: &Value, source: Source) -> Option<ArtistCard> {
-    let id = s(v, "id");
-    (!id.is_empty()).then(|| ArtistCard {
-        id,
-        name: s(v, "name"),
-        avatar: opt(&s(v, "avatar")),
-        followers: v["followers"].as_u64(),
-        source,
-    })
-}
-
-fn album_card(v: &Value) -> Option<AlbumCard> {
-    let id = s(v, "id");
-    let source = if id.starts_with("MPREb") {
-        Source::YouTubeMusic
-    } else {
-        Source::SoundCloud
-    };
-    (!id.is_empty()).then(|| AlbumCard {
-        id,
-        title: s(v, "title"),
-        artist: s(v, "artist"),
-        year: year(v),
-        artwork: opt(&s(v, "artwork")),
-        source,
-    })
-}
-
-fn mix_kind(k: &str) -> MixKind {
-    match k {
-        "daily" => MixKind::Daily,
-        "genre" => MixKind::Genre,
-        "era" | "rewind" => MixKind::Era,
-        "artist" => MixKind::Artist,
-        "repeat" => MixKind::Repeat,
-        _ => MixKind::Station,
-    }
-}
-
-/// A stable hue per mix title, for the band colour.
-fn hue_of(s: &str) -> f32 {
-    let h = s
-        .bytes()
-        .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
-    (h % 360) as f32
-}
-
-fn mix_card(v: &Value) -> Option<MixCard> {
-    let id = s(v, "id");
-    if id.is_empty() {
-        return None;
-    }
-    let mut covers: Vec<String> = v["covers"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|c| c.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
-    if covers.is_empty() {
-        covers.extend(opt(&s(v, "cover")));
-    }
-    let title = s(v, "title");
-    Some(MixCard {
-        hue: hue_of(&title),
-        id,
-        title,
-        subtitle: s(v, "subtitle"),
-        covers,
-        kind: mix_kind(&s(v, "kind")),
-    })
-}
-
 fn account_of(st: &noxx_core::ScStatus) -> AccountInfo {
     AccountInfo {
         signed_in: st.logged_in,
@@ -293,7 +221,7 @@ fn local_card(p: &noxx_core::LocalPlaylist) -> PlaylistCard {
     PlaylistCard {
         id: p.id.clone(),
         title: p.name.clone(),
-        subtitle: format!("{} songs", p.tracks.len()),
+        subtitle: plural(p.tracks.len(), "song", "songs"),
         artwork: p.tracks.iter().find_map(|t| opt(&t.artwork)),
         track_count: p.tracks.len(),
         kind: PlaylistKind::Local,
@@ -417,6 +345,7 @@ impl CoreBackend {
                         BackendEvent::Download(DownloadRow { track, state })
                     }
                     CoreEvent::MixesUpdated(Err(e)) => BackendEvent::Toast(format!("Mixes: {e}")),
+                    CoreEvent::MixesUpdated(Ok(_)) => BackendEvent::MixesChanged,
                     _ => continue,
                 };
                 if tx.send(out).is_err() {
@@ -703,367 +632,61 @@ impl Backend for CoreBackend {
     // ---- browsing
 
     fn home(&self) -> Fut<HomeFeed> {
-        let (c, conv) = (self.core.clone(), self.conv());
-        self.task(async move { home_feed(&c, &conv).await })
+        let (c, conv, src) = (self.core.clone(), self.conv(), self.load_prefs().music_sources);
+        self.task(async move { browse::home(&c, &conv, src).await })
     }
 
     fn refresh_mixes(&self) -> Fut<HomeFeed> {
-        let (c, conv) = (self.core.clone(), self.conv());
+        let (c, conv, src) = (self.core.clone(), self.conv(), self.load_prefs().music_sources);
         self.task(async move {
             c.mixes().refresh(true).await?;
-            home_feed(&c, &conv).await
+            browse::home(&c, &conv, src).await
         })
     }
 
     fn search(&self, source: Source, query: String, offset: usize) -> Fut<SearchPage> {
         let (c, conv) = (self.core.clone(), self.conv());
-        self.task(async move {
-            let mut page = SearchPage {
-                query: query.clone(),
-                source,
-                ..Default::default()
-            };
-            match source {
-                Source::SoundCloud | Source::Local => {
-                    let (tracks, extras) = tokio::join!(
-                        async { c.soundcloud().search(&query, offset as u32).await },
-                        async {
-                            if offset == 0 {
-                                c.discover().search_extras(&query, true, true).await.ok()
-                            } else {
-                                None
-                            }
-                        }
-                    );
-                    page.tracks = conv.rows(&tracks?);
-                    if let Some(x) = extras {
-                        page.artists = x["artists"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|a| artist_card(a, Source::SoundCloud))
-                            .collect();
-                        page.albums = x["albums"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(album_card)
-                            .collect();
-                    }
-                }
-                Source::YouTube => {
-                    page.tracks = conv.rows(
-                        &c.youtube()
-                            .search(YtSource::YouTube, &query, offset)
-                            .await?,
-                    )
-                }
-                Source::YouTubeMusic => {
-                    let (tracks, albums) = tokio::join!(
-                        async { c.youtube().search(YtSource::Music, &query, offset).await },
-                        async {
-                            if offset == 0 {
-                                c.youtube().albums(&query, 12).await.ok()
-                            } else {
-                                None
-                            }
-                        }
-                    );
-                    page.tracks = conv.rows(&tracks?);
-                    page.albums = albums
-                        .unwrap_or_default()
-                        .iter()
-                        .filter_map(album_card)
-                        .collect();
-                }
-            }
-            page.has_more = !page.tracks.is_empty();
-            Ok(page)
-        })
+        self.task(async move { browse::search(&c, &conv, source, query, offset).await })
     }
 
     fn discover(&self) -> Fut<DiscoverFeed> {
-        let (c, conv) = (self.core.clone(), self.conv());
-        self.task(async move {
-            let (wave, for_you, mixes) = tokio::join!(
-                wave(&c, false, &[]),
-                async { c.discover().for_you(false).await },
-                async { c.mixes().list().await }
-            );
-            let mut feed = DiscoverFeed {
-                wave_basis: "Picked from the songs you like".into(),
-                ..Default::default()
-            };
-            feed.wave = wave.map(|w| conv.rows_of(&w)).unwrap_or_default();
-            feed.for_you = for_you
-                .ok()
-                .and_then(|v| v.as_array().cloned())
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|m| {
-                    let urn = s(m, "urn");
-                    (!urn.is_empty()).then(|| PlaylistCard {
-                        id: urn,
-                        title: s(m, "title"),
-                        subtitle: s(m, "description"),
-                        artwork: opt(&s(m, "artwork")),
-                        track_count: m["trackCount"].as_u64().unwrap_or(0) as usize,
-                        kind: PlaylistKind::Mix,
-                        source: Source::SoundCloud,
-                    })
-                })
-                .collect();
-            if let Ok(m) = mixes {
-                feed.stations = m["mixes"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|x| !matches!(s(x, "kind").as_str(), "daily"))
-                    .filter_map(mix_card)
-                    .collect();
-                feed.artists = m["artists"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|a| artist_card(a, Source::SoundCloud))
-                    .collect();
-            }
-            Ok(feed)
-        })
+        let (c, conv, src) = (self.core.clone(), self.conv(), self.load_prefs().music_sources);
+        self.task(async move { browse::discover(&c, &conv, src).await })
     }
 
     fn library(&self) -> Fut<LibrarySnapshot> {
         let (c, conv) = (self.core.clone(), self.conv());
-        self.task(async move {
-            let data = c.library().get();
-            let mut lib = LibrarySnapshot {
-                likes: conv.rows(&data.favorites),
-                local_playlists: data.playlists.iter().map(local_card).collect(),
-                ..Default::default()
-            };
-            let sc = c.soundcloud();
-            let (remote, history, downloads, local) = tokio::join!(
-                async {
-                    if sc.is_logged_in() {
-                        sc.playlists().await.ok()
-                    } else {
-                        None
-                    }
-                },
-                async { c.history().list(Some(200)).await },
-                async { c.downloads().list().await },
-                async { c.localfiles().tracks().await },
-            );
-            lib.playlists = remote
-                .unwrap_or_default()
-                .into_iter()
-                .map(|p| PlaylistCard {
-                    id: format!("{SC_PLAYLIST}{}", p.id),
-                    title: p.title,
-                    subtitle: format!("{} songs", p.track_count),
-                    artwork: opt(&p.artwork),
-                    track_count: p.track_count as usize,
-                    kind: PlaylistKind::Remote,
-                    source: Source::SoundCloud,
-                })
-                .collect();
-            if let Ok(h) = history {
-                let tracks: Vec<Track> = h.into_iter().map(|e| e.track).collect();
-                let mut seen = std::collections::HashSet::new();
-                lib.history = conv
-                    .rows(&tracks)
-                    .into_iter()
-                    .filter(|r| seen.insert(r.key.clone()))
-                    .collect();
-            }
-            if let Ok(d) = downloads {
-                for item in d.items.iter().filter(|i| i.exists) {
-                    let track = conv.rows(std::slice::from_ref(&item.track)).remove(0);
-                    lib.downloads.push(DownloadRow {
-                        track,
-                        state: DownloadState::Done,
-                    });
-                }
-            }
-            if let Ok(l) = local {
-                let tracks: Vec<Track> = l.into_iter().map(Track::from).collect();
-                lib.local_files = conv.rows(&tracks);
-            }
-            Ok(lib)
-        })
+        self.task(async move { browse::library(&c, &conv).await })
     }
 
     fn playlist(&self, id: String) -> Fut<PlaylistPage> {
         let (c, conv) = (self.core.clone(), self.conv());
-        self.task(async move {
-            if let Some(sc_id) = id.strip_prefix(SC_PLAYLIST) {
-                let tracks = conv.rows(&c.soundcloud().playlist_tracks(sc_id).await?);
-                let summary = c
-                    .soundcloud()
-                    .playlists()
-                    .await
-                    .ok()
-                    .and_then(|l| l.into_iter().find(|p| p.id == sc_id));
-                let card = PlaylistCard {
-                    id: id.clone(),
-                    title: summary
-                        .as_ref()
-                        .map(|p| p.title.clone())
-                        .unwrap_or_else(|| "Playlist".into()),
-                    subtitle: format!("{} songs", tracks.len()),
-                    artwork: summary
-                        .as_ref()
-                        .and_then(|p| opt(&p.artwork))
-                        .or_else(|| tracks.iter().find_map(|t| t.artwork.clone())),
-                    track_count: tracks.len(),
-                    kind: PlaylistKind::Remote,
-                    source: Source::SoundCloud,
-                };
-                return Ok(PlaylistPage {
-                    card,
-                    kicker: "PLAYLIST".into(),
-                    description: None,
-                    tracks,
-                });
-            }
-            if id.starts_with("soundcloud:system-playlists:") {
-                return mix_page(&c, &conv, &id).await;
-            }
-            let data = c.library().get();
-            let p = data
-                .playlists
-                .iter()
-                .find(|p| p.id == id)
-                .ok_or_else(|| anyhow!("This playlist is gone"))?;
-            Ok(PlaylistPage {
-                card: local_card(p),
-                kicker: "PLAYLIST".into(),
-                description: None,
-                tracks: conv.rows(&p.tracks),
-            })
-        })
+        self.task(async move { browse::playlist(&c, &conv, id).await })
     }
 
     fn album(&self, id: String) -> Fut<PlaylistPage> {
         let (c, conv) = (self.core.clone(), self.conv());
-        self.task(async move {
-            let v = if id.starts_with("MPREb") {
-                c.youtube().album(&id).await?
-            } else {
-                c.discover().set(&id).await?
-            };
-            let tracks = conv.rows_of(&v["tracks"]);
-            let source = if id.starts_with("MPREb") {
-                Source::YouTubeMusic
-            } else {
-                Source::SoundCloud
-            };
-            let kind = s(&v, "kind");
-            let kicker = match (kind.as_str(), year(&v)) {
-                ("single", Some(y)) => format!("SINGLE · {y}"),
-                ("ep", Some(y)) => format!("EP · {y}"),
-                ("playlist", _) => "PLAYLIST".into(),
-                (_, Some(y)) => format!("ALBUM · {y}"),
-                _ => "ALBUM".into(),
-            };
-            let card = PlaylistCard {
-                id: id.clone(),
-                title: s(&v, "title"),
-                subtitle: s(&v, "artist"),
-                artwork: opt(&s(&v, "artwork")),
-                track_count: tracks.len(),
-                kind: PlaylistKind::Album,
-                source,
-            };
-            Ok(PlaylistPage {
-                card,
-                kicker,
-                description: opt(&s(&v, "description")),
-                tracks,
-            })
-        })
+        self.task(async move { browse::album(&c, &conv, id).await })
     }
 
     fn mix(&self, id: String) -> Fut<PlaylistPage> {
         let (c, conv) = (self.core.clone(), self.conv());
-        self.task(async move { mix_page(&c, &conv, &id).await })
+        self.task(async move { browse::mix(&c, &conv, &id).await })
     }
 
     fn artist(&self, id: String) -> Fut<ArtistPage> {
         let (c, conv) = (self.core.clone(), self.conv());
-        self.task(async move {
-            let v = c.discover().artist(json!({ "id": core_id(&id) })).await?;
-            let releases: Vec<AlbumCard> = v["albums"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(album_card)
-                .collect();
-            let (singles, albums): (Vec<AlbumCard>, Vec<AlbumCard>) =
-                releases.into_iter().partition(|a| {
-                    v["albums"].as_array().into_iter().flatten().any(|x| {
-                        s(x, "id") == a.id && matches!(s(x, "kind").as_str(), "single" | "ep")
-                    })
-                });
-            let mut popular = conv.rows_of(&v["top"]);
-            if popular.is_empty() {
-                popular = conv.rows_of(&v["tracks"]);
-            }
-            Ok(ArtistPage {
-                artist: ArtistCard {
-                    id: s(&v, "id"),
-                    name: s(&v, "name"),
-                    avatar: opt(&s(&v, "avatar")),
-                    followers: v["followers"].as_u64(),
-                    source: Source::SoundCloud,
-                },
-                banner: opt(&s(&v, "banner")),
-                verified: v["verified"].as_bool().unwrap_or(false),
-                popular,
-                albums,
-                singles,
-                related: v["related"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|a| artist_card(a, Source::SoundCloud))
-                    .collect(),
-                bio: opt(&s(&v, "description")),
-                following: v["following"].as_bool().unwrap_or(false),
-            })
-        })
+        self.task(async move { browse::artist(&c, &conv, id).await })
     }
 
     fn lyrics(&self, track: TrackRow) -> Fut<Lyrics> {
+        let (c, online) = (self.core.clone(), self.load_prefs().lyrics_online);
+        self.task(async move { browse::lyrics(&c, track, online).await })
+    }
+
+    fn translate_lyrics(&self, lines: Vec<String>, to: String) -> Fut<Vec<String>> {
         let c = self.core.clone();
-        self.task(async move {
-            let q = noxx_core::LyricsQuery {
-                title: track.title,
-                artist: track.artist,
-                duration: track.duration_ms as f64 / 1000.0,
-            };
-            let l = c.lyrics().get(&q, true).await?;
-            if !l.found && l.lines.is_empty() && l.plain.is_empty() {
-                return Err(anyhow!(if l.instrumental {
-                    "Instrumental"
-                } else {
-                    "No lyrics for this song"
-                }));
-            }
-            Ok(Lyrics {
-                synced: l.synced,
-                lines: l
-                    .lines
-                    .iter()
-                    .map(|x| LyricsLine {
-                        t_ms: (x.t * 1000.0).max(0.0) as u64,
-                        text: x.text.clone(),
-                    })
-                    .collect(),
-                plain: l.plain,
-                ..Default::default()
-            })
-        })
+        self.task(async move { browse::translate(&c, lines, to).await })
     }
 
     fn radio(&self, seed: TrackRow, avoid: Vec<String>) -> Fut<Vec<TrackRow>> {
@@ -1071,25 +694,13 @@ impl Backend for CoreBackend {
         let seed_track = conv.track(&seed);
         self.task(async move {
             let avoid: Vec<String> = avoid.iter().map(|k| core_id(k)).collect();
-            if let Some(vid) = seed_track.id.strip_prefix("yt:") {
-                let list = c.youtube().related(vid, 20).await?;
-                let list: Vec<Track> = list
-                    .into_iter()
-                    .filter(|t| !avoid.contains(&t.id))
-                    .collect();
-                return Ok(conv.rows(&list));
-            }
-            let v = c
-                .discover()
-                .radio(json!({ "seed": seed_track, "avoid": avoid, "limit": 20 }))
-                .await?;
-            Ok(conv.rows_of(&v))
+            Ok(conv.rows(&browse::radio(&c, seed_track, avoid).await?))
         })
     }
 
     fn wave(&self, refresh: bool) -> Fut<Vec<TrackRow>> {
-        let (c, conv) = (self.core.clone(), self.conv());
-        self.task(async move { Ok(conv.rows_of(&wave(&c, refresh, &[]).await?)) })
+        let (c, conv, src) = (self.core.clone(), self.conv(), self.load_prefs().music_sources);
+        self.task(async move { Ok(conv.rows(&browse::wave(&c, refresh, src, &[]).await?.0)) })
     }
 
     // ---- library changes
@@ -1173,10 +784,7 @@ impl Backend for CoreBackend {
 
     fn follow(&self, artist_id: String, on: bool) -> Fut<bool> {
         let c = self.core.clone();
-        self.task(async move {
-            let v = c.discover().follow(&core_id(&artist_id), on).await?;
-            Ok(v["following"].as_bool().unwrap_or(on))
-        })
+        self.task(async move { browse::follow(&c, artist_id, on).await })
     }
 
     fn clear_history(&self) -> Fut<()> {
@@ -1281,111 +889,6 @@ impl Backend for CoreBackend {
         }
         p.want_next = next;
     }
-}
-
-// ------------------------------------------------------------------ helpers
-
-/// My Wave from the liked SoundCloud songs (newest weigh most).
-async fn wave(c: &Arc<Core>, refresh: bool, avoid: &[String]) -> anyhow::Result<Value> {
-    let favs = c.library().favorites();
-    let seeds: Vec<Value> = favs
-        .iter()
-        .filter(|t| t.source.is_empty() && !t.id.contains(':'))
-        .take(40)
-        .enumerate()
-        .map(|(i, t)| json!({ "id": t.id, "weight": 1.0 / (1.0 + i as f64 / 10.0) }))
-        .collect();
-    let heard: Vec<String> = c
-        .history()
-        .list(Some(100))
-        .await
-        .map(|h| h.into_iter().map(|e| e.track.id).collect())
-        .unwrap_or_default();
-    c.discover().wave(json!({ "seeds": seeds, "heard": heard, "avoid": avoid, "refresh": refresh, "limit": 30 })).await
-}
-
-async fn mix_page(c: &Arc<Core>, conv: &Conv, id: &str) -> anyhow::Result<PlaylistPage> {
-    let v = if id.starts_with("soundcloud:system-playlists:") {
-        c.discover().system_playlist(id).await?
-    } else {
-        c.mixes().get(id).await?
-    };
-    let tracks = conv.rows_of(&v["tracks"]);
-    let card = PlaylistCard {
-        id: id.to_string(),
-        title: s(&v, "title"),
-        subtitle: opt(&s(&v, "subtitle")).unwrap_or_else(|| format!("{} songs", tracks.len())),
-        artwork: opt(&s(&v, "cover"))
-            .or_else(|| opt(&s(&v, "artwork")))
-            .or_else(|| tracks.iter().find_map(|t| t.artwork.clone())),
-        track_count: tracks.len(),
-        kind: PlaylistKind::Mix,
-        source: Source::SoundCloud,
-    };
-    Ok(PlaylistPage {
-        card,
-        kicker: "MIX".into(),
-        description: opt(&s(&v, "description")),
-        tracks,
-    })
-}
-
-async fn home_feed(c: &Arc<Core>, conv: &Conv) -> anyhow::Result<HomeFeed> {
-    let (trending, mixes, history) = tokio::join!(
-        async { c.soundcloud().trending().await },
-        async { c.mixes().list().await },
-        async { c.history().list(Some(60)).await }
-    );
-    let mut feed = HomeFeed::default();
-    match trending {
-        Ok(t) => feed.trending = conv.rows(&t),
-        Err(e) => log::warn!("trending: {e:#}"),
-    }
-    let data = c.library().get();
-    if !data.favorites.is_empty() {
-        feed.quick_picks.push(PlaylistCard {
-            id: "likes".into(),
-            title: "Liked songs".into(),
-            subtitle: format!("{} songs", data.favorites.len()),
-            artwork: data.favorites.iter().find_map(|t| opt(&t.artwork)),
-            track_count: data.favorites.len(),
-            kind: PlaylistKind::Liked,
-            source: Source::SoundCloud,
-        });
-    }
-    feed.quick_picks
-        .extend(data.playlists.iter().take(7).map(local_card));
-    if let Ok(m) = mixes {
-        feed.made_for_you = m["mixes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(mix_card)
-            .collect();
-        feed.artists = m["artists"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|a| artist_card(a, Source::SoundCloud))
-            .collect();
-        feed.mixes_pending = feed.made_for_you.is_empty();
-    } else {
-        feed.mixes_pending = true;
-    }
-    if let Ok(h) = history {
-        let tracks: Vec<Track> = h.into_iter().map(|e| e.track).collect();
-        let mut seen = std::collections::HashSet::new();
-        feed.jump_back = conv
-            .rows(&tracks)
-            .into_iter()
-            .filter(|r| seen.insert(r.key.clone()))
-            .take(12)
-            .collect();
-    }
-    if feed.trending.is_empty() && feed.made_for_you.is_empty() && feed.jump_back.is_empty() {
-        return Err(anyhow!("Couldn't reach SoundCloud. Check your connection."));
-    }
-    Ok(feed)
 }
 
 #[cfg(test)]

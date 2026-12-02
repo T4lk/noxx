@@ -34,6 +34,8 @@ pub enum BackendEvent {
     Account(AccountInfo),
     /// Something to tell the user.
     Toast(String),
+    /// The mixes were remade: Home and Discover reload.
+    MixesChanged,
 }
 
 /// What the views need from the rest of noxx. Queries return futures;
@@ -60,6 +62,10 @@ pub trait Backend: 'static {
     fn mix(&self, id: String) -> Fut<PlaylistPage>;
     fn artist(&self, id: String) -> Fut<ArtistPage>;
     fn lyrics(&self, track: TrackRow) -> Fut<Lyrics>;
+    /// Lyrics lines translated to `to` (one per line, blank lines kept).
+    fn translate_lyrics(&self, _lines: Vec<String>, _to: String) -> Fut<Vec<String>> {
+        Box::pin(async { Err(anyhow::anyhow!("Translation isn't available")) })
+    }
     /// Songs like `seed`, none of `avoid` (keys).
     fn radio(&self, seed: TrackRow, avoid: Vec<String>) -> Fut<Vec<TrackRow>>;
     /// My Wave.
@@ -147,6 +153,10 @@ pub struct AppState {
     pub pages: HashMap<PageKey, Load<PlaylistPage>>,
     pub artists: HashMap<String, Load<ArtistPage>>,
     pub lyrics: HashMap<String, Load<Lyrics>>,
+    /// Lyrics translations by "track key|language", one entry per lyrics line.
+    pub translations: HashMap<String, Load<Vec<String>>>,
+    /// Songs whose translation was switched against the Auto-translate setting.
+    pub tr_toggled: HashSet<String>,
     /// Keys of liked songs (the truth for every heart in every list).
     pub liked: HashSet<String>,
     pub sleep: Option<Sleep>,
@@ -178,6 +188,8 @@ impl AppState {
             pages: HashMap::new(),
             artists: HashMap::new(),
             lyrics: HashMap::new(),
+            translations: HashMap::new(),
+            tr_toggled: HashSet::new(),
             liked: HashSet::new(),
             sleep: None,
             search_seq: 0,
@@ -455,6 +467,48 @@ impl AppState {
             );
             cx.notify();
         });
+    }
+
+    /// Whether this song's lyrics show their translation (lyrics.js `trActive`).
+    pub fn translation_on(&self, key: &str) -> bool {
+        self.prefs.lyrics_translate && (self.prefs.lyrics_auto_translate != self.tr_toggled.contains(key))
+    }
+
+    pub fn toggle_translation(&mut self, key: &str, cx: &mut Context<Self>) {
+        if !self.tr_toggled.remove(key) {
+            self.tr_toggled.insert(key.to_string());
+        }
+        cx.notify();
+    }
+
+    /// The translation of a song's lyrics in the chosen language, loaded once.
+    pub fn translation(&mut self, key: &str, cx: &mut Context<Self>) -> Option<&Load<Vec<String>>> {
+        let tk = format!("{key}|{}", self.prefs.lyrics_lang);
+        if !self.translations.contains_key(&tk) {
+            let lines: Vec<String> = match self.lyrics.get(key).and_then(|l| l.ready()) {
+                Some(l) if l.synced => l.lines.iter().map(|x| x.text.clone()).collect(),
+                Some(l) => l.plain.clone(),
+                None => return None,
+            };
+            if lines.iter().all(|l| l.trim().is_empty()) {
+                return None;
+            }
+            self.translations.insert(tk.clone(), Load::Loading);
+            let f = self.backend.translate_lyrics(lines, self.prefs.lyrics_lang.clone());
+            let k = tk.clone();
+            self.run_or(f, cx, move |s, r, cx| {
+                let v = match r {
+                    Ok(v) => Load::Ready(v),
+                    Err(e) => {
+                        s.toast_err(format!("Translation failed: {e:#}"), cx);
+                        Load::Failed(format!("{e:#}"))
+                    }
+                };
+                s.translations.insert(k, v);
+                cx.notify();
+            });
+        }
+        self.translations.get(&tk)
     }
 
     pub fn toggle_follow(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1076,10 +1130,21 @@ impl AppState {
                 cx.notify();
             }
             BackendEvent::Account(a) => {
+                let changed = a.signed_in != self.account.signed_in;
                 self.account = a;
+                if changed {
+                    // SoundCloud's mixes, stations and playlists come and go with the account.
+                    self.load_home(cx);
+                    self.load_discover(cx);
+                    self.reload_library(cx);
+                }
                 cx.notify();
             }
             BackendEvent::Toast(t) => self.toast(t, cx),
+            BackendEvent::MixesChanged => {
+                self.load_home(cx);
+                self.load_discover(cx);
+            }
         }
     }
 }

@@ -1039,6 +1039,7 @@ fn home_feed(g: &Gen, st: &Store) -> HomeFeed {
         artists: (0..8).map(|i| g.artist(i * 3)).collect(),
         jump_back: st.history.iter().take(12).cloned().collect(),
         mixes_pending: !st.mixes_made,
+        ..Default::default()
     }
 }
 
