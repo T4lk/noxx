@@ -36,6 +36,27 @@ impl ImageClient {
     }
 }
 
+/// The body of a GET, for pixels the UI bakes itself (the album glow). `None` on any
+/// failure or a non-2xx status.
+pub async fn get_bytes(url: String) -> Option<Vec<u8>> {
+    static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+        reqwest::Client::builder()
+            .user_agent(UA)
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .expect("http client")
+    });
+    let task = RT.spawn(async move {
+        let resp = CLIENT.get(&url).send().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        resp.bytes().await.ok().map(|b| b.to_vec())
+    });
+    task.await.ok().flatten()
+}
+
 impl HttpClient for ImageClient {
     fn user_agent(&self) -> Option<&HeaderValue> {
         Some(&self.ua)

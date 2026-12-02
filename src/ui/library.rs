@@ -57,7 +57,25 @@ impl NoxxApp {
         row.into_any_element()
     }
 
-    fn lib_tabs(&mut self, tab: LibTab, cx: &mut Context<Self>) -> AnyElement {
+    /// Minimal layout: one Library page with tabs. Full: each page is in the side bar,
+    /// so it has its own title and no tabs (look-noxx.js).
+    fn lib_title(&self, tab: LibTab, cx: &App) -> &'static str {
+        if !super::glow::full_layout(&self.state.read(cx).prefs) {
+            return "Library";
+        }
+        match tab {
+            LibTab::Likes => "Likes",
+            LibTab::Playlists => "Playlists",
+            LibTab::History => "History",
+            LibTab::Files => "My files",
+            LibTab::Downloads => "Downloads",
+        }
+    }
+
+    fn lib_tabs(&mut self, tab: LibTab, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if super::glow::full_layout(&self.state.read(cx).prefs) {
+            return None;
+        }
         let show_local = self.state.read(cx).prefs.show_local;
         let mut opts = vec![
             (LibTab::Likes, "Songs".to_string()),
@@ -67,7 +85,7 @@ impl NoxxApp {
         if show_local {
             opts.push((LibTab::Files, "My files".to_string()));
         }
-        self.chips("lib-tab", &opts, tab, |this, t, cx| this.go(Route::Library(t), cx), cx)
+        Some(self.chips("lib-tab", &opts, tab, |this, t, cx| this.go(Route::Library(t), cx), cx))
     }
 
     /// Header above a virtualized list: title, tabs, a line, actions.
@@ -115,7 +133,7 @@ impl NoxxApp {
                 .size_full()
                 .flex()
                 .flex_col()
-                .child(self.list_head("Library", Some(tabs), String::new(), vec![]))
+                .child(self.list_head(self.lib_title(tab, cx), tabs, String::new(), vec![]))
                 .child(el)
                 .into_any_element();
         }
@@ -142,7 +160,7 @@ impl NoxxApp {
         );
         let tabs = self.lib_tabs(LibTab::Likes, cx);
         let actions = self.play_buttons("likes", ListSrc::Likes, cx);
-        let head = self.list_head("Library", Some(tabs), sub, actions);
+        let head = self.list_head(self.lib_title(LibTab::Likes, cx), tabs, sub, actions);
         let body = if n == 0 {
             empty_state(
                 IconName::Heart,
@@ -164,7 +182,7 @@ impl NoxxApp {
                 .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.clear_history(cx))))
                 .into_any_element(),
         );
-        let head = self.list_head("Library", Some(tabs), format!("Recently played · {}", plural(n, "song", "songs")), actions);
+        let head = self.list_head(self.lib_title(LibTab::History, cx), tabs, format!("Recently played · {}", plural(n, "song", "songs")), actions);
         let body = if n == 0 {
             empty_state(IconName::Clock, "Nothing played yet", Some("Songs you play show up here.".into()))
         } else {
@@ -187,7 +205,7 @@ impl NoxxApp {
             Some(f) => format!("{} · {f}", plural(n, "file", "files")),
             None => plural(n, "file", "files"),
         };
-        let head = self.list_head("Library", Some(tabs), sub, actions);
+        let head = self.list_head(self.lib_title(LibTab::Files, cx), tabs, sub, actions);
         let body = if n == 0 {
             empty_state(
                 IconName::FileMusic,
@@ -213,16 +231,16 @@ impl NoxxApp {
         let import_btn = self
             .button("pl-import", Some(IconName::Import), Some("Import".into()), Kind::Raised, 34.0, cx)
             .on_click(cx.listener(|this, _, w, cx| this.run(super::Cmd::ImportPlaylist, w, cx)));
-        let mut out: Vec<AnyElement> = vec![
-            page_title("Library").into_any_element(),
-            tabs,
+        let mut out: Vec<AnyElement> = vec![page_title(self.lib_title(LibTab::Playlists, cx)).into_any_element()];
+        out.extend(tabs);
+        out.push(
             div()
                 .flex()
                 .gap(px(8.0))
                 .child(new_btn)
                 .child(import_btn)
                 .into_any_element(),
-        ];
+        );
         let liked = PlaylistCard {
             id: "likes".into(),
             title: "Liked Songs".into(),

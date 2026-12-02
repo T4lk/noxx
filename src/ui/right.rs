@@ -173,9 +173,14 @@ impl NoxxApp {
             .glow
             .banner
             .clone()
-            .filter(|_| self.state.read(cx).prefs.banners && self.state.read(cx).player.current.is_some());
+            .filter(|_| {
+                let p = &self.state.read(cx).prefs;
+                p.banners && p.track_banners && self.state.read(cx).player.current.is_some()
+            });
         let bg = banner.map(|b| {
-            let fade = self.state.read(cx).prefs.banner_fade / 100.0;
+            let p = &self.state.read(cx).prefs;
+            let fade = p.banner_fade / 100.0;
+            let (fit, alpha) = (super::glow::object_fit(p.banner_fit), 0.55 * (p.banner_opacity / 100.0).clamp(0.0, 1.0));
             let h = (w * 1.6).max(200.0);
             div()
                 .absolute()
@@ -183,7 +188,7 @@ impl NoxxApp {
                 .left_0()
                 .w(px(w))
                 .h(px(h))
-                .child(img(b).size_full().object_fit(ObjectFit::Cover).opacity(0.55))
+                .child(img(b).size_full().object_fit(fit).opacity(alpha))
                 .child(
                     div()
                         .absolute()

@@ -573,7 +573,7 @@ impl NoxxApp {
         let layout = vec![self.seg_row(
             "nx-layout",
             "Layout",
-            None,
+            Some("Minimal: a short side bar with one Library page. Full: every page in the side bar."),
             &[(NoxxLayout::Minimal, "Minimal"), (NoxxLayout::Full, "Full")],
             |p| p.noxx_layout,
             |p, v| p.noxx_layout = v,

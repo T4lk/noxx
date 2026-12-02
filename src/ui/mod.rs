@@ -773,8 +773,8 @@ impl NoxxApp {
         let st = self.state.read(cx);
         let p = &st.prefs;
         let auto = p.theme_mode == ThemeMode::Auto;
-        let glow_on = self.glow.image.is_some() && p.cover_bg && p.noxx_glow > 0.0;
-        let see_through = glow_on || self.glow.bg.is_some();
+        // Card opacity applies whenever something is behind the cards.
+        let see_through = glow::backdrop(p, self.glow.image.is_some(), self.glow.bg.is_some()).see_through;
         let mut h = std::collections::hash_map::DefaultHasher::new();
         use std::hash::{Hash, Hasher};
         (
@@ -1073,62 +1073,6 @@ impl NoxxApp {
         actions::bind_keys(&prefs, cx);
         let _ = window;
         cx.notify();
-    }
-
-    /// The glow (blurred cover) and background image behind the panels.
-    fn backdrop_layer(&mut self, lay: Layout, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let p = self.state.read(cx).prefs.clone();
-        let mut out = Vec::new();
-        let full = |el: AnyElement| {
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .overflow_hidden()
-                .child(el)
-                .into_any_element()
-        };
-        if let Some(bg) = &self.glow.bg {
-            out.push(full(
-                img(bg.clone())
-                    .size_full()
-                    .object_fit(ObjectFit::Cover)
-                    .opacity(p.bg_opacity / 100.0)
-                    .into_any_element(),
-            ));
-        } else if p.cover_bg
-            && p.noxx_glow > 0.0
-            && let Some(g) = &self.glow.image
-        {
-            // Stretched to 130% of the window, centred.
-            let (w, h) = (lay.vw * 1.3, lay.vh * 1.3);
-            let seq = self.glow.seq;
-            out.push(full(
-                div()
-                    .absolute()
-                    .left(px(-(w - lay.vw) / 2.0))
-                    .top(px(-(h - lay.vh) / 2.0))
-                    .w(px(w))
-                    .h(px(h))
-                    .child(img(g.clone()).size_full().object_fit(ObjectFit::Fill))
-                    .with_animation(
-                        SharedString::from(format!("glow-{seq}")),
-                        motion::anim(200),
-                        move |d, t| d.opacity(t * (p.noxx_glow / 100.0) * 0.55),
-                    )
-                    .into_any_element(),
-            ));
-        }
-        if p.noxx_dim > 0.0 {
-            out.push(full(
-                div()
-                    .size_full()
-                    .bg(ca(0x000000FF).opacity(p.noxx_dim / 100.0))
-                    .into_any_element(),
-            ));
-        }
-        out
     }
 
     /// Library state helpers for views.
