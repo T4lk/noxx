@@ -5,6 +5,8 @@
 //!
 //! The controls live on their own thread ("noxx-media"); the handle sends it commands.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -108,7 +110,9 @@ pub fn cover_url(cover: &str) -> String {
 }
 
 enum Cmd {
-    Attach(Option<isize>),
+    /// Windows: controls created for the main window on the UI thread.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Controls(MediaControls),
     NowPlaying(NowPlaying),
     Playback(PlaybackState),
     Enabled(bool),
@@ -126,8 +130,22 @@ impl MediaService {
         Self { tx }
     }
 
+    /// Windows: SMTC is per window; `GetForWindow` is called here, on the UI thread that owns
+    /// the window (as souvlaki's own examples do), then the controls move to the media thread.
+    /// No-op elsewhere (MPRIS starts with the service).
     pub fn attach_window(&self, hwnd: Option<isize>) {
-        let _ = self.tx.send(Cmd::Attach(hwnd));
+        #[cfg(windows)]
+        if let Some(h) = hwnd {
+            let cfg = PlatformConfig { display_name: "noxx", dbus_name: super::APP_NAME, hwnd: Some(h as *mut std::ffi::c_void) };
+            match MediaControls::new(cfg) {
+                Ok(c) => {
+                    let _ = self.tx.send(Cmd::Controls(c));
+                }
+                Err(e) => log::warn!("[system] media controls: {e:?}"),
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = hwnd;
     }
     pub fn set_now_playing(&self, np: NowPlaying) {
         let _ = self.tx.send(Cmd::NowPlaying(np));
@@ -145,26 +163,33 @@ impl MediaService {
 
 struct State {
     controls: Option<MediaControls>,
+    attached: bool,
     enabled: bool,
-    hwnd: Option<isize>,
     now: Option<NowPlaying>,
     playback: PlaybackState,
     events: flume::Sender<SystemEvent>,
+    /// Bumped on every attach/detach; a handler only forwards while its generation is current
+    /// (SMTC keeps the position handler after `detach`, so a re-attach would double it).
+    generation: Arc<AtomicU64>,
 }
 
 fn run(rx: mpsc::Receiver<Cmd>, events: flume::Sender<SystemEvent>) {
-    let mut st = State { controls: None, enabled: true, hwnd: None, now: None, playback: PlaybackState::Stopped, events };
-    // MPRIS needs no window.
-    if !cfg!(windows) {
-        st.open();
-    }
+    let mut st = State {
+        controls: None,
+        attached: false,
+        enabled: true,
+        now: None,
+        playback: PlaybackState::Stopped,
+        events,
+        generation: Arc::new(AtomicU64::new(0)),
+    };
+    st.enable();
     while let Ok(cmd) = rx.recv() {
         match cmd {
-            Cmd::Attach(h) => {
-                st.hwnd = h;
-                if cfg!(windows) && st.controls.is_none() {
-                    st.open();
-                }
+            Cmd::Controls(c) => {
+                st.disable();
+                st.controls = Some(c);
+                st.enable();
             }
             Cmd::NowPlaying(np) => {
                 st.now = Some(np);
@@ -176,58 +201,89 @@ fn run(rx: mpsc::Receiver<Cmd>, events: flume::Sender<SystemEvent>) {
             }
             Cmd::Enabled(on) => {
                 st.enabled = on;
-                if on {
-                    st.open();
-                } else {
-                    st.controls = None; // drop detaches
-                }
+                if on { st.enable() } else { st.disable() }
             }
-            Cmd::Shutdown => break,
+            Cmd::Shutdown => {
+                st.disable();
+                st.controls = None;
+                break;
+            }
         }
     }
 }
 
 impl State {
-    fn open(&mut self) {
-        if !self.enabled || self.controls.is_some() {
+    fn enable(&mut self) {
+        if !self.enabled || self.attached {
             return;
         }
-        if cfg!(windows) && self.hwnd.is_none() {
-            return;
-        }
-        let pid_name = format!("{}.instance{}", super::APP_NAME, std::process::id());
-        // The plain name first; a second copy (multiInstance) takes the per-process one (MPRIS convention).
-        let mut last_err = None;
-        for dbus_name in [super::APP_NAME, pid_name.as_str()] {
-            let cfg = PlatformConfig { display_name: "noxx", dbus_name, hwnd: self.hwnd.map(|h| h as *mut std::ffi::c_void) };
-            match MediaControls::new(cfg) {
-                Ok(mut c) => {
-                    let tx = self.events.clone();
-                    if let Err(e) = c.attach(move |e| {
-                        if let Some(a) = MediaAction::from_souvlaki(e) {
-                            let _ = tx.send(SystemEvent::Media(a));
+        // MPRIS: create the session here (no window needed). The plain bus name first; a
+        // second copy (multiInstance) takes the per-process one (MPRIS convention).
+        if !cfg!(windows) && self.controls.is_none() {
+            let pid_name = format!("{}.instance{}", super::APP_NAME, std::process::id());
+            for dbus_name in [super::APP_NAME, pid_name.as_str()] {
+                match MediaControls::new(PlatformConfig { display_name: "noxx", dbus_name, hwnd: None }) {
+                    Ok(c) => {
+                        self.controls = Some(c);
+                        if self.attach() {
+                            return;
                         }
-                    }) {
-                        last_err = Some(format!("{e:?}"));
-                        continue;
+                        self.controls = None;
                     }
-                    self.controls = Some(c);
-                    self.push_metadata();
-                    self.push_playback();
-                    return;
+                    Err(e) => log::warn!("[system] media controls ({dbus_name}): {e:?}"),
                 }
-                Err(e) => last_err = Some(format!("{e:?}")),
             }
-            if cfg!(windows) {
-                break;
+            return;
+        }
+        // SMTC: the controls came from `attach_window`.
+        self.attach();
+    }
+
+    fn attach(&mut self) -> bool {
+        let Some(c) = self.controls.as_mut() else { return false };
+        let my_gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let generation = self.generation.clone();
+        let tx = self.events.clone();
+        let res = c.attach(move |e| {
+            if generation.load(Ordering::SeqCst) != my_gen {
+                return;
+            }
+            if let Some(a) = MediaAction::from_souvlaki(e) {
+                let _ = tx.send(SystemEvent::Media(a));
+            }
+        });
+        match res {
+            Ok(()) => {
+                self.attached = true;
+                self.push_metadata();
+                self.push_playback();
+                true
+            }
+            Err(e) => {
+                log::warn!("[system] media controls attach: {e:?}");
+                false
             }
         }
-        if let Some(e) = last_err {
-            log::warn!("[system] media controls: {e}");
+    }
+
+    fn disable(&mut self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        if self.attached {
+            if let Some(c) = self.controls.as_mut() {
+                let _ = c.detach();
+            }
+            self.attached = false;
+        }
+        // MPRIS: drop the session so the bus name goes away; SMTC keeps the window's object.
+        if !cfg!(windows) {
+            self.controls = None;
         }
     }
 
     fn push_metadata(&mut self) {
+        if !self.attached {
+            return;
+        }
         let (Some(c), Some(np)) = (self.controls.as_mut(), self.now.as_ref()) else { return };
         let cover = np.cover.as_deref().filter(|c| !c.is_empty()).map(cover_url);
         let md = MediaMetadata {
@@ -243,6 +299,9 @@ impl State {
     }
 
     fn push_playback(&mut self) {
+        if !self.attached {
+            return;
+        }
         let Some(c) = self.controls.as_mut() else { return };
         if let Err(e) = c.set_playback(self.playback.to_souvlaki()) {
             log::warn!("[system] media playback: {e:?}");
@@ -278,6 +337,7 @@ mod tests {
     }
 }
 
+/// The controls are created on the UI thread and moved to the media thread.
 #[cfg(windows)]
 const _: () = {
     const fn assert_send<T: Send>() {}

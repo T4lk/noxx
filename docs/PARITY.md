@@ -87,13 +87,13 @@ Research notes the port is based on: `docs/port/backend.md`, `docs/port/ui.md`, 
 | Downloads + offline mode UI | ⬜ |
 | Local files (drag and drop onto the window) | ⬜ |
 | Keyboard shortcuts (15 rebindable) | ⬜ |
-| System-wide hotkeys | ⬜ |
-| Media keys / SMTC (souvlaki) | ⬜ |
-| Tray, minimize to tray | ⬜ |
-| Single instance | ⬜ |
-| Taskbar thumbnail buttons (Windows) | ⬜ |
+| System-wide hotkeys (`system::hotkeys`, global-hotkey; X11/Windows, off on Wayland) | 🟡 |
+| Media keys / SMTC (souvlaki) (`system::media`: SMTC on Windows, MPRIS on Linux) | 🟡 |
+| Tray, minimize to tray (`system::tray`: Win32, ksni SNI on Linux; `system::window` hide/show) | 🟡 |
+| Single instance (`system::single_instance`: mutex + pipe on Windows, flock + unix socket elsewhere; forwards args) | 🟡 |
+| Taskbar thumbnail buttons (Windows) (`system::thumbbar`) | 🟡 |
 | Mini player window (record / wavy cover, progress ring, visualizer) | ⬜ |
-| Keep screen awake, pause on headphone disconnect | ⬜ |
+| Keep screen awake (`system::keepawake`; module done), pause on headphone disconnect (not started) | 🟡 |
 | Discord status in UI | ⬜ |
 | Updater UI | ⬜ |
 | JS plugins, CSS editor | ✖ |
