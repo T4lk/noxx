@@ -81,6 +81,7 @@ impl NoxxApp {
                 return loading();
             }
             Some(Load::Loading) => return loading(),
+            Some(Load::Failed(e)) if e.starts_with("No lyrics") => return note(&e),
             Some(Load::Failed(e)) => return note(&format!("Couldn't load lyrics: {e}")),
             Some(Load::Ready(l)) => l,
         };
@@ -90,13 +91,20 @@ impl NoxxApp {
         if !lyr.found() {
             return note("No lyrics for this song");
         }
+        // lyrics.js translation: one translated line under each line.
+        let tr: Option<Vec<String>> = if self.state.read(cx).translation_on(&t.key) {
+            self.state.update(cx, |s, cx| s.translation(&t.key, cx).and_then(|l| l.ready().cloned()))
+        } else {
+            None
+        };
         let st = self.state.read(cx);
         let center = size == LyricsSize::Tv;
         if !lyr.synced {
             let lines: Vec<AnyElement> = lyr
                 .plain
                 .iter()
-                .map(|l| {
+                .enumerate()
+                .map(|(i, l)| {
                     if l.is_empty() {
                         div().h(px(14.0)).into_any_element()
                     } else {
@@ -108,6 +116,7 @@ impl NoxxApp {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(c(DIM))
                             .child(l.clone())
+                            .children(translation_line(tr.as_deref(), i, size.font() * 0.66))
                             .into_any_element()
                     }
                 })
@@ -129,7 +138,7 @@ impl NoxxApp {
         let edge = (st.prefs.lyrics_tight / 2.0).round().max(1.0) as usize;
         let autoscroll = st.prefs.lyrics_autoscroll;
         let font = size.font();
-        let lines = self.lyric_lines(&lyr, active, time, karaoke, words, edge, offset, font, center, cx);
+        let lines = self.lyric_lines(&lyr, tr.as_deref(), active, time, karaoke, words, edge, offset, font, center, cx);
 
         // Autoscroll: centre the active line (eased), unless the user
         // scrolled in the last 2.5 s.
@@ -188,6 +197,7 @@ impl NoxxApp {
     fn lyric_lines(
         &mut self,
         lyr: &Lyrics,
+        tr: Option<&[String]>,
         active: Option<usize>,
         time: i64,
         karaoke: bool,
@@ -270,6 +280,7 @@ impl NoxxApp {
             } else {
                 line = line.text_color(c(TEXT).opacity(opacity)).child(l.text.clone());
             }
+            line = line.children(translation_line(tr, i, font * 0.66));
             out.push(line.into_any_element());
         }
         out
@@ -279,6 +290,7 @@ impl NoxxApp {
     pub fn lyrics_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let st = self.state.read(cx);
         let sweep = st.prefs.lyrics_sweep;
+        let tr_avail = st.prefs.lyrics_translate;
         let key = st.player.current.as_ref().map(|t| t.key.clone());
         let song_off = key.as_ref().map(|k| st.prefs.lyrics_offsets.get(k).copied().unwrap_or(0)).unwrap_or(0);
         let status = key
@@ -318,6 +330,16 @@ impl NoxxApp {
                 .tooltip(super::widgets::tip("Reset this song's timing"))
                 .on_click(cx.listener(move |this, _, w, cx| this.run(Cmd::EditLyricsOffset(-song_off), w, cx)))
         });
+        let translate = (tr_avail && key.is_some()).then(|| {
+            let k = key.clone().unwrap_or_default();
+            let on = self.state.read(cx).translation_on(&k);
+            self.icon_btn("ly-tr", IconName::Languages, 26.0, 13.0, on, cx)
+                .tooltip(super::widgets::tip(if on { "Hide translation" } else { "Translate lyrics" }))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let k = k.clone();
+                    this.state.update(cx, |s, cx| s.toggle_translation(&k, cx))
+                }))
+        });
         let full = self
             .icon_btn("ly-tv", IconName::Expand, 26.0, 13.0, false, cx)
             .tooltip(super::widgets::tip("Full screen (F)"))
@@ -344,6 +366,7 @@ impl NoxxApp {
             )
             .child(plus)
             .children(reset)
+            .children(translate)
             .child(full)
             .into_any_element()
     }
@@ -427,6 +450,21 @@ impl NoxxApp {
                 .into_any_element(),
         )
     }
+}
+
+/// The translation under lyrics line `i` (nothing for blank or untranslated lines).
+fn translation_line(tr: Option<&[String]>, i: usize, size: f32) -> Option<AnyElement> {
+    let text = tr?.get(i)?.trim();
+    (!text.is_empty()).then(|| {
+        div()
+            .pt(px(2.0))
+            .text_size(tx(size))
+            .line_height(tx(size * 1.35))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(c(MUTE))
+            .child(text.to_string())
+            .into_any_element()
+    })
 }
 
 fn note(text: &str) -> AnyElement {
