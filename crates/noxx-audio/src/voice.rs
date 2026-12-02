@@ -63,7 +63,11 @@ impl Env {
     pub fn next(&mut self) -> f32 {
         let v = self.value();
         if self.k < 1.0 {
-            self.k = (self.k + self.dk).min(1.0);
+            self.k += self.dk;
+            // snap the f32 accumulation: `frames` steps always end exactly at 1
+            if self.k > 1.0 - 0.5 * self.dk {
+                self.k = 1.0;
+            }
         }
         v
     }
@@ -102,7 +106,12 @@ pub struct VoiceRt {
     out_len: usize,
     tmp: [Vec<f32>; 2],
     skip_out: usize,
-    tail_left: Option<usize>,
+    /// output frames the real (non-padding) resampler input is worth, at the ratio it was staged with
+    expected_out: f64,
+    /// output frames delivered since the last reset (after the delay trim)
+    produced_out: u64,
+    /// the source is done: stop after `expected_out` frames
+    draining: bool,
     exhausted: bool,
     /// crossfade / replace envelope
     pub env: Env,
@@ -173,7 +182,9 @@ impl VoiceRt {
             out_len: 0,
             tmp: [vec![0.0; TMP], vec![0.0; TMP]],
             skip_out,
-            tail_left: None,
+            expected_out: 0.0,
+            produced_out: 0,
+            draining: false,
             exhausted: false,
             env: Env::constant(1.0),
             seek_env: Env::constant(1.0),
@@ -230,7 +241,9 @@ impl VoiceRt {
         self.out_rd = 0;
         self.out_len = 0;
         self.skip_out = self.rs.output_delay();
-        self.tail_left = None;
+        self.expected_out = 0.0;
+        self.produced_out = 0;
+        self.draining = false;
         self.exhausted = false;
     }
 
@@ -323,30 +336,35 @@ impl VoiceRt {
                 got += k;
                 continue;
             }
-            if self.tail_left == Some(0) {
+            if self.draining && self.produced_out as f64 >= self.expected_out.round() {
                 self.exhausted = true;
             }
             if self.exhausted {
                 return (got, Fill::Exhausted);
             }
             let need = self.rs.input_frames_next();
-            while self.staged_len < need {
-                let k = self.source_pull(self.staged_len, need);
-                if k == 0 {
-                    break;
+            let ratio = self.dev_rate as f64 / self.src_rate as f64 / self.tape;
+            let before = self.staged_len;
+            if !self.draining {
+                while self.staged_len < need {
+                    let k = self.source_pull(self.staged_len, need);
+                    if k == 0 {
+                        break;
+                    }
+                    self.staged_len += k;
                 }
-                self.staged_len += k;
+                self.expected_out += (self.staged_len - before) as f64 * ratio;
             }
             if self.staged_len < need {
-                let source_done = self.ring_eof() && (self.stretch.is_passthrough() || self.stretch.buffered_input() == 0);
-                if !source_done {
-                    return (got, Fill::Underrun);
+                if !self.draining {
+                    let source_done =
+                        self.ring_eof() && (self.stretch.is_passthrough() || self.stretch.buffered_input() == 0);
+                    if !source_done {
+                        return (got, Fill::Underrun);
+                    }
+                    self.draining = true;
                 }
-                if self.tail_left.is_none() {
-                    let ratio = self.dev_rate as f64 / self.src_rate as f64 / self.tape;
-                    self.tail_left =
-                        Some((self.staged_len as f64 * ratio).round() as usize + self.rs.output_delay().saturating_sub(self.skip_out));
-                }
+                // pad with silence to flush the resampler's delay line
                 for c in 0..2 {
                     self.staged[c][self.staged_len..need].iter_mut().for_each(|v| *v = 0.0);
                 }
@@ -370,12 +388,11 @@ impl VoiceRt {
                 self.out_rd = s;
                 self.skip_out -= s;
             }
-            if let Some(t) = self.tail_left {
-                let avail = self.out_len - self.out_rd;
-                let take = t.min(avail);
-                self.out_len = self.out_rd + take;
-                self.tail_left = Some(t - take);
+            if self.draining {
+                let left = (self.expected_out.round() as u64).saturating_sub(self.produced_out) as usize;
+                self.out_len = self.out_rd + left.min(self.out_len - self.out_rd);
             }
+            self.produced_out += (self.out_len - self.out_rd) as u64;
         }
         (got, Fill::Ok)
     }

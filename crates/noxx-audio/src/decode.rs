@@ -429,3 +429,192 @@ mod tests {
         assert!((out[1] - (h + h)).abs() < 1e-6);
     }
 }
+
+#[cfg(test)]
+mod wav_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    /// 16-bit WAV with `ch` channels: channel c of frame i = ((i % 100) as f32 / 100 - 0.5) * (c + 1) / ch.
+    fn wav(rate: u32, ch: u16, frames: usize) -> Vec<u8> {
+        let spec = hound::WavSpec { channels: ch, sample_rate: rate, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut w = hound::WavWriter::new(&mut buf, spec).unwrap();
+            for i in 0..frames {
+                for c in 0..ch {
+                    let v = ((i % 100) as f32 / 100.0 - 0.5) * (c + 1) as f32 / ch as f32;
+                    w.write_sample((v * 32767.0) as i16).unwrap();
+                }
+            }
+            w.finalize().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    struct Dec {
+        cons: Consumer<f32>,
+        shared: Arc<VoiceShared>,
+        cmd: flume::Sender<DecCmd>,
+        src_rate: u32,
+        seekable: bool,
+    }
+
+    fn start(input: Input, start_at: f64) -> Result<Dec, String> {
+        let shared = VoiceShared::new();
+        let (cmd, crx) = flume::unbounded();
+        let (tx, rx) = flume::unbounded();
+        let sh = shared.clone();
+        std::thread::spawn(move || run(input, start_at, crx, sh, move |m| drop(tx.send(m))));
+        match rx.recv_timeout(Duration::from_secs(5)).expect("decoder reports") {
+            DecMsg::Ready { cons, src_rate, seekable } => Ok(Dec { cons, shared, cmd, src_rate, seekable }),
+            DecMsg::Error(e) => Err(e),
+        }
+    }
+
+    /// Drain everything until EOF of `generation`.
+    fn drain(cons: &mut Consumer<f32>, shared: &VoiceShared, generation: u64) -> Vec<f32> {
+        let mut out = vec![];
+        let t0 = std::time::Instant::now();
+        loop {
+            let eof = shared.is_eof(generation);
+            let n = cons.slots();
+            if n > 0 {
+                let c = cons.read_chunk(n).unwrap();
+                let (a, b) = c.as_slices();
+                out.extend_from_slice(a);
+                out.extend_from_slice(b);
+                c.commit_all();
+            } else if eof {
+                return out;
+            } else {
+                assert!(t0.elapsed() < Duration::from_secs(10), "decoder stalled");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
+    fn expect(i: usize, c: usize, ch: usize) -> f32 {
+        ((i % 100) as f32 / 100.0 - 0.5) * (c + 1) as f32 / ch as f32
+    }
+
+    #[test]
+    fn decodes_a_wav_file_completely() {
+        let dir = std::env::temp_dir().join(format!("noxx-audio-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tone.wav");
+        std::fs::write(&path, wav(44100, 2, 44100 * 3)).unwrap();
+        let mut d = start(Input::File(path.clone()), 0.0).unwrap();
+        assert_eq!(d.src_rate, 44100);
+        assert!(d.seekable);
+        assert!((d.shared.duration().unwrap() - 3.0).abs() < 1e-9);
+        let out = drain(&mut d.cons, &d.shared, 0);
+        assert_eq!(out.len(), 44100 * 3 * 2);
+        for i in [0, 1, 99, 1234, 44100 * 3 - 1] {
+            assert!((out[2 * i] - expect(i, 0, 2)).abs() < 1e-3);
+            assert!((out[2 * i + 1] - expect(i, 1, 2)).abs() < 1e-3);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mono_stream_is_upmixed_and_start_offset_is_sample_accurate() {
+        let bytes = wav(8000, 1, 8000 * 2);
+        let len = bytes.len() as u64;
+        let input = Input::Stream { reader: Box::new(Cursor::new(bytes)), len: Some(len), ext_hint: Some("wav".into()), seekable: true };
+        let mut d = start(input, 0.5).unwrap();
+        let out = drain(&mut d.cons, &d.shared, 0);
+        assert_eq!(out.len(), 8000 * 3 / 2 * 2);
+        for k in [0, 7, 5000] {
+            let i = 4000 + k;
+            assert!((out[2 * k] - expect(i, 0, 1)).abs() < 1e-3, "frame {k}");
+            assert_eq!(out[2 * k], out[2 * k + 1]);
+        }
+    }
+
+    #[test]
+    fn non_seekable_stream_skips_to_start_and_seek_cmd_ends_the_generation() {
+        let bytes = wav(8000, 2, 8000);
+        let input = Input::Stream { reader: Box::new(Cursor::new(bytes)), len: None, ext_hint: Some("wav".into()), seekable: false };
+        let mut d = start(input, 0.25).unwrap();
+        assert!(!d.seekable);
+        let out = drain(&mut d.cons, &d.shared, 0);
+        assert_eq!(out.len(), 6000 * 2);
+        assert!((out[0] - expect(2000, 0, 2)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn seek_refills_a_fresh_ring_from_the_target() {
+        let bytes = wav(8000, 2, 8000 * 4);
+        let input = Input::Stream { reader: Box::new(Cursor::new(bytes)), len: None, ext_hint: Some("wav".into()), seekable: true };
+        let d = start(input, 0.0).unwrap();
+        let (prod, mut cons) = RingBuffer::new(ring_capacity(d.src_rate));
+        d.cmd.send(DecCmd::Seek { pos: 3.0, prod, generation: 1 }).unwrap();
+        let out = drain(&mut cons, &d.shared, 1);
+        assert_eq!(out.len(), 8000 * 2);
+        assert!((out[0] - expect(24000, 0, 2)).abs() < 1e-3);
+        assert!((out[2 * 77 + 1] - expect(24077, 1, 2)).abs() < 1e-3);
+        d.shared.stop.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn garbage_is_a_clean_error() {
+        let input = Input::Stream { reader: Box::new(Cursor::new(vec![7u8; 4096])), len: Some(4096), ext_hint: None, seekable: true };
+        let e = start(input, 0.0).err().expect("error");
+        assert!(e.contains("unsupported"), "{e}");
+        let e = start(Input::File("/nonexistent/x.mp3".into()), 0.0).err().expect("error");
+        assert!(e.contains("x.mp3"), "{e}");
+    }
+}
+
+#[cfg(test)]
+mod opus_tests {
+    use super::*;
+
+    fn crc(data: &[u8]) -> u32 {
+        let mut c = 0u32;
+        for &b in data {
+            c ^= (b as u32) << 24;
+            for _ in 0..8 {
+                c = if c & 0x8000_0000 != 0 { (c << 1) ^ 0x04c1_1db7 } else { c << 1 };
+            }
+        }
+        c
+    }
+
+    fn page(flags: u8, seq: u32, granule: u64, payload: &[u8]) -> Vec<u8> {
+        let mut p = b"OggS".to_vec();
+        p.push(0);
+        p.push(flags);
+        p.extend_from_slice(&granule.to_le_bytes());
+        p.extend_from_slice(&1u32.to_le_bytes());
+        p.extend_from_slice(&seq.to_le_bytes());
+        p.extend_from_slice(&[0; 4]);
+        p.push(1);
+        p.push(payload.len() as u8);
+        p.extend_from_slice(payload);
+        let c = crc(&p);
+        p[22..26].copy_from_slice(&c.to_le_bytes());
+        p
+    }
+
+    #[test]
+    fn ogg_opus_is_a_clean_error() {
+        let mut head = b"OpusHead".to_vec();
+        head.extend_from_slice(&[1, 2, 0x38, 0x01, 0x80, 0xbb, 0, 0, 0, 0, 0]);
+        let mut tags = b"OpusTags".to_vec();
+        tags.extend_from_slice(&[4, 0, 0, 0, b'n', b'o', b'x', b'x', 0, 0, 0, 0]);
+        let mut bytes = page(2, 0, 0, &head);
+        bytes.extend(page(0, 1, 0, &tags));
+        bytes.extend(page(4, 2, 960, &[0xfc, 0xff, 0xfe]));
+        let len = bytes.len() as u64;
+        let input = Input::Stream {
+            reader: Box::new(std::io::Cursor::new(bytes)),
+            len: Some(len),
+            ext_hint: Some("opus".into()),
+            seekable: true,
+        };
+        let e = open(input).err().expect("opus must not open");
+        assert!(e.to_lowercase().contains("opus"), "{e}");
+    }
+}

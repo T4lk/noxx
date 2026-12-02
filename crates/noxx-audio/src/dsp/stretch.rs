@@ -289,7 +289,10 @@ mod tests {
         let mut i = 0;
         let mut l = vec![0.0; 333];
         let mut r = vec![0.0; 333];
+        let mut guard = 0u32;
         loop {
+            guard += 1;
+            assert!(guard < 1_000_000, "stuck: tempo {tempo} i {i} out {} inp {} want {} active {} draining {} pos {} nat {}", out.len(), s.inp[0].len(), s.wants(), s.active, s.draining, s.pos, s.nat);
             let want = s.wants();
             if want > 0 && i < input.len() {
                 let e = (i + want).min(input.len());

@@ -203,7 +203,7 @@ mod tests {
     #[test]
     fn known_coefficients() {
         // RBJ peaking, f0 = 1 kHz, fs = 48 kHz, Q = 0.9, +6 dB (reference values computed by hand from the
-        // cookbook formulas: A = 1.4125375, w0 = 0.1308997, alpha = 0.0724090)
+        // cookbook formulas: A = 1.4125375, w0 = 0.1308997, alpha = 0.0725146)
         let c = Coefs::new(Kind::Peaking, 1000.0, 0.9, 6.0, SR);
         let a = 10f64.powf(6.0 / 40.0);
         let w0 = 2.0 * PI * 1000.0 / SR;
@@ -212,7 +212,7 @@ mod tests {
         assert!((c.b0 - (1.0 + alpha * a) / a0).abs() < 1e-12);
         assert!((c.a1 - (-2.0 * w0.cos()) / a0).abs() < 1e-12);
         assert!((a - 1.4125375446227544).abs() < 1e-12);
-        assert!((alpha - 0.07240905).abs() < 1e-6);
+        assert!((alpha - 0.07251455).abs() < 1e-6);
     }
 
     #[test]
