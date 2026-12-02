@@ -583,6 +583,7 @@ impl NoxxApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::prelude::v1::test; // not GPUI's `test` from the glob import
 
     #[test]
     fn detects_what_was_pasted() {

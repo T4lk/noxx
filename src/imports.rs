@@ -545,6 +545,9 @@ fn now_ms() -> u128 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // `gpui_kit::*` also exports GPUI's `test` macro, which expands to `#[test]` and so
+    // would expand itself forever; name the built-in one explicitly.
+    use core::prelude::v1::test;
 
     #[test]
     fn detects_sources() {
