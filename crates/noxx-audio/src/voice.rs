@@ -136,10 +136,16 @@ fn make_resampler(src: u32, dev: u32, tape: f64) -> SincFixedOut<f32> {
     };
     let base = dev as f64 / src as f64;
     let mut rs = SincFixedOut::<f32>::new(base, MAX_RELATIVE, params, CHUNK, 2).expect("resampler");
-    if tape != 1.0 {
-        let _ = rs.set_resample_ratio(base / tape.clamp(1.0 / MAX_RELATIVE, MAX_RELATIVE), false);
-    }
+    apply_tape(&mut rs, src, dev, tape, false);
     rs
+}
+
+/// Fold the tape factor into the resampler ratio. Needed after every `reset()` too: rubato's
+/// `reset` puts the ratio back to the one given to `new` (no tape), which played a track at
+/// normal speed after a seek while the voice still believed it was at the tape speed.
+fn apply_tape(rs: &mut SincFixedOut<f32>, src: u32, dev: u32, tape: f64, ramp: bool) {
+    let base = dev as f64 / src as f64;
+    let _ = rs.set_resample_ratio(base / tape.clamp(1.0 / MAX_RELATIVE, MAX_RELATIVE), ramp);
 }
 
 impl VoiceRt {
@@ -213,8 +219,7 @@ impl VoiceRt {
         self.stretch.set_tempo(tempo);
         if tape != self.tape {
             self.tape = tape;
-            let base = self.dev_rate as f64 / self.src_rate as f64;
-            let _ = self.rs.set_resample_ratio(base / tape.clamp(1.0 / MAX_RELATIVE, MAX_RELATIVE), true);
+            apply_tape(&mut self.rs, self.src_rate, self.dev_rate, tape, true);
         }
     }
 
@@ -234,6 +239,7 @@ impl VoiceRt {
     fn reset_pipeline(&mut self) {
         self.stretch.reset();
         self.rs.reset();
+        apply_tape(&mut self.rs, self.src_rate, self.dev_rate, self.tape, false);
         self.staged_len = 0;
         self.out_rd = 0;
         self.out_len = 0;
@@ -506,6 +512,31 @@ mod tests {
             }
         }
         assert!((total as i64 - 24000).abs() < 300, "total {total}");
+    }
+
+    /// A seek resets the resampler; the tape speed must survive it (rubato's `reset` restores the
+    /// ratio given to `new`, so tape presets went back to normal speed after a seek / restart).
+    #[test]
+    fn tape_speed_survives_reset() {
+        for (src, dev) in [(48000u32, 48000u32), (44100, 48000)] {
+            let n = src as usize;
+            let s: Vec<f32> = (0..n * 2).map(|i| ((i / 2) as f32 * 0.05).sin() * 0.3).collect();
+            let mut v = voice_with(&s, src, dev);
+            v.set_rate(1.0, 1.3);
+            v.reset_pipeline();
+            let (mut l, mut r) = (vec![0.0; 500], vec![0.0; 500]);
+            let mut total = 0;
+            loop {
+                let (k, st) = v.fill(&mut l, &mut r);
+                total += k;
+                if st != Fill::Ok {
+                    assert_eq!(st, Fill::Exhausted);
+                    break;
+                }
+            }
+            let expect = dev as f64 / 1.3;
+            assert!((total as f64 - expect).abs() < 0.01 * expect, "{src}->{dev}: {total} vs {expect}");
+        }
     }
 
     /// rubato's `SincFixedOut` output is already aligned to its input (its `output_delay` is

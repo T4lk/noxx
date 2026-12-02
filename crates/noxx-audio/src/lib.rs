@@ -872,6 +872,199 @@ mod tests {
         assert_eq!(volume_gain(f32::NAN), 0.0);
     }
 
+    // ---- headless control-thread harness: real decoder threads, no output device
+
+    fn wav(secs: f64, rate: u32) -> Input {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let spec = hound::WavSpec { channels: 2, sample_rate: rate, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+            let mut w = hound::WavWriter::new(&mut buf, spec).unwrap();
+            for i in 0..(secs * rate as f64) as usize {
+                let v = ((i as f32 * 0.05).sin() * 8000.0) as i16;
+                w.write_sample(v).unwrap();
+                w.write_sample(v).unwrap();
+            }
+            w.finalize().unwrap();
+        }
+        buf.set_position(0);
+        Input::Stream { reader: Box::new(buf), len: None, ext_hint: Some("wav".into()), seekable: true }
+    }
+
+    struct Rig {
+        c: Control,
+        rx: flume::Receiver<Msg>,
+        _ev: flume::Receiver<EngineEvent>,
+    }
+
+    impl Rig {
+        fn new() -> Rig {
+            let (tx, rx) = flume::unbounded::<Msg>();
+            let (ev_tx, ev) = flume::unbounded();
+            let viz = Arc::new(Mutex::new(VizRing::default()));
+            let status = Arc::new(Status {
+                pos: AtomicU64::new(0),
+                dur: AtomicU64::new(0),
+                state: AtomicU8::new(0),
+                viz: viz.clone(),
+                spec: Mutex::new(SpecState { an: Analyser::new(), seq: u64::MAX, last: vec![] }),
+                device: Mutex::new(None),
+            });
+            let c = Control::new(EngineConfig::default(), viz, status, ev_tx, tx);
+            Rig { c, rx, _ev: ev }
+        }
+
+        fn pump(&mut self, ms: u64) {
+            let until = Instant::now() + Duration::from_millis(ms);
+            while let Ok(m) = self.rx.recv_deadline(until) {
+                match m {
+                    Msg::Cmd(c) => self.c.command(c),
+                    Msg::Dec { uid, msg } => self.c.decoder_msg(uid, msg),
+                    Msg::Shutdown => {}
+                }
+            }
+            self.c.tick();
+        }
+
+        fn cmd(&mut self, c: Cmd) {
+            self.c.command(c);
+            self.c.tick();
+        }
+
+        /// Wait for the current (and, with `next`, the preloaded) voice to have audio.
+        fn settle(&mut self, next: bool) {
+            for _ in 0..400 {
+                self.pump(5);
+                let r = self.c.renderer.lock();
+                let cur = r.current.as_ref().is_some_and(|v| v.is_ready());
+                let nxt = !next || r.next.as_ref().is_some_and(|v| v.is_ready());
+                if cur && nxt {
+                    return;
+                }
+            }
+            panic!("no audio");
+        }
+
+        /// Render `secs` of output (waiting for the decoders when starved).
+        fn render(&mut self, secs: f64) {
+            let (mut l, mut rr) = (vec![0.0; 480], vec![0.0; 480]);
+            let mut blocks = 0;
+            let total = (secs * 100.0) as usize;
+            let mut guard = 0;
+            while blocks < total {
+                guard += 1;
+                assert!(guard < 10_000, "starved");
+                let underrun = {
+                    let mut r = self.c.renderer.lock();
+                    r.render(&mut l, &mut rr);
+                    r.underrun
+                };
+                if underrun {
+                    self.pump(5);
+                } else {
+                    blocks += 1;
+                }
+            }
+            self.pump(1);
+        }
+
+        /// Render `secs`; returns (track id, source seconds per second, chain active).
+        fn speed(&mut self, secs: f64) -> (TrackId, f64, bool) {
+            let (id, p0) = {
+                let r = self.c.renderer.lock();
+                let v = r.current.as_ref().unwrap();
+                (v.id, v.position())
+            };
+            self.render(secs);
+            let r = self.c.renderer.lock();
+            let v = r.current.as_ref().unwrap();
+            assert_eq!(v.id, id, "track changed while measuring");
+            (id, (v.position() - p0) / secs, r.chain.is_active())
+        }
+    }
+
+    fn preset(speed: f32, speed_pitch: f32, reverb: f32, echo: f32) -> DspSettings {
+        let mut d = DspSettings::default();
+        d.audio.speed = speed;
+        d.audio.speed_pitch = speed_pitch;
+        d.audio.reverb = reverb;
+        d.audio.echo = echo;
+        d
+    }
+
+    fn load(rig: &mut Rig, id: TrackId, secs: f64) {
+        rig.cmd(Cmd::Load { id, input: wav(secs, 44100), start_at: 0.0, stream_start: 0.0, autoplay: true });
+    }
+
+    /// "Skipping through songs, the sound preset stops working": every way the engine can move to
+    /// another track must keep the tempo / tape speed and the effect chain.
+    #[test]
+    fn preset_survives_track_changes() {
+        for (name, d, want) in [
+            ("speedup", preset(1.35, 1.0, 0.0, 0.0), 1.35),
+            ("speedup_tape", preset(1.0, 1.30, 0.0, 0.0), 1.30),
+            ("slowed", preset(1.0, 0.82, 65.0, 15.0), 0.82),
+        ] {
+            let fx = d.needs_graph();
+            let check = |rig: &mut Rig, what: &str, id: TrackId| {
+                let _ = rig.speed(0.2); // past the stretcher's look-ahead
+                let (got_id, sp, active) = rig.speed(0.5);
+                assert_eq!(got_id, id, "{name} {what}");
+                assert!((sp - want).abs() < 0.03, "{name} {what}: speed {sp}, want {want}");
+                assert_eq!(active, fx, "{name} {what}: chain active");
+            };
+            for crossfade in [0.0f32, 1.0] {
+                let mut rig = Rig::new();
+                rig.cmd(Cmd::Crossfade(crossfade));
+                rig.cmd(Cmd::Dsp(Box::new(d.clone())));
+                // plain load
+                load(&mut rig, 1, 6.0);
+                rig.settle(false);
+                check(&mut rig, "first track", 1);
+                // prepare + load (the app's normal skip)
+                rig.cmd(Cmd::Prepare { id: 2, start_at: 0.0, autoplay: true });
+                load(&mut rig, 2, 6.0);
+                rig.settle(false);
+                check(&mut rig, "prepare+load", 2);
+                // skip to the preloaded track (reuses its voice)
+                rig.cmd(Cmd::Preload { id: 3, input: wav(6.0, 48000) });
+                rig.settle(true);
+                load(&mut rig, 3, 6.0);
+                rig.settle(false);
+                check(&mut rig, "skip to preloaded", 3);
+                // skip to the preloaded track while it is still opening
+                rig.cmd(Cmd::Preload { id: 4, input: wav(6.0, 44100) });
+                load(&mut rig, 4, 6.0);
+                rig.settle(false);
+                check(&mut rig, "skip to opening preload", 4);
+                // let it run into the preloaded next one by itself (gapless / crossfade)
+                rig.cmd(Cmd::Preload { id: 5, input: wav(6.0, 48000) });
+                rig.settle(true);
+                for _ in 0..40 {
+                    let done = rig.c.renderer.lock().current.as_ref().is_some_and(|v| v.id == 5);
+                    if done && rig.c.renderer.lock().fading.is_empty() {
+                        break;
+                    }
+                    rig.render(0.25);
+                }
+                check(&mut rig, "auto advance", 5);
+                // skip back (plain load of an earlier track)
+                load(&mut rig, 1, 6.0);
+                rig.settle(false);
+                check(&mut rig, "previous", 1);
+                // "previous" a few seconds in restarts the song: a seek
+                rig.cmd(Cmd::Seek(0.0));
+                rig.settle(false);
+                check(&mut rig, "restart (seek)", 1);
+                // resume where it stopped: prepare at a position, then the load seeks there
+                rig.cmd(Cmd::Prepare { id: 6, start_at: 2.0, autoplay: true });
+                rig.cmd(Cmd::Seek(2.0));
+                load(&mut rig, 6, 6.0);
+                rig.settle(false);
+                check(&mut rig, "load + seek", 6);
+            }
+        }
+    }
+
     #[test]
     fn rates_split_tempo_and_tape() {
         let mut s = DspSettings::default();
