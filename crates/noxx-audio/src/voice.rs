@@ -105,7 +105,6 @@ pub struct VoiceRt {
     out_rd: usize,
     out_len: usize,
     tmp: [Vec<f32>; 2],
-    skip_out: usize,
     /// output frames the real (non-padding) resampler input is worth, at the ratio it was staged with
     expected_out: f64,
     /// output frames delivered since the last reset (after the delay trim)
@@ -161,7 +160,6 @@ impl VoiceRt {
         let out_max = rs.output_frames_max();
         let mut stretch = Stretch::new(src_rate);
         stretch.set_tempo(tempo);
-        let skip_out = rs.output_delay();
         VoiceRt {
             uid,
             id,
@@ -181,7 +179,6 @@ impl VoiceRt {
             out_rd: 0,
             out_len: 0,
             tmp: [vec![0.0; TMP], vec![0.0; TMP]],
-            skip_out,
             expected_out: 0.0,
             produced_out: 0,
             draining: false,
@@ -240,7 +237,6 @@ impl VoiceRt {
         self.staged_len = 0;
         self.out_rd = 0;
         self.out_len = 0;
-        self.skip_out = self.rs.output_delay();
         self.expected_out = 0.0;
         self.produced_out = 0;
         self.draining = false;
@@ -383,11 +379,6 @@ impl VoiceRt {
             };
             self.out_rd = 0;
             self.out_len = nout;
-            if self.skip_out > 0 {
-                let s = self.skip_out.min(nout);
-                self.out_rd = s;
-                self.skip_out -= s;
-            }
             if self.draining {
                 let left = (self.expected_out.round() as u64).saturating_sub(self.produced_out) as usize;
                 self.out_len = self.out_rd + left.min(self.out_len - self.out_rd);
@@ -515,5 +506,64 @@ mod tests {
             }
         }
         assert!((total as i64 - 24000).abs() < 300, "total {total}");
+    }
+
+    /// rubato's `SincFixedOut` output is already aligned to its input (its `output_delay` is
+    /// compensated inside): trimming it again started every track 64 frames late into the audio
+    /// and cut the last 64 frames, which left a dip at every gapless handoff.
+    #[test]
+    fn resampler_output_is_aligned() {
+        for (src, dev) in [(48000u32, 48000u32), (44100, 48000)] {
+            for reset in [false, true] {
+                let n = src as usize / 2;
+                let mut s = vec![0.0f32; n * 2];
+                s[2000] = 1.0;
+                s[2001] = 1.0;
+                let mut v = voice_with(&s, src, dev);
+                if reset {
+                    v.reset_pipeline();
+                }
+                let (mut l, mut r) = (vec![0.0; 480], vec![0.0; 480]);
+                let mut out = vec![];
+                loop {
+                    let (k, st) = v.fill(&mut l, &mut r);
+                    out.extend_from_slice(&l[..k]);
+                    if st == Fill::Exhausted {
+                        break;
+                    }
+                }
+                let peak = out.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0 as f64;
+                let ideal = 1000.0 * dev as f64 / src as f64;
+                assert!((peak - ideal).abs() <= 1.0, "{src}->{dev} reset={reset}: peak at {peak}, ideal {ideal}");
+            }
+        }
+    }
+
+    /// A track that reaches its end with pitch-keeping speed on must end (it used to spin
+    /// forever in the stretcher's drain, inside the audio callback).
+    #[test]
+    fn ends_with_speed_changed() {
+        for tempo in [0.5, 1.35] {
+            let n = 48000;
+            let samples: Vec<f32> = (0..n * 2).map(|i| ((i / 2) as f32 * 0.05).sin() * 0.5).collect();
+            let (mut p, c) = RingBuffer::new(samples.len());
+            p.write_chunk_uninit(samples.len()).unwrap().fill_from_iter(samples.iter().copied());
+            let shared = VoiceShared::new();
+            shared.eof_gen.store(0, Ordering::Release);
+            let mut v = VoiceRt::new(1, 1, shared, c, 48000, 48000, 0.0, tempo, 1.0);
+            let (mut l, mut r) = (vec![0.0; 480], vec![0.0; 480]);
+            let mut total = 0usize;
+            for _ in 0..10_000 {
+                let (k, st) = v.fill(&mut l, &mut r);
+                total += k;
+                if st == Fill::Exhausted {
+                    let expect = n as f64 / tempo;
+                    assert!((total as f64 - expect).abs() < 0.05 * expect, "tempo {tempo}: {total} vs {expect}");
+                    break;
+                }
+                assert_ne!(st, Fill::Underrun, "tempo {tempo}: underrun at {total}");
+            }
+            assert!(v.exhausted, "tempo {tempo}: never ended ({total} frames)");
+        }
     }
 }

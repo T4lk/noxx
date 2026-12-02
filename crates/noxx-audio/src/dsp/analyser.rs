@@ -84,7 +84,9 @@ mod tests {
         let sr = 48000.0f32;
         let bin = 10;
         let f = bin as f32 * sr / FFT_SIZE as f32;
-        let x: Vec<f32> = (0..FFT_SIZE).map(|i| (2.0 * std::f32::consts::PI * f * i as f32 / sr).sin()).collect();
+        // −20 dBFS: a full-scale sine clips its neighbour bins to 1.0 as well (like Chromium),
+        // and the tie would make the argmax land on the last of them.
+        let x: Vec<f32> = (0..FFT_SIZE).map(|i| 0.1 * (2.0 * std::f32::consts::PI * f * i as f32 / sr).sin()).collect();
         let mut a = Analyser::new();
         let mut v = vec![];
         for _ in 0..40 {

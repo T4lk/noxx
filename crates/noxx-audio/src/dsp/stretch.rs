@@ -140,7 +140,9 @@ impl Stretch {
                 }
                 return true;
             }
-            if self.tempo != 1.0 {
+            // Not while draining: at eof the WSOLA step hands over to the drain below, and
+            // restarting here instead re-read the same tail forever (hang in the audio callback).
+            if self.tempo != 1.0 && !self.draining {
                 // start: pretend the previous frame ended right before the buffered input
                 if self.inp[0].len() < self.hs {
                     if eof && !self.inp[0].is_empty() {

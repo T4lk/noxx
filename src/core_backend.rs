@@ -314,12 +314,7 @@ fn dsp_of(p: &SoundPrefs) -> DspSettings {
     a.distortion = p.distortion;
     a.echo = p.echo;
     a.reverb = p.reverb;
-    // Pitch-keeping speed hangs at the end of a track (crates/noxx-audio/HANDOVER.md, bug 1):
-    // kept at 1 until the stretcher is fixed. Tape speed and pitch are fine.
-    if (p.speed - 1.0).abs() > 0.001 {
-        log::warn!("speed (pitch kept) is disabled until the WSOLA fix");
-    }
-    a.speed = 1.0;
+    a.speed = p.speed;
     a.speed_pitch = p.speed_pitch;
     a.pitch = p.pitch;
     d
@@ -1412,14 +1407,10 @@ mod tests {
     }
 
     #[test]
-    fn speed_stays_off_in_dsp() {
-        let p = SoundPrefs {
-            speed: 1.5,
-            speed_pitch: 0.8,
-            ..Default::default()
-        };
+    fn sound_prefs_reach_the_dsp() {
+        let p = SoundPrefs { speed: 1.5, speed_pitch: 0.8, ..Default::default() };
         let d = dsp_of(&p);
-        assert_eq!(d.audio.speed, 1.0);
+        assert_eq!(d.audio.speed, 1.5);
         assert_eq!(d.audio.speed_pitch, 0.8);
     }
 

@@ -66,7 +66,7 @@ Research notes the port is based on: `docs/port/backend.md`, `docs/port/ui.md`, 
 
 ## App (`src/`)
 
-🟡 here = the UI is done and runs on the real backend (`src/core_backend.rs`: `noxx-core` + `noxx-audio` behind `trait Backend`; `NOXX_BACKEND=demo` or a core start failure falls back to `src/demo.rs`). OS services are wired in `src/os.rs` (media keys/SMTC, tray, thumbbar, global hotkeys, single instance, keep-awake, close to tray, window size/position restore). Gaps: the app's view prefs are in `gpui-prefs.json`, not yet mapped onto the Tauri `prefs.json`; pitch-keeping Speed is forced to 1 until the WSOLA fix; YouTube artist pages and lyrics translation are not wired. Not yet in the UI: the CSS-only looks (mesh gradient, blur glass: the knobs are stored), drag-and-drop of local files, the shaped/wavy covers and visualizers.
+🟡 here = the UI is done and runs on the real backend (`src/core_backend.rs`: `noxx-core` + `noxx-audio` behind `trait Backend`; `NOXX_BACKEND=demo` or a core start failure falls back to `src/demo.rs`). OS services are wired in `src/os.rs` (media keys/SMTC, tray, thumbbar, global hotkeys, single instance, keep-awake, close to tray, window size/position restore). Gaps: the app's view prefs are in `gpui-prefs.json`, not yet mapped onto the Tauri `prefs.json`; YouTube artist pages and lyrics translation are not wired. Not yet in the UI: the CSS-only looks (mesh gradient, blur glass: the knobs are stored), drag-and-drop of local files, the shaped/wavy covers and visualizers.
 
 | Feature | Status |
 |---|---|
