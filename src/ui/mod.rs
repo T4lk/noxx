@@ -164,6 +164,16 @@ pub struct NoxxApp {
     hover: Option<SharedString>,
     pressed: Option<SharedString>,
     fades: Fades,
+    /// Sliding selection pills (side bar, settings tabs, segmented controls).
+    pills: motion::Pills,
+    /// Switch knobs and other scalar transitions.
+    tweens: motion::Tweens,
+    /// Bumped when the right panel swaps content (lyrics / up next / queue).
+    right_gen: u64,
+    /// Bumped on a settings tab switch (the pane fades, the page does not).
+    settings_gen: u64,
+    /// "Up next" fold state last drawn: (folded, when it changed, generation).
+    next_fold: Option<(bool, Instant, u64)>,
     search: Entity<InputState>,
     modal_input: Entity<InputState>,
     search_open: bool,
@@ -264,6 +274,11 @@ impl NoxxApp {
             hover: None,
             pressed: None,
             fades: Fades::default(),
+            pills: Default::default(),
+            tweens: Default::default(),
+            right_gen: 0,
+            settings_gen: 0,
+            next_fold: None,
             search,
             modal_input,
             search_open: false,
@@ -882,11 +897,15 @@ impl NoxxApp {
     }
 
     pub fn set_right(&mut self, mode: RightMode, cx: &mut Context<Self>) {
-        self.right = if self.right == mode {
+        let next = if self.right == mode {
             RightMode::NowPlaying
         } else {
             mode
         };
+        if next != self.right {
+            self.right_gen += 1;
+        }
+        self.right = next;
         if self.right == RightMode::Lyrics
             && let Some(t) = self.state.read(cx).player.current.clone()
         {
@@ -954,6 +973,11 @@ impl Render for NoxxApp {
         self.images.update(cx, |c, cx| c.begin_frame(window, cx));
         self.sync_glow(window, cx);
         self.sync_look(cx);
+        {
+            let p = &self.state.read(cx).prefs;
+            motion::set_perf(p.perf_mode);
+            motion::set_frame_rate(p.frame_rate, window.refresh_interval(cx));
+        }
         {
             let st = self.state.read(cx);
             let backend = st.backend();

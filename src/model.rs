@@ -338,6 +338,17 @@ pub enum SearchPos {
     Right,
 }
 
+/// How often animations draw (Settings > Interface "Animation frame rate").
+/// GPUI-only; `Display` follows the monitor's refresh rate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FrameRate {
+    Fps30,
+    Fps60,
+    Fps120,
+    #[default]
+    Display,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RailMode {
     Icons,
@@ -828,6 +839,9 @@ pub struct Prefs {
     /// Output device name, None = the system default.
     #[serde(default)]
     pub output_device: Option<String>,
+    /// Animation frame rate (GPUI-only, gpui-prefs.json).
+    #[serde(default)]
+    pub frame_rate: FrameRate,
 }
 
 impl Default for Prefs {
@@ -944,6 +958,7 @@ impl Default for Prefs {
                 .collect(),
             global_keys: HashMap::new(),
             output_device: None,
+            frame_rate: FrameRate::Display,
         }
     }
 }
