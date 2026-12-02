@@ -387,6 +387,7 @@ pub fn to_gpui(c: &cp::Prefs, settings: &Settings, only: &GpuiOnly) -> Prefs {
         np_show_credits: np.show_credits,
         np_glow: np.glow,
         np_glow_intensity: np.glow_intensity as f32,
+        np_next_folded: np.next_folded,
         bar_wave: c.bar_wave,
         viz_opacity: c.viz_opacity as f32,
         viz_smooth: c.viz_smooth as f32,
@@ -475,6 +476,7 @@ pub fn to_gpui(c: &cp::Prefs, settings: &Settings, only: &GpuiOnly) -> Prefs {
         lyrics_karaoke: ly.karaoke,
         lyrics_autoscroll: ly.autoscroll,
         lyrics_sweep: ly.sweep,
+        lyrics_tab_next: ly.tab == "next",
         lyrics_offset_ms: (ly.offset * 1000.0).round() as i64,
         lyrics_offsets: ly.offsets.iter().map(|(k, v)| (k.clone(), (v * 1000.0).round() as i64)).collect(),
         album_version: c.album_version,
@@ -553,6 +555,7 @@ pub fn apply(p: &Prefs, c: &mut cp::Prefs) {
     np.show_credits = p.np_show_credits;
     np.glow = p.np_glow;
     np.glow_intensity = n(p.np_glow_intensity);
+    np.next_folded = p.np_next_folded;
     c.bar_wave = p.bar_wave;
     c.viz_opacity = n(p.viz_opacity);
     c.viz_smooth = n(p.viz_smooth);
@@ -653,6 +656,7 @@ pub fn apply(p: &Prefs, c: &mut cp::Prefs) {
     ly.karaoke = p.lyrics_karaoke;
     ly.autoscroll = p.lyrics_autoscroll;
     ly.sweep = p.lyrics_sweep;
+    ly.tab = if p.lyrics_tab_next { "next" } else { "lyrics" }.into();
     ly.tvk_viz = p.tvk_viz;
     ly.tvk_viz_lyrics = p.tvk_viz_lyrics;
     ly.offset = p.lyrics_offset_ms as f64 / 1000.0;

@@ -66,7 +66,13 @@ impl NoxxApp {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(t.title.clone()),
                     )
-                    .child(div().truncate().text_size(tx(12.0)).text_color(c(DIM)).child(t.artist.clone())),
+                    .child(
+                        div().flex().child(
+                            self.artist_link(SharedString::from(format!("q-a-{ix}")), t, cx)
+                                .text_size(tx(12.0))
+                                .text_color(c(DIM)),
+                        ),
+                    ),
             )
             .when(removable, |d| {
                 d.child(
@@ -126,8 +132,8 @@ impl NoxxApp {
                     div()
                         .min_w_0()
                         .flex_1()
-                        .child(div().truncate().text_size(tx(15.5)).font_weight(FontWeight::EXTRA_BOLD).child(t.title.clone()))
-                        .child(div().truncate().text_size(tx(13.0)).text_color(c(DIM)).child(t.artist.clone())),
+                        .child(div().flex().child(self.title_link("rp-title-s", &t, cx).text_size(tx(15.5)).font_weight(FontWeight::EXTRA_BOLD)))
+                        .child(div().flex().child(self.artist_link("rp-artist-s", &t, cx).text_size(tx(13.0)).text_color(c(DIM)))),
                 )
                 .into_any_element();
         }
@@ -151,16 +157,19 @@ impl NoxxApp {
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_now_playing(cx))),
             )
             .child(
-                div()
-                    .mt(px(14.0))
-                    .w_full()
-                    .truncate()
-                    .text_center()
-                    .text_size(tx(19.0))
-                    .font_weight(FontWeight::EXTRA_BOLD)
-                    .child(t.title.clone()),
+                div().mt(px(14.0)).w_full().flex().justify_center().child(
+                    self.title_link("rp-title", &t, cx)
+                        .text_size(tx(19.0))
+                        .font_weight(FontWeight::EXTRA_BOLD),
+                ),
             )
-            .child(div().w_full().truncate().text_center().text_size(tx(13.5)).text_color(c(DIM)).child(t.artist.clone()))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(self.artist_link("rp-artist", &t, cx).text_size(tx(13.5)).text_color(c(DIM))),
+            )
             .child(div().w_full().truncate().text_center().text_size(tx(11.5)).text_color(c(MUTE)).child(info))
             .into_any_element()
     }
@@ -199,45 +208,67 @@ impl NoxxApp {
         });
         let body: AnyElement = match mode {
             RightMode::NowPlaying => {
+                let tabs = self.rp_tabs(cx);
                 let head = self.np_head(inner, false, cx);
-                let up = self.state.read(cx).player.upcoming(30);
+                let (show_next, folded) = {
+                    let p = &self.state.read(cx).prefs;
+                    (p.np_show_next, p.np_next_folded)
+                };
+                let up = if show_next && !folded { self.state.read(cx).player.upcoming(30) } else { Vec::new() };
                 let rows: Vec<AnyElement> = up.iter().enumerate().map(|(i, t)| self.queue_row(t, i, false, cx)).collect();
                 let empty = rows.is_empty();
-                div()
-                    .size_full()
+                // nowplaying.js: click the heading to fold "Up next" (remembered);
+                // the chevron turns in 150 ms.
+                let fold_head = self
+                    .surface("rp-next-fold", c(PANEL).opacity(0.0), c(HOVER), c(HIGHEST), 6.0, cx)
                     .flex()
-                    .flex_col()
-                    .p(px(12.0))
-                    .gap(px(14.0))
-                    .child(head)
+                    .items_center()
+                    .gap(px(4.0))
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .cursor_pointer()
+                    .tooltip(super::widgets::tip("Fold or unfold up next"))
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.run(Cmd::Prefs(std::rc::Rc::new(|p| p.np_next_folded = !p.np_next_folded)), w, cx)
+                    }))
+                    .child(div().text_size(tx(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(c(MUTE)).child("Up next"))
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .px(px(6.0))
-                            .child(div().text_size(tx(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(c(MUTE)).child("Up next"))
-                            .child(icon(IconName::ChevronDown, 12.0, c(MUTE))),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .relative()
-                            .child(
-                                div()
-                                    .id("upnext")
-                                    .size_full()
-                                    .overflow_y_scroll()
-                                    .track_scroll(&self.right_scroll)
-                                    .children(rows)
-                                    .when(empty, |d| d.child(div().px(px(6.0)).text_size(tx(13.0)).text_color(c(MUTE)).child("Nothing queued"))),
-                            )
-                            .child(scrollbar(&self.right_scroll)),
-                    )
-                    .into_any_element()
+                        icon(IconName::ChevronDown, 12.0, c(MUTE)).with_animation(
+                            ("rp-next-chev", folded as u64),
+                            crate::motion::anim(150),
+                            move |s, t| {
+                                // Unfolded points down; folded turns a quarter to the right-pointing chevron.
+                                let k = if folded { t } else { 1.0 - t };
+                                s.with_transformation(Transformation::rotate(radians(-std::f32::consts::FRAC_PI_2 * k)))
+                            },
+                        ),
+                    );
+                let mut col = div().size_full().flex().flex_col().p(px(12.0)).gap(px(14.0)).child(tabs).child(head);
+                if show_next {
+                    col = col.child(div().flex().child(fold_head));
+                    if !folded {
+                        col = col.child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .relative()
+                                .child(
+                                    div()
+                                        .id("upnext")
+                                        .size_full()
+                                        .overflow_y_scroll()
+                                        .track_scroll(&self.right_scroll)
+                                        .children(rows)
+                                        .when(empty, |d| d.child(div().px(px(6.0)).text_size(tx(13.0)).text_color(c(MUTE)).child("Nothing queued"))),
+                                )
+                                .child(scrollbar(&self.right_scroll)),
+                        );
+                    }
+                }
+                col.into_any_element()
             }
             RightMode::Lyrics => {
+                let tabs = self.rp_tabs(cx);
                 let head = self.np_head(inner, true, cx);
                 let lyrics = self.lyrics_panel(super::lyrics_view::LyricsSize::Panel, dt, window, cx);
                 div()
@@ -246,6 +277,7 @@ impl NoxxApp {
                     .flex_col()
                     .p(px(12.0))
                     .gap(px(10.0))
+                    .child(tabs)
                     .child(head)
                     .child(self.lyrics_bar(cx))
                     .child(div().flex_1().min_h_0().child(lyrics))
@@ -264,6 +296,46 @@ impl NoxxApp {
             .overflow_hidden()
             .children(bg)
             .child(body)
+            .into_any_element()
+    }
+
+    /// The panel toolbar's tabs (lyrics.js `.ly-tabs`): Lyrics | Up next, plus
+    /// the queue and full-screen lyrics.
+    fn rp_tabs(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mode = self.right;
+        let ly = self
+            .icon_btn("rp-tab-ly", IconName::MicVocal, 30.0, 15.0, mode == RightMode::Lyrics, cx)
+            .rounded(rx(15.0))
+            .tooltip(super::widgets::tip("Lyrics"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                if this.right != RightMode::Lyrics {
+                    this.set_right(RightMode::Lyrics, cx)
+                }
+            }));
+        let next = self
+            .icon_btn("rp-tab-next", IconName::ListMusic, 30.0, 15.0, mode == RightMode::NowPlaying, cx)
+            .rounded(rx(15.0))
+            .tooltip(super::widgets::tip("Up next"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.right = RightMode::NowPlaying;
+                cx.notify();
+            }));
+        let queue = self
+            .icon_btn("rp-queue", IconName::ListEnd, 30.0, 15.0, false, cx)
+            .tooltip(super::widgets::tip("Open queue"))
+            .on_click(cx.listener(|this, _, _, cx| this.set_right(RightMode::Queue, cx)));
+        let open = self
+            .icon_btn("rp-tv", IconName::Expand, 30.0, 15.0, false, cx)
+            .tooltip(super::widgets::tip("Full-screen lyrics (F)"))
+            .on_click(cx.listener(|this, _, window, cx| this.set_tv(true, window, cx)));
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .child(div().flex().items_center().gap(px(2.0)).p(px(3.0)).rounded(rx(18.0)).bg(c(GROUND).opacity(0.25)).child(ly).child(next))
+            .child(div().flex_1())
+            .child(queue)
+            .when(mode != RightMode::Lyrics, |d| d.child(open))
             .into_any_element()
     }
 
@@ -291,7 +363,7 @@ impl NoxxApp {
                             .min_w_0()
                             .flex_1()
                             .child(div().truncate().text_size(tx(14.0)).font_weight(FontWeight::SEMIBOLD).child(t.title.clone()))
-                            .child(div().truncate().text_size(tx(12.0)).text_color(c(DIM)).child(t.artist.clone())),
+                            .child(div().flex().child(self.artist_link("q-cur-a", t, cx).text_size(tx(12.0)).text_color(c(DIM)))),
                     )
                     .child(icon(IconName::AudioLines, 15.0, c(ACCENT))),
             );

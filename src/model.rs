@@ -716,6 +716,9 @@ pub struct Prefs {
     pub np_show_credits: bool,
     pub np_glow: bool,
     pub np_glow_intensity: f32,
+    /// "Up next" folded in the right panel (nowplaying.js `npNextFolded`).
+    #[serde(default)]
+    pub np_next_folded: bool,
     pub bar_wave: bool,
     pub viz_opacity: f32,
     pub viz_smooth: f32,
@@ -786,6 +789,9 @@ pub struct Prefs {
     pub lyrics_karaoke: bool,
     pub lyrics_autoscroll: bool,
     pub lyrics_sweep: bool,
+    /// Now playing shows "Up next" instead of the lyrics (lyrics.js `tab`).
+    #[serde(default)]
+    pub lyrics_tab_next: bool,
     /// Global offset, ms ("+" shows lines sooner).
     pub lyrics_offset_ms: i64,
     /// Per-song offsets by track key.
@@ -845,6 +851,7 @@ impl Default for Prefs {
             np_show_credits: true,
             np_glow: !cfg!(target_os = "linux"),
             np_glow_intensity: 60.0,
+            np_next_folded: false,
             bar_wave: false,
             viz_opacity: 85.0,
             viz_smooth: 70.0,
@@ -908,6 +915,7 @@ impl Default for Prefs {
             lyrics_karaoke: true,
             lyrics_autoscroll: true,
             lyrics_sweep: true,
+            lyrics_tab_next: false,
             lyrics_offset_ms: 0,
             lyrics_offsets: HashMap::new(),
             album_version: true,

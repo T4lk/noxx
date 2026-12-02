@@ -78,6 +78,25 @@ pub fn word_at(text: &str, tau: f32) -> usize {
     ((tau.min(0.999)) * count as f32).floor() as usize
 }
 
+/// Distance of line `i` from the active line, for fading (lyrics.js `--dist`):
+/// before the first line every line counts from the top.
+pub fn line_dist(active: Option<usize>, i: usize) -> usize {
+    match active {
+        Some(a) => a.abs_diff(i),
+        None => i + 1,
+    }
+    .min(6)
+}
+
+/// The scroll offset (0 or negative, GPUI style) that centres an item.
+/// `item_top` is the item's top inside the scrolled content, i.e. NOT
+/// shifted by the current scroll offset (GPUI's `ScrollHandle` child bounds
+/// are recorded before the offset is applied). Mixing the current offset in
+/// makes the target move with every frame and runs away to the end.
+pub fn scroll_target(item_top: f32, item_h: f32, view_h: f32, max: f32) -> f32 {
+    -(item_top + item_h / 2.0 - view_h / 2.0).clamp(0.0, max.max(0.0))
+}
+
 /// Opacity of a line `dist` lines away from the active one.
 pub fn line_opacity(dist: usize) -> f32 {
     (1.0 - dist.min(6) as f32 * 0.22).max(0.22)
@@ -140,6 +159,41 @@ mod tests {
         // exactly; but it stays in the middle region.
         let mid = sweep_k(text, 0.5);
         assert!(mid > 0.3 && mid < 0.7);
+    }
+
+    #[test]
+    fn fading_before_the_first_line() {
+        assert_eq!(line_dist(Some(4), 2), 2);
+        assert_eq!(line_dist(Some(4), 40), 6);
+        assert_eq!(line_dist(None, 0), 1);
+        assert_eq!(line_dist(None, 9), 6);
+    }
+
+    #[test]
+    fn scroll_target_centres_and_is_stable() {
+        // View 300 high, item at 1000 (40 high) in 3000 of content (max 2700).
+        let t = scroll_target(1000.0, 40.0, 300.0, 2700.0);
+        assert_eq!(t, -870.0);
+        // Easing toward it converges: the target does not depend on where we are.
+        let mut cur = 0.0f32;
+        for _ in 0..200 {
+            cur += (scroll_target(1000.0, 40.0, 300.0, 2700.0) - cur) * 0.2;
+        }
+        assert!((cur - t).abs() < 0.5);
+        // Near the top / bottom it clamps.
+        assert_eq!(scroll_target(10.0, 40.0, 300.0, 2700.0), 0.0);
+        assert_eq!(scroll_target(2990.0, 40.0, 300.0, 2700.0), -2700.0);
+    }
+
+    #[test]
+    fn real_lrclib_timing() {
+        // lrclib lines are in seconds; the backend stores ms. 1:05 in the song is line 2.
+        let l: Vec<LyricsLine> = [12.0, 14.36, 15.46, 70.0]
+            .iter()
+            .map(|t: &f64| LyricsLine { t_ms: (t * 1000.0) as u64, text: "x".into() })
+            .collect();
+        assert_eq!(index_at(&l, 65_000), Some(2));
+        assert_eq!(index_at(&l, 11_000), None);
     }
 
     #[test]

@@ -79,8 +79,8 @@ Research notes the port is based on: `docs/port/backend.md`, `docs/port/ui.md`, 
 | Library: likes, playlists, local playlists, history | 🟡 |
 | Discover: mixes, My Wave, radio, artist pages | 🟡 |
 | Album / playlist / artist pages | 🟡 |
-| Now playing (full) + album glow | 🟡 |
-| Lyrics: synced, karaoke highlight, fullscreen, translate, offset nudge | 🟡 |
+| Now playing (full) + album glow: Lyrics / Up next tabs, add to playlist, radio, copy link, download, open queue, full-screen lyrics; cards About the artist (Follow, hide), Credits (Show artist, source, hide), Next in queue; right panel tabs, foldable Up next (remembered), clickable artist names (panel, queue rows, credits, TV) and titles (open the album) | 🟡 |
+| Lyrics: synced, karaoke highlight (line sweep + word mode), centred autoscroll, click to seek, fullscreen (own scroll), translate, offset nudge. Not ported: Edit lyrics (custom LRC) | 🟡 |
 | Queue panel: reorder, remove, play next | 🟡 |
 | Context menus, toasts, modals | 🟡 |
 | Settings: all tabs from `docs/port/ui.md` §5 | 🟡 |

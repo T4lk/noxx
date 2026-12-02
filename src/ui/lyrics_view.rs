@@ -7,7 +7,7 @@ use super::widgets::{cover, spinner};
 use super::{Cmd, Layout, NoxxApp};
 use crate::app_state::Load;
 use crate::assets::icon;
-use crate::lyrics::{fmt_offset, index_at, line_opacity, line_progress, sweep_k, word_at};
+use crate::lyrics::{fmt_offset, index_at, line_dist, line_opacity, line_progress, scroll_target, sweep_k, word_at};
 use crate::model::{Lyrics, WordStyle};
 use crate::motion;
 use crate::theme::*;
@@ -141,17 +141,23 @@ impl NoxxApp {
         let lines = self.lyric_lines(&lyr, tr.as_deref(), active, time, karaoke, words, edge, offset, font, center, cx);
 
         // Autoscroll: centre the active line (eased), unless the user
-        // scrolled in the last 2.5 s.
+        // scrolled in the last 2.5 s. Before the first line: the top.
         let held = self.lyrics_hold.is_some_and(|h| h > Instant::now());
-        if autoscroll && !held && let Some(ix) = active {
-            let h = &self.lyrics_scroll;
-            if let Some(item) = h.bounds_for_item(ix + 1) {
-                let view = h.bounds();
+        let h = if size == LyricsSize::Tv { self.tv_lyrics_scroll.clone() } else { self.lyrics_scroll.clone() };
+        if autoscroll && !held {
+            let view = h.bounds();
+            let item = match active {
+                Some(ix) => h.bounds_for_item(ix + 1),
+                None => h.bounds_for_item(0).map(|b| Bounds::new(b.origin, gpui_kit::size(b.size.width, gpui_kit::px(0.0)))),
+            };
+            if let Some(item) = item.filter(|_| f32::from(view.size.height) > 0.0) {
                 let off = h.offset();
-                let content_top = f32::from(item.top()) - f32::from(view.top()) - f32::from(off.y);
-                let target = -(content_top + f32::from(item.size.height) / 2.0 - f32::from(view.size.height) / 2.0);
-                let max = f32::from(h.max_offset().y);
-                let target = target.clamp(-max, 0.0);
+                // Child bounds are laid out unscrolled: their top relative to the view's top.
+                let top = f32::from(item.top()) - f32::from(view.top());
+                let target = match active {
+                    Some(_) => scroll_target(top, f32::from(item.size.height), f32::from(view.size.height), f32::from(h.max_offset().y)),
+                    None => 0.0,
+                };
                 let cur = f32::from(off.y);
                 let jump = (target - cur).abs() > f32::from(view.size.height) * 2.0;
                 let k = if jump || self.state.read(cx).prefs.reduce_motion {
@@ -159,18 +165,23 @@ impl NoxxApp {
                 } else {
                     (dt * 9.0 * self.state.read(cx).prefs.lyrics_speed).clamp(0.05, 1.0)
                 };
-                let next = cur + (target - cur) * k;
-                if (next - cur).abs() > 0.5 {
+                let next = if (target - cur).abs() < 0.5 { target } else { cur + (target - cur) * k };
+                if next != cur {
                     h.set_offset(point(off.x, gpui_kit::px(next)));
                     window.request_animation_frame();
                 }
             }
         }
-        if playing {
-            // Karaoke needs smooth frames; ~30 fps is plenty.
+        if playing && !self.lyrics_tick {
+            // Karaoke needs smooth frames; ~30 fps is plenty. One timer at a time
+            // (every panel on screen renders through here).
+            self.lyrics_tick = true;
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_millis(33)).await;
-                let _ = this.update(cx, |_, cx| cx.notify());
+                let _ = this.update(cx, |this, cx| {
+                    this.lyrics_tick = false;
+                    cx.notify()
+                });
             })
             .detach();
         }
@@ -183,7 +194,7 @@ impl NoxxApp {
             .id("lyrics")
             .size_full()
             .overflow_y_scroll()
-            .track_scroll(&self.lyrics_scroll)
+            .track_scroll(&h)
             .on_scroll(cx.listener(|this, _: &ScrollEvent, _, _| {
                 this.lyrics_hold = Some(Instant::now() + Duration::from_millis(2500));
             }))
@@ -210,7 +221,7 @@ impl NoxxApp {
     ) -> Vec<AnyElement> {
         let mut out = Vec::with_capacity(lyr.lines.len());
         for (i, l) in lyr.lines.iter().enumerate() {
-            let dist = active.map(|a| a.abs_diff(i)).unwrap_or(3);
+            let dist = line_dist(active, i);
             let is_active = active == Some(i);
             let opacity = line_opacity(dist);
             let seek_to = (l.t_ms as i64 - offset).max(0) as u64;
@@ -274,9 +285,10 @@ impl NoxxApp {
                 } else {
                     sweep_runs(&l.text, sweep_k(&l.text, tau), edge, c(TEXT), dim)
                 };
+                let weight = if center { FontWeight::BOLD } else { FontWeight::SEMIBOLD };
                 line = line
                     .text_color(dim)
-                    .child(StyledText::new(l.text.clone()).with_highlights(runs));
+                    .child(StyledText::new(l.text.clone()).with_runs(text_runs(&runs, weight, dim)));
             } else {
                 line = line.text_color(c(TEXT).opacity(opacity)).child(l.text.clone());
             }
@@ -404,13 +416,29 @@ impl NoxxApp {
                     .child(cover(cur.as_ref().and_then(|t| t.artwork.as_deref()), if narrow { 120.0 } else { side_w }, 28.0)),
             )
             .children(cur.as_ref().map(|t| {
+                // The artist opens its page (and leaves full screen).
+                let at = t.clone();
                 div()
                     .w_full()
                     .flex()
                     .flex_col()
                     .items_center()
                     .child(div().w_full().truncate().text_center().text_size(tx(28.0)).font_weight(FontWeight::BOLD).text_color(c(0xFFFFFF)).child(t.title.clone()))
-                    .child(div().w_full().truncate().text_center().text_size(tx(17.0)).text_color(c(0xFFFFFF).opacity(0.75)).child(t.artist.clone()))
+                    .child(
+                        div()
+                            .id("tv-artist")
+                            .max_w_full()
+                            .truncate()
+                            .text_size(tx(17.0))
+                            .text_color(c(0xFFFFFF).opacity(0.75))
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(c(0xFFFFFF)).underline())
+                            .child(t.artist.clone())
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.set_tv(false, w, cx);
+                                this.run(Cmd::GoArtist(at.clone()), w, cx)
+                            })),
+                    )
             }))
             .child(self.transport("tv", 60.0, cx));
         let lyrics = self.lyrics_panel(LyricsSize::Tv, dt, window, cx);
@@ -450,6 +478,27 @@ impl NoxxApp {
                 .into_any_element(),
         )
     }
+}
+
+/// Explicit text runs for the karaoke colours. `with_highlights` would blend
+/// each colour over the line's dim base and keep the base's alpha, so a
+/// half-sung letter (or any colour with alpha) would stay as dim as the rest.
+fn text_runs(spans: &[(std::ops::Range<usize>, HighlightStyle)], weight: FontWeight, base: Hsla) -> Vec<TextRun> {
+    spans
+        .iter()
+        .map(|(r, hs)| {
+            let mut f = font(crate::assets::INTER_FAMILY);
+            f.weight = hs.font_weight.unwrap_or(weight);
+            TextRun {
+                len: r.len(),
+                font: f,
+                color: hs.color.unwrap_or(base),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            }
+        })
+        .collect()
 }
 
 /// The translation under lyrics line `i` (nothing for blank or untranslated lines).
