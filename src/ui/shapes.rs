@@ -1,4 +1,5 @@
-//! The cover shapes (shapes.js): 25 Material 3 outlines, each resampled once into
+//! The cover shapes (shapes.js): the Material 3 outlines (25 in Tauri; the heart
+//! is left out at the user's request, so it never shows or morphs in), each resampled once into
 //! `K` radii around its centre (a polar profile normalised to a largest radius of 1),
 //! so two shapes morph by blending radii. Pure geometry, no GPUI.
 
@@ -7,14 +8,15 @@ use std::sync::LazyLock;
 
 /// Radii per profile; profile[k] is the radius at angle `-PI + TAU * k / K`.
 pub const K: usize = 360;
-/// Player-bar cover: a new shape every 2 s, the first 1.25 s of it morphing
-/// (app.js drawCover: HOLD_MS 2000 / MORPH_MS 1250), so here hold 750 + morph 1250.
-pub const BAR_HOLD_MS: f32 = 750.0;
+/// Player-bar cover (shapes.js:124-125 `HOLD_MS` / `MORPH_MS`, used by app.js:2517-2520):
+/// a new shape every 2 s, morphing into it over the first 1.25 s, then holding.
+pub const BAR_HOLD_MS: f32 = 2000.0;
 pub const BAR_MORPH_MS: f32 = 1250.0;
-/// Player-bar cover turn while playing, rad/s (2π per 36 s).
+/// Player-bar cover turn while playing, rad/s (app.js:2516: 2π per 36 s).
 pub const BAR_SPIN: f32 = TAU / 36.0;
-/// Now-playing shaped cover (nowplaying.js morph).
-pub const NP_HOLD_MS: f32 = 4200.0;
+/// Now-playing shaped cover (nowplaying.js:233 `HOLD: 4200, MS: 1200`): hold on a
+/// plain timer, then morph.
+pub const NP_HOLD_MS: u64 = 4200;
 pub const NP_MORPH_MS: f32 = 1200.0;
 
 /// The four SVG scallops of riff's m3shapes.js (absolute M / C / L / Z only).
@@ -219,10 +221,6 @@ fn cookie(n: f64, amp: f64) -> impl Fn(f64) -> f64 {
 fn petals(n: f64, depth: f64) -> impl Fn(f64) -> f64 {
     move |a| 1.0 - depth + depth * ((n * a) / 2.0).cos().abs().powf(0.6)
 }
-fn heart(a: f64) -> f64 {
-    let t = a + std::f64::consts::FRAC_PI_2;
-    0.72 + 0.2 * (2.0 * t).cos() * if t.sin() < 0.0 { 1.0 } else { -0.2 } + 0.16 * t.cos() * t.cos()
-}
 
 /// Every shape's profile, built once.
 pub static PROFILES: LazyLock<Vec<Vec<f32>>> = LazyLock::new(|| {
@@ -249,12 +247,40 @@ pub static PROFILES: LazyLock<Vec<Vec<f32>>> = LazyLock::new(|| {
         polar_polyline(petals(8.0, 0.3), 1),   // 8-leaf clover
         polar_polyline(petals(5.0, 0.28), 1),  // flower
         polar_polyline(petals(3.0, 0.3), 2),   // trefoil
-        polar_polyline(heart, 3),              // heart
         polar_polyline(star(4.0, 0.62), 4),    // soft 4-point star
     ];
     v.extend(gens.iter().map(|p| profile_of(p)));
     v
 });
+
+/// Names for the shape picker, in [`PROFILES`] order (the four SVG outlines of
+/// riff's m3shapes.js first, then the generated ones as commented in shapes.js:37-60).
+pub const NAMES: [&str; 24] = [
+    "Soft burst",
+    "Scallop",
+    "Gear",
+    "Puffy square",
+    "Circle",
+    "Squircle",
+    "Soft square",
+    "Rounded triangle",
+    "Rounded diamond",
+    "Pentagon",
+    "Hexagon",
+    "Octagon",
+    "Star",
+    "Sunny",
+    "Very sunny",
+    "Burst",
+    "6-bump cookie",
+    "9-bump cookie",
+    "12-bump cookie",
+    "4-leaf clover",
+    "8-leaf clover",
+    "Flower",
+    "Trefoil",
+    "Soft 4-point star",
+];
 
 pub fn count() -> usize {
     PROFILES.len()
@@ -287,20 +313,6 @@ pub fn outline(a: &[f32], b: &[f32], e: f32, cx: f32, cy: f32, scale: f32, rot: 
             (cx + (th + rot).cos() * r, cy + (th + rot).sin() * r)
         })
         .collect()
-}
-
-/// Horizontal spans `[x0, x1]` of a closed polygon on the line `y` (even-odd).
-pub fn spans(poly: &[(f32, f32)], y: f32) -> Vec<(f32, f32)> {
-    let n = poly.len();
-    let mut xs: Vec<f32> = Vec::new();
-    for i in 0..n {
-        let (a, b) = (poly[i], poly[(i + 1) % n]);
-        if (a.1 <= y) != (b.1 <= y) {
-            xs.push(a.0 + (y - a.1) * (b.0 - a.0) / (b.1 - a.1));
-        }
-    }
-    xs.sort_by(|a, b| a.total_cmp(b));
-    xs.chunks_exact(2).map(|p| (p[0], p[1])).filter(|p| p.1 > p.0).collect()
 }
 
 /// Picks the next shape: random, never one of the last few shown (shapes.js next()).
@@ -338,37 +350,140 @@ impl Picker {
     }
 }
 
-/// A hold-then-morph timeline over the shapes. Time runs only while `advance` is called.
-pub struct Morph {
+/// The player-bar timeline (app.js:2515-2520 drawCover): the clock only runs while
+/// playing; every `BAR_HOLD_MS` a new target is picked and the shape morphs into it
+/// over the first `BAR_MORPH_MS`, then holds. Starts on shape 0 (app.js:2479).
+pub struct BarMorph {
     pub from: usize,
     pub to: usize,
     clock: f32,
     start: f32,
-    hold: f32,
-    morph: f32,
-    picker: Picker,
 }
 
-impl Morph {
-    pub fn new(hold_ms: f32, morph_ms: f32, seed: u64) -> Self {
-        let mut picker = Picker::new(seed);
-        let first = (picker.rand() % count().max(1) as u64) as usize;
-        let to = picker.next(first, count());
-        Morph { from: first, to, clock: 0.0, start: 0.0, hold: hold_ms, morph: morph_ms, picker }
+impl BarMorph {
+    pub fn new() -> Self {
+        BarMorph { from: 0, to: 0, clock: 0.0, start: 0.0 }
     }
-    /// Move the clock `ms` on; returns true while the shape is changing.
-    pub fn advance(&mut self, ms: f32) -> bool {
+    /// Moves the clock `ms` on (0 while paused) and starts the next morph when due.
+    pub fn advance(&mut self, ms: f32, picker: &mut Picker) {
         self.clock += ms;
-        if self.clock - self.start >= self.hold + self.morph {
+        if self.clock - self.start >= BAR_HOLD_MS {
             self.from = self.to;
-            self.to = self.picker.next(self.from, count());
+            self.to = picker.next(self.from, count());
             self.start = self.clock;
         }
-        self.from != self.to && self.clock - self.start >= self.hold
     }
-    /// 0..1 progress of the morph from `from` to `to` (eased).
+    /// Morphing off: stay on `shape`, or on the shape being morphed into.
+    pub fn pin(&mut self, shape: Option<usize>) {
+        let keep = shape.filter(|s| *s < count()).unwrap_or(self.to);
+        self.from = keep;
+        self.to = keep;
+    }
+    /// Eased 0..1 progress from `from` to `to`.
     pub fn e(&self) -> f32 {
-        ease((self.clock - self.start - self.hold) / self.morph)
+        ease(((self.clock - self.start) / BAR_MORPH_MS).min(1.0))
+    }
+    pub fn profiles(&self) -> (&'static [f32], &'static [f32]) {
+        (&PROFILES[self.from], &PROFILES[self.to])
+    }
+}
+
+/// Where the now-playing timeline is (nowplaying.js:229-269).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NpPhase {
+    /// Not scheduled (paused, hidden, motion off).
+    Idle,
+    /// Holding until the instant, on a plain timer: no frames.
+    Hold(std::time::Instant),
+    /// Morphing since the instant, one frame per slot.
+    Morph(std::time::Instant),
+}
+
+/// What the now-playing timeline needs next.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NpNeed {
+    Nothing,
+    /// One frame at this instant (the end of a hold).
+    At(std::time::Instant),
+    /// A frame every slot (morphing).
+    Frames,
+}
+
+/// The now-playing timeline (nowplaying.js:229-269): starts on a random shape, holds
+/// `NP_HOLD_MS` while wanted (playing, shown, motion on), then morphs into a new
+/// shape over `NP_MORPH_MS`; a morph that has started runs to its end.
+pub struct NpMorph {
+    pub from: usize,
+    pub to: usize,
+    pub phase: NpPhase,
+    e: f32,
+}
+
+impl NpMorph {
+    /// `first`: the random start shape (nowplaying.js:265 `kick`).
+    pub fn new(first: usize) -> Self {
+        NpMorph { from: first, to: first, phase: NpPhase::Idle, e: 0.0 }
+    }
+    /// Moves the timeline to `now`; `wanted` is nowplaying.js:243 `wanted()`.
+    pub fn step(&mut self, now: std::time::Instant, wanted: bool, picker: &mut Picker) -> NpNeed {
+        let hold = std::time::Duration::from_millis(NP_HOLD_MS);
+        loop {
+            match self.phase {
+                NpPhase::Idle => {
+                    self.e = 0.0;
+                    if !wanted {
+                        return NpNeed::Nothing;
+                    }
+                    self.phase = NpPhase::Hold(now + hold);
+                }
+                NpPhase::Hold(until) => {
+                    self.e = 0.0;
+                    if !wanted {
+                        self.phase = NpPhase::Idle;
+                        return NpNeed::Nothing;
+                    }
+                    if now < until {
+                        return NpNeed::At(until);
+                    }
+                    self.to = picker.next(self.from, count());
+                    self.phase = NpPhase::Morph(now);
+                }
+                NpPhase::Morph(start) => {
+                    let p = now.saturating_duration_since(start).as_secs_f32() * 1000.0 / NP_MORPH_MS;
+                    if p < 1.0 {
+                        self.e = ease(p);
+                        return NpNeed::Frames;
+                    }
+                    self.from = self.to;
+                    self.e = 0.0;
+                    self.phase = if wanted { NpPhase::Hold(now + hold) } else { NpPhase::Idle };
+                    return match self.phase {
+                        NpPhase::Hold(until) => NpNeed::At(until),
+                        _ => NpNeed::Nothing,
+                    };
+                }
+            }
+        }
+    }
+    /// The cover left the screen: a running morph jumps to its end (Tauri finishes it
+    /// unseen) and nothing is scheduled until it is shown again.
+    pub fn hide(&mut self) {
+        if let NpPhase::Morph(_) = self.phase {
+            self.from = self.to;
+        }
+        self.e = 0.0;
+        self.phase = NpPhase::Idle;
+    }
+    /// Morphing off: stay on `shape`, or on the shape being morphed into.
+    pub fn pin(&mut self, shape: Option<usize>) {
+        let keep = shape.filter(|s| *s < count()).unwrap_or(self.to);
+        self.from = keep;
+        self.to = keep;
+        self.e = 0.0;
+        self.phase = NpPhase::Idle;
+    }
+    pub fn e(&self) -> f32 {
+        self.e
     }
     pub fn profiles(&self) -> (&'static [f32], &'static [f32]) {
         (&PROFILES[self.from], &PROFILES[self.to])
@@ -380,8 +495,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn there_are_25_normalised_shapes() {
-        assert_eq!(count(), 25);
+    fn there_are_24_normalised_shapes() {
+        // shapes.js has 25; the heart was dropped at the user's request.
+        assert_eq!(count(), 24);
         for (i, p) in PROFILES.iter().enumerate() {
             assert_eq!(p.len(), K);
             let max = p.iter().cloned().fold(0.0, f32::max);
@@ -446,18 +562,29 @@ mod tests {
     }
 
     #[test]
-    fn spans_of_a_circle_and_a_clover() {
+    fn pinned_shapes_stay_put() {
+        assert_eq!(NAMES.len(), count());
+        let mut p = Picker::new(1);
+        let mut m = BarMorph::new();
+        m.advance(2100.0, &mut p);
+        let to = m.to;
+        m.pin(None);
+        assert_eq!((m.from, m.to), (to, to));
+        m.pin(Some(9));
+        assert_eq!((m.from, m.to), (9, 9));
+        m.pin(Some(99));
+        assert_eq!((m.from, m.to), (9, 9), "out of range keeps the current one");
+        let mut n = NpMorph::new(2);
+        n.pin(Some(4));
+        assert_eq!((n.from, n.to, n.e(), n.phase), (4, 4, 0.0, NpPhase::Idle));
+    }
+
+    #[test]
+    fn outline_of_a_circle() {
         let c = &PROFILES[4];
         let o = outline(c, c, 0.0, 50.0, 50.0, 10.0, 0.0, 360);
-        let s = spans(&o, 50.0);
-        assert_eq!(s.len(), 1);
-        assert!((s[0].0 - 40.0).abs() < 0.2 && (s[0].1 - 60.0).abs() < 0.2);
-        assert!(spans(&o, 70.0).is_empty());
-        // A 4-leaf clover cut just inside the top leaf's notch row crosses twice.
-        let cl = &PROFILES[19];
-        let o = outline(cl, cl, 0.0, 0.0, 0.0, 100.0, PI / 4.0, 720);
-        let most = (-100..100).map(|y| spans(&o, y as f32 + 0.5).len()).max().unwrap();
-        assert!(most >= 2);
+        assert_eq!(o.len(), 360);
+        assert!(o.iter().all(|p| (((p.0 - 50.0).powi(2) + (p.1 - 50.0).powi(2)).sqrt() - 10.0).abs() < 0.1));
     }
 
     #[test]
@@ -466,25 +593,64 @@ mod tests {
         let mut cur = 0;
         let mut seen = vec![cur];
         for _ in 0..8 {
-            cur = p.next(cur, 25);
+            cur = p.next(cur, 24);
             assert!(!seen.iter().rev().take(7).any(|&s| s == cur), "{cur} in {seen:?}");
             seen.push(cur);
         }
     }
 
     #[test]
-    fn morph_holds_then_changes() {
-        let mut m = Morph::new(750.0, 1250.0, 7);
-        let (a, b) = (m.from, m.to);
-        assert_ne!(a, b);
-        assert!(!m.advance(500.0));
+    fn bar_morphs_first_then_holds() {
+        // app.js:2517-2520: shape 0 for the first 2 s, then a new target every 2 s,
+        // reached after 1.25 s and held for the rest.
+        let mut p = Picker::new(7);
+        let mut m = BarMorph::new();
+        m.advance(1000.0, &mut p);
+        assert_eq!((m.from, m.to), (0, 0));
+        m.advance(1000.0, &mut p);
+        let b = m.to;
+        assert_eq!(m.from, 0);
+        assert_ne!(b, 0);
         assert_eq!(m.e(), 0.0);
-        assert!(m.advance(600.0));
-        assert!(m.e() > 0.0 && m.e() < 1.0);
-        // A full cycle later the target became the start and a new target is picked.
-        m.advance(1000.0);
+        m.advance(625.0, &mut p);
+        assert!((m.e() - 0.5).abs() < 1e-5);
+        m.advance(625.0, &mut p);
+        assert_eq!(m.e(), 1.0);
+        m.advance(700.0, &mut p);
+        assert_eq!(m.e(), 1.0, "holds");
+        m.advance(50.0, &mut p);
         assert_eq!(m.from, b);
-        assert_ne!(m.to, b);
         assert_eq!(m.e(), 0.0);
+        // Paused: the clock does not move.
+        let e = m.e();
+        m.advance(0.0, &mut p);
+        assert_eq!(m.e(), e);
+    }
+
+    #[test]
+    fn np_holds_without_frames_then_morphs() {
+        use std::time::{Duration, Instant};
+        let mut p = Picker::new(3);
+        let t0 = Instant::now();
+        let mut m = NpMorph::new(5);
+        assert_eq!(m.step(t0, false, &mut p), NpNeed::Nothing);
+        let hold_end = t0 + Duration::from_millis(NP_HOLD_MS);
+        assert_eq!(m.step(t0, true, &mut p), NpNeed::At(hold_end));
+        assert_eq!(m.step(t0 + Duration::from_millis(2000), true, &mut p), NpNeed::At(hold_end));
+        assert_eq!(m.e(), 0.0);
+        assert_eq!(m.step(hold_end, true, &mut p), NpNeed::Frames);
+        assert_ne!(m.to, 5);
+        let to = m.to;
+        assert_eq!(m.step(hold_end + Duration::from_millis(600), false, &mut p), NpNeed::Frames, "a started morph finishes");
+        assert!((m.e() - 0.5).abs() < 1e-4);
+        assert_eq!(m.step(hold_end + Duration::from_millis(1200), false, &mut p), NpNeed::Nothing);
+        assert_eq!((m.from, m.to, m.e()), (to, to, 0.0));
+        // Pausing during a hold cancels it; hiding mid-morph lands on the target.
+        assert!(matches!(m.step(t0, true, &mut p), NpNeed::At(_)));
+        assert_eq!(m.step(t0, false, &mut p), NpNeed::Nothing);
+        m.phase = NpPhase::Morph(t0);
+        m.to = 1;
+        m.hide();
+        assert_eq!((m.from, m.phase), (1, NpPhase::Idle));
     }
 }

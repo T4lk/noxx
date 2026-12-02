@@ -4831,6 +4831,7 @@ dependencies = [
  "smallvec",
  "souvlaki",
  "tempfile",
+ "tiny-skia",
  "tokio",
  "windows-sys 0.101.0",
  "winresource",

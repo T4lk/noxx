@@ -106,7 +106,7 @@ impl NoxxApp {
     }
 
     /// Cover + title + artist, centred (the panel's now-playing head).
-    fn np_head(&mut self, inner_w: f32, small: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn np_head(&mut self, inner_w: f32, small: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let st = self.state.read(cx);
         let cur = st.player.current.clone();
         let Some(t) = cur else {
@@ -156,7 +156,7 @@ impl NoxxApp {
                     .cursor_pointer()
                     .when(!shaped, |d| d.rounded(rx(12.0)).shadow(super::widgets::soft_shadow()))
                     .child(if shaped {
-                        self.shaped_cover(super::covers::Which::Np, t.artwork.as_deref(), inner_w * 0.84, inner_w, Some(super::covers::Ring::Wave))
+                        self.np_cover("rp", t.artwork.as_deref(), inner_w.min(super::covers::NP_COVER_MAX), window, cx)
                     } else {
                         cover(t.artwork.as_deref(), inner_w, 12.0)
                     })
@@ -221,7 +221,7 @@ impl NoxxApp {
         let body: AnyElement = match mode {
             RightMode::NowPlaying => {
                 let tabs = self.rp_tabs(cx);
-                let head = self.np_head(inner, false, cx);
+                let head = self.np_head(inner, false, window, cx);
                 let (show_next, folded) = {
                     let p = &self.state.read(cx).prefs;
                     (p.np_show_next, p.np_next_folded)
@@ -329,7 +329,7 @@ impl NoxxApp {
             }
             RightMode::Lyrics => {
                 let tabs = self.rp_tabs(cx);
-                let head = self.np_head(inner, true, cx);
+                let head = self.np_head(inner, true, window, cx);
                 let lyrics = self.lyrics_panel(super::lyrics_view::LyricsSize::Panel, dt, window, cx);
                 div()
                     .size_full()

@@ -3,27 +3,30 @@
 //!
 //! The cover is clipped to one of the Material 3 shapes in [`super::shapes`] that
 //! slowly morphs (and, in the player bar, turns) while a song plays. GPUI only clips
-//! to rectangles, so the picture is painted as one-device-pixel strips, each the
-//! row's span inside the shape, and a soft outline hides the stair steps. Around it
-//! sits a ring drawn with paths: the song's progress in the player bar, and in both
-//! places a wave pushed outwards by the engine spectrum.
+//! to rectangles, so each frame of the Tauri canvas is drawn on the CPU by
+//! [`super::cover_sprite`] (anti-aliased clip, blurred shadow, dotted progress ring)
+//! and shown as one image; it is only redrawn when something in it changed.
 //!
-//! Frames: everything here only asks for frames while it is on screen and moving
-//! (playing, a hover easing, the spectrum dying down). One guarded timer drives them
-//! at 30 fps (60 while a hover or the coverflow eases), so a paused or hidden app
-//! does no work.
+//! Frames: one loop, paced like Tauri's `nextFrame` (app.js:153-163, frames land on
+//! vsync on even slots): 30 fps for playback motion, 60 while a hover or a drag eases
+//! (app.js:2618-2619), never faster than the "Animation frame rate" setting, 30 in
+//! performance mode, 15 while the window is in the background. A paused, hidden or
+//! still app asks for no frames; the now-playing cover sleeps on a timer while it holds.
 
 use super::NoxxApp;
-use super::shapes::{self, Morph};
+use super::cover_sprite::{self as sprite, Art};
+use super::shapes::{self, BarMorph, NpMorph, NpNeed};
 use crate::model::Prefs;
 use crate::theme::*;
 #[allow(unused_imports)]
 use crate::theme::{px, rx, tx};
 use gpui_kit::*;
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::TAU;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Wavy seek bar: wave phase speed (rad/s), app.js `phase += dt * 3.5`.
 pub const WAVY_SPEED: f32 = 3.5;
@@ -31,13 +34,37 @@ pub const WAVY_SPEED: f32 = 3.5;
 /// Spectrum bins the engine hands over.
 pub const BINS: usize = 64;
 
+/// Tauri's frame tiers (app.js:144 `FPS_ACTIVE`, `FPS_PLAYING`).
+const FPS_ACTIVE: u64 = 60;
+const FPS_PLAYING: u64 = 30;
+
+/// A shaped cover on screen: its art and the last frame drawn.
+#[derive(Default)]
+struct Sprite {
+    /// (url, side in device px) the art was made for.
+    art_for: Option<(String, u32)>,
+    art: Option<Arc<Art>>,
+    pending: Option<(String, u32)>,
+    key: u64,
+    img: Option<Arc<RenderImage>>,
+}
+
+/// A seek bar's eased state (app.js:2399-2405 `shownFrac`, `knobAnim`).
+#[derive(Default, Clone, Copy)]
+struct SeekAnim {
+    shown: Option<f32>,
+    knob: f32,
+}
+
 pub struct CoverFx {
-    pub bar: Morph,
-    pub np: Morph,
+    /// Shape history shared by every shaped cover (shapes.js:131-139, one `next`).
+    picker: shapes::Picker,
+    bar: BarMorph,
+    np: NpMorph,
+    /// The now-playing cover was drawn this render / the last one.
+    np_seen: bool,
     /// Player-bar cover turn (radians).
     rot: f32,
-    /// Ripple phase of the audio wave.
-    phase: f32,
     /// Wavy seek bar phase (rad) and whether a wavy bar asked for it last frame.
     pub wavy_phase: f32,
     wavy_run: bool,
@@ -46,14 +73,21 @@ pub struct CoverFx {
     playing: bool,
     /// Something on screen used the spectrum last frame.
     audio_used: bool,
-    /// Something on screen wants another frame.
+    /// Frames wanted at the playback rate / the active (hover, drag) rate.
     want: bool,
-    /// ...soon (an easing UI transition rather than the 30 fps visualizer).
-    fast: bool,
-    tick_pending: bool,
-    /// Player-bar cover hover: target and eased 0..1.
+    active: bool,
+    /// One frame wanted at this instant (the end of the now-playing hold).
+    wake: Option<Instant>,
+    /// The frame already asked for.
+    pending: Option<Instant>,
+    /// Seconds since the last render, for exponential eases (1/30 after an idle
+    /// spell, as Tauri's `animTick` starts: app.js:2609).
+    dt: f32,
+    /// Player-bar cover hover: target and its 160 ms ease.
     pub bar_hover: bool,
-    bar_hover_t: f32,
+    bar_hover_t: crate::motion::Tween,
+    seek: HashMap<&'static str, SeekAnim>,
+    sprites: HashMap<&'static str, Sprite>,
     /// My Wave coverflow position (eases toward the focused card) and its clock.
     pub wave_pos: Option<f32>,
     wave_at: Instant,
@@ -64,7 +98,10 @@ pub struct CoverFx {
     pub ambient: Option<(String, Arc<RenderImage>)>,
     ambient_pending: Option<String>,
     pub ambient_seq: u64,
+    /// Images replaced this render, and the ones replaced the render before
+    /// (dropped once no frame on screen can use them).
     old: Vec<Arc<RenderImage>>,
+    retired: Vec<Arc<RenderImage>>,
 }
 
 impl Default for CoverFx {
@@ -73,21 +110,29 @@ impl Default for CoverFx {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(7);
+        let mut picker = shapes::Picker::new(seed);
+        // nowplaying.js:265: the now-playing cover starts on a random shape.
+        let first = (picker.rand() % shapes::count().max(1) as u64) as usize;
         CoverFx {
-            bar: Morph::new(shapes::BAR_HOLD_MS, shapes::BAR_MORPH_MS, seed),
-            np: Morph::new(shapes::NP_HOLD_MS, shapes::NP_MORPH_MS, seed.rotate_left(17)),
+            picker,
+            bar: BarMorph::new(),
+            np: NpMorph::new(first),
+            np_seen: false,
             rot: 0.0,
-            phase: 0.0,
             wavy_phase: 0.0,
             wavy_run: false,
             levels: [0.0; BINS],
             playing: false,
             audio_used: false,
             want: false,
-            fast: false,
-            tick_pending: false,
+            active: false,
+            wake: None,
+            pending: None,
+            dt: 1.0 / FPS_PLAYING as f32,
             bar_hover: false,
-            bar_hover_t: 0.0,
+            bar_hover_t: crate::motion::Tween::settled(0.0),
+            seek: HashMap::new(),
+            sprites: HashMap::new(),
             wave_pos: None,
             wave_at: Instant::now(),
             wave_hover: false,
@@ -96,6 +141,7 @@ impl Default for CoverFx {
             ambient_pending: None,
             ambient_seq: 0,
             old: Vec::new(),
+            retired: Vec::new(),
         }
     }
 }
@@ -110,19 +156,6 @@ pub fn viz_settings(p: &Prefs) -> (f32, f32) {
 pub fn smooth_step(prev: f32, v: f32, smooth: f32, sens: f32, dt: f32) -> f32 {
     let s = smooth.powf((dt * 30.0).max(0.0));
     prev * s + (v * sens).min(1.0) * (1.0 - s)
-}
-
-/// Level (0..1) around a ring at screen angle `phi`: bass at the bottom, highs at the
-/// top, mirrored left/right so the ring closes without a seam.
-pub fn ring_level(levels: &[f32; BINS], phi: f32) -> f32 {
-    let u = ((phi + PI / 2.0) / TAU).rem_euclid(1.0);
-    let p = 1.0 - (2.0 * u - 1.0).abs(); // 0 at the top, 1 at the bottom
-    let f = (1.0 - p) * 39.0;
-    let i = f.floor() as usize;
-    let w = f - i as f32;
-    let a = levels[i.min(BINS - 1)];
-    let b = levels[(i + 1).min(BINS - 1)];
-    a + (b - a) * w
 }
 
 /// Bar heights for the 12-bar player-bar visualizer (playbar.js: bin `2i`, at least
@@ -160,36 +193,39 @@ pub fn flow_at(d: f32) -> (f32, f32, f32) {
 }
 
 impl CoverFx {
-    /// Start of a frame: move the clocks, ease the hover, read the spectrum.
+    /// Start of a frame: move the clocks, read the spectrum.
     pub fn begin(&mut self, dt: f32, playing: bool, prefs: &Prefs, spectrum: impl FnOnce() -> Vec<f32>) {
-        let dt = dt.clamp(0.0, 0.1);
+        // app.js:2609: dt capped at 0.1 s, one 30 fps frame after an idle spell.
+        self.dt = if dt > 0.1 { 1.0 / FPS_PLAYING as f32 } else { dt.max(0.0) };
+        let dt = self.dt;
         self.playing = playing;
-        let motion = !prefs.reduce_motion && !prefs.perf_mode;
-        if playing && motion {
-            if prefs.m3_cover {
-                self.bar.advance(dt * 1000.0);
+        // Player-bar cover (app.js:2516-2520): the clock, turn and morph run while
+        // playing, also with reduce motion or performance mode (Tauri only caps the
+        // frame rate there).
+        if prefs.m3_cover {
+            let ms = if playing { dt * 1000.0 } else { 0.0 };
+            if playing {
                 self.rot = (self.rot + dt * shapes::BAR_SPIN) % TAU;
             }
-            if prefs.np_cover == crate::model::NpCover::Shaped {
-                self.np.advance(dt * 1000.0);
+            if prefs.cover_morph {
+                self.bar.advance(ms, &mut self.picker);
+            } else {
+                // "Morph shaped cover" off: one shape, still turning with its ring.
+                self.bar.pin(prefs.cover_shape.map(usize::from));
             }
         }
-        if playing {
-            self.phase = (self.phase + dt * 7.5) % (TAU * 8.0);
+        // The now-playing cover left the screen: nothing runs until it is back.
+        if !self.np_seen {
+            self.np.hide();
         }
-        // Wavy seek bar (app.js drawWave): 3.5 rad/s while playing, not while dragging.
+        self.np_seen = false;
+        // Wavy seek bar (app.js:2427-2429): 3.5 rad/s while playing, not while
+        // dragging, never with reduce motion or performance mode.
+        let motion = !prefs.reduce_motion && !prefs.perf_mode;
         if self.wavy_run && playing && motion {
             self.wavy_phase = (self.wavy_phase + dt * WAVY_SPEED) % TAU;
         }
         self.wavy_run = false;
-        // Hover: 160 ms, linear in, eased when drawn.
-        let target = if self.bar_hover { 1.0 } else { 0.0 };
-        let step = if dt > 0.05 { 1.0 / 60.0 } else { dt } / 0.16;
-        self.bar_hover_t = if self.bar_hover_t < target {
-            (self.bar_hover_t + step).min(target)
-        } else {
-            (self.bar_hover_t - step).max(target)
-        };
         if self.audio_used {
             let (smooth, sens) = viz_settings(prefs);
             if playing {
@@ -207,7 +243,8 @@ impl CoverFx {
         }
         self.audio_used = false;
         self.want = false;
-        self.fast = false;
+        self.active = false;
+        self.wake = None;
     }
 
     fn quiet(&self) -> bool {
@@ -224,22 +261,8 @@ impl CoverFx {
         }
     }
 
-    /// A shaped cover is on screen: it moves while playing; a hover eases at 60 fps.
-    pub fn use_shape(&mut self, hover: bool) {
-        if self.playing {
-            self.want = true;
-        }
-        if hover {
-            let target = if self.bar_hover { 1.0 } else { 0.0 };
-            if (self.bar_hover_t - target).abs() > 1e-3 {
-                self.want = true;
-                self.fast = true;
-            }
-        }
-    }
-
-    /// A wavy seek bar is on screen: its phase moves, and frames keep coming, only
-    /// while playing and not being dragged.
+    /// A wavy seek bar is on screen: its phase moves only while playing and not
+    /// being dragged.
     pub fn use_wavy(&mut self, dragging: bool) {
         if self.playing && !dragging {
             self.wavy_run = true;
@@ -247,10 +270,38 @@ impl CoverFx {
         }
     }
 
-    /// An easing UI transition is running (needs ~60 fps until it settles).
+    /// An easing UI transition is running (frames at the active rate until it settles).
     pub fn use_transition(&mut self) {
-        self.want = true;
-        self.fast = true;
+        self.active = true;
+    }
+
+    /// A seek bar's shown position and knob growth this frame (app.js:2399-2405):
+    /// the position follows the target at `dt·45` (`dt·32` while dragging), the
+    /// knob grows at `dt·20` while hovered or held. The knob snaps the last 2 % so
+    /// the hover change is over within 200 ms.
+    pub fn seek_step(&mut self, key: &'static str, target: f32, dragging: bool, hot: bool) -> (f32, f32) {
+        let dt = self.dt;
+        let s = self.seek.entry(key).or_default();
+        let shown = match s.shown {
+            Some(v) => {
+                let n = v + (target - v) * (dt * if dragging { 32.0 } else { 45.0 }).min(1.0);
+                if (n - target).abs() < 0.001 { target } else { n }
+            }
+            None => target,
+        };
+        let kt = if hot { 1.0 } else { 0.0 };
+        let mut knob = s.knob + (kt - s.knob) * (dt * 20.0).min(1.0);
+        if (knob - kt).abs() < 0.02 {
+            knob = kt;
+        }
+        *s = SeekAnim { shown: Some(shown), knob };
+        if knob != kt || dragging {
+            self.active = true;
+        } else if shown != target || self.playing {
+            // Playback moves the bar: Tauri redraws it at 30 fps while playing.
+            self.want = true;
+        }
+        (shown, knob)
     }
 
     /// Move the My Wave coverflow toward `target` (the focused card) and ease the
@@ -288,57 +339,25 @@ impl CoverFx {
         crate::motion::ease(self.wave_hover_t)
     }
 
-    pub fn hover_t(&self) -> f32 {
-        crate::motion::ease(self.bar_hover_t)
-    }
 }
 
-/// What a shaped cover draws around itself.
-#[derive(Clone, Copy)]
-pub enum Ring {
-    /// Player bar: dotted rest, solid played arc (0..1), pushed out by the audio.
-    Progress(f32),
-    /// Now playing: a full audio wave line.
-    Wave,
-}
-
-/// Everything the paint closure of a shaped cover needs.
-struct ShapePaint {
-    a: &'static [f32],
-    b: &'static [f32],
-    e: f32,
-    rot: f32,
-    /// Shape diameter in window pixels (before hover growth).
-    size: f32,
-    hover: f32,
-    lift: f32,
-    ring: Option<Ring>,
-    /// Audio push of the ring, window pixels.
-    amp: f32,
-    levels: [f32; BINS],
-    phase: f32,
-    fill: Hsla,
-    accent: Hsla,
-    rest: Hsla,
-}
+/// Player-bar cover geometry (app.js:2471 `COVER_PX`, `COVER_CANVAS`, `RING_GAP`,
+/// `RING_W`): a 70 px shape on a 120 px canvas centred on the 72 px slot (style.css:338-348).
+pub const COVER_PX: f32 = 70.0;
+pub const COVER_CANVAS: f32 = 120.0;
+pub const COVER_SLOT: f32 = 72.0;
+const RING_GAP: f32 = 5.0;
+const RING_W: f32 = 2.4;
+/// Hover: the shape grows by 16 % and lifts 4 px (app.js:2523-2525).
+const HOVER_GROW: f32 = 0.16;
+const HOVER_LIFT: f32 = 4.0;
+/// Drop shadow `#00000048`, blur 10 → 18 and offset 4 → 8 on hover (app.js:2547-2550).
+const SHADOW_ALPHA: f32 = 0x48 as f32 / 255.0;
+/// Right-panel shaped cover: `width: min(100%, 264px)` (nowplaying.css:38).
+pub const NP_COVER_MAX: f32 = 264.0;
 
 fn pt(x: f32, y: f32) -> Point<Pixels> {
     point(gpui_kit::px(x), gpui_kit::px(y))
-}
-
-fn fill_poly(window: &mut Window, poly: &[(f32, f32)], dx: f32, dy: f32, color: Hsla) {
-    let mut p = PathBuilder::fill();
-    for (i, &(x, y)) in poly.iter().enumerate() {
-        if i == 0 {
-            p.move_to(pt(x + dx, y + dy));
-        } else {
-            p.line_to(pt(x + dx, y + dy));
-        }
-    }
-    p.close();
-    if let Ok(path) = p.build() {
-        window.paint_path(path, color);
-    }
 }
 
 pub(super) fn stroke_line(window: &mut Window, pts: &[(f32, f32)], width: f32, closed: bool, color: Hsla) {
@@ -366,100 +385,37 @@ pub(super) fn stroke_line(window: &mut Window, pts: &[(f32, f32)], width: f32, c
     }
 }
 
-fn dot(window: &mut Window, x: f32, y: f32, r: f32, color: Hsla) {
-    window.paint_quad(
-        fill(Bounds::new(pt(x - r, y - r), size(gpui_kit::px(2.0 * r), gpui_kit::px(2.0 * r))), color)
-            .corner_radii(gpui_kit::px(r)),
-    );
+/// A theme colour for the sprite painter.
+fn rgba(h: Hsla) -> sprite::Rgba {
+    let c = Rgba::from(h);
+    sprite::Rgba { r: c.r, g: c.g, b: c.b, a: c.a }
 }
 
-/// Paint `img` cut to `poly`: one strip per device-pixel row (GPUI clips to rectangles only).
-fn paint_clipped(window: &mut Window, poly: &[(f32, f32)], img: Arc<RenderImage>, image_bounds: Bounds<Pixels>) {
-    let sf = window.scale_factor().max(0.5);
-    let (mut y0, mut y1) = (f32::MAX, f32::MIN);
-    for &(_, y) in poly {
-        y0 = y0.min(y);
-        y1 = y1.max(y);
+/// A cache key over the values a frame depends on.
+fn key_of(parts: &[f32]) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for p in parts {
+        p.to_bits().hash(&mut h);
     }
-    let (r0, r1) = ((y0 * sf).floor() as i64, (y1 * sf).ceil() as i64);
-    let h = 1.0 / sf;
-    for row in r0..r1 {
-        let y = row as f32 / sf;
-        for (a, b) in shapes::spans(poly, y + h / 2.0) {
-            let bounds = Bounds::new(pt(a, y), size(gpui_kit::px(b - a), gpui_kit::px(h)));
-            let _ = window.paint_image(bounds, image_bounds, Corners::default(), img.clone(), 0, false);
-        }
-    }
+    h.finish()
 }
 
-impl ShapePaint {
-    fn paint(&self, b: Bounds<Pixels>, img: Option<Arc<RenderImage>>, window: &mut Window) {
-        let k = scale();
-        let cx = f32::from(b.origin.x) + f32::from(b.size.width) / 2.0;
-        let cy = f32::from(b.origin.y) + f32::from(b.size.height) / 2.0 - self.lift;
-        let grown = self.size * (1.0 + self.hover * 0.16);
-        let r = grown / 2.0 * 1.02;
-        let n = if grown > 160.0 { 360 } else { 240 };
-        let poly = shapes::outline(self.a, self.b, self.e, cx, cy, r, self.rot, n);
+fn hsla_key(c: Hsla) -> [f32; 4] {
+    [c.h, c.s, c.l, c.a]
+}
 
-        // Soft drop shadow (riff: #00000048, blur 10, y 4; bigger on hover).
-        let sh = (4.0 + 4.0 * self.hover) * k * (self.size / 70.0).clamp(0.6, 2.5);
-        let wide = shapes::outline(self.a, self.b, self.e, cx, cy, r + sh * 0.6, self.rot, n);
-        fill_poly(window, &wide, 0.0, sh * 1.2, ca(0x00000014));
-        fill_poly(window, &poly, 0.0, sh, ca(0x00000030));
-        fill_poly(window, &poly, 0.0, 0.0, self.fill);
-
-        if let Some(img) = img {
-            let isz = img.size(0);
-            let (iw, ih) = (isz.width.0.max(1) as f32, isz.height.0.max(1) as f32);
-            // Cover-fit a square a touch bigger than the shape (riff draws it at 1.06).
-            let d = grown * 1.06;
-            let (w, h) = if iw >= ih { (d * iw / ih, d) } else { (d, d * ih / iw) };
-            let ib = Bounds::new(pt(cx - w / 2.0, cy - h / 2.0), size(gpui_kit::px(w), gpui_kit::px(h)));
-            paint_clipped(window, &poly, img, ib);
-        }
-        // Antialiased edge over the strips' steps.
-        stroke_line(window, &poly, 1.0, true, ca(0x0000002E));
-
-        let Some(ring) = self.ring else { return };
-        let gap = 5.0 * k;
-        let rw = 2.4 * k;
-        const STEPS: usize = 240;
-        let ring_pt = |s: usize| {
-            let phi = -PI / 2.0 + TAU * s as f32 / STEPS as f32;
-            let lvl = ring_level(&self.levels, phi);
-            let wv = self.amp * lvl * (0.65 + 0.35 * (10.0 * phi - self.phase).sin());
-            let rr = shapes::radius_at(self.a, self.b, self.e, phi - self.rot) * r + gap + rw / 2.0 + wv;
-            (cx + phi.cos() * rr, cy + phi.sin() * rr)
-        };
-        match ring {
-            Ring::Progress(p) => {
-                let p = p.clamp(0.0, 1.0);
-                let played = (p * STEPS as f32).round() as usize;
-                // Dotted rest: a dot every 5.5 px of arc (riff: dash 0.1 / 5.5, round caps).
-                let step = 5.5 * k;
-                let mut acc = 0.0;
-                let mut last = ring_pt(played);
-                for s in played + 1..=STEPS {
-                    let q = ring_pt(s);
-                    acc += ((q.0 - last.0).powi(2) + (q.1 - last.1).powi(2)).sqrt();
-                    last = q;
-                    if acc >= step {
-                        acc = 0.0;
-                        dot(window, q.0, q.1, rw / 2.0, self.rest);
-                    }
-                }
-                if p > 0.0 {
-                    let pts: Vec<(f32, f32)> = (0..=played.max(2)).map(ring_pt).collect();
-                    stroke_line(window, &pts, rw, false, self.accent);
-                }
+/// Paints a finished sprite into the element's bounds.
+fn sprite_el(img: Option<Arc<RenderImage>>, side: f32) -> Canvas<()> {
+    canvas(
+        |_, _, _| (),
+        move |b, _, window, _| {
+            if let Some(img) = img.clone() {
+                let _ = window.paint_image(b, b, Corners::default(), img, 0, false);
             }
-            Ring::Wave => {
-                let pts: Vec<(f32, f32)> = (0..STEPS).map(ring_pt).collect();
-                stroke_line(window, &pts, rw, true, self.accent);
-            }
-        }
-    }
+        },
+    )
+    .size(px(side))
+    .flex_none()
 }
 
 /// The resource a cover URL / path loads from (same as `widgets::image_source`, so
@@ -472,70 +428,207 @@ fn resource(src: &str) -> Resource {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Which {
-    Bar,
-    Np,
-}
-
 impl NoxxApp {
-    /// A cover clipped to the morphing shape, `shape` px across, centred in a
-    /// `box_size` square (the ring and its wave live in the margin).
-    pub fn shaped_cover(&mut self, which: Which, src: Option<&str>, shape: f32, box_size: f32, ring: Option<Ring>) -> AnyElement {
-        let k = scale();
-        let hover = if which == Which::Bar { self.fx.hover_t() } else { 0.0 };
-        self.fx.use_shape(which == Which::Bar);
-        if ring.is_some() {
-            self.fx.use_audio();
-        }
-        let m = if which == Which::Bar { &self.fx.bar } else { &self.fx.np };
-        let (a, b) = m.profiles();
-        let paint = ShapePaint {
-            a,
-            b,
-            e: m.e(),
-            rot: if which == Which::Bar { self.fx.rot } else { 0.0 },
-            size: shape * k,
-            hover,
-            lift: hover * 4.0 * k,
-            ring,
-            amp: if which == Which::Bar { 4.0 * k } else { (shape * 0.05).clamp(5.0, 18.0) * k },
-            levels: self.fx.levels,
-            phase: self.fx.phase,
-            fill: c(HOVER),
-            accent: c(ACCENT),
-            rest: c(TEXT).opacity(0.4),
+    /// The art of shaped cover `id`: the picture fetched for `fetch_px`, cropped and
+    /// scaled to `side` device px off the main thread, once per picture and size.
+    /// The previous art stays until the new one is ready (app.js:2499-2510).
+    fn sprite_art(&mut self, id: &'static str, src: Option<&str>, fetch_px: f32, side: u32, window: &mut Window, cx: &mut Context<Self>) -> Option<Arc<Art>> {
+        let Some(src) = src else {
+            let s = self.fx.sprites.entry(id).or_default();
+            s.art = None;
+            s.art_for = None;
+            s.pending = None;
+            return None;
         };
-        let src = src.map(|s| super::images::sized(s, shape * 1.06));
-        let images = self.images.clone();
-        canvas(
-            move |_, window, cx| {
-                let res = resource(src.as_deref()?);
-                images.update(cx, |c, cx| c.load(&res, window, cx)).and_then(|r| r.ok())
-            },
-            move |b, img, window, _| paint.paint(b, img, window),
-        )
-        .size(px(box_size))
-        .flex_none()
-        .into_any_element()
+        let want = (super::images::sized(src, fetch_px), side.max(1));
+        let s = self.fx.sprites.entry(id).or_default();
+        if s.art_for.as_ref() == Some(&want) || s.pending.as_ref() == Some(&want) {
+            return s.art.clone();
+        }
+        let current = s.art.clone();
+        let res = resource(&want.0);
+        let img = match self.images.update(cx, |c, cx| c.load(&res, window, cx)) {
+            Some(Ok(img)) => img,
+            Some(Err(_)) => {
+                let s = self.fx.sprites.entry(id).or_default();
+                s.art = None;
+                s.art_for = Some(want);
+                return None;
+            }
+            None => return current,
+        };
+        let isz = img.size(0);
+        let Some(bytes) = img.as_bytes(0).map(|b| b.to_vec()) else { return current };
+        let (w, h) = (isz.width.0.max(0) as u32, isz.height.0.max(0) as u32);
+        self.fx.sprites.entry(id).or_default().pending = Some(want.clone());
+        let side = want.1;
+        let task = cx.background_executor().spawn(async move { Art::from_bgra(w, h, &bytes, side) });
+        cx.spawn(async move |this, cx| {
+            let art = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let s = this.fx.sprites.entry(id).or_default();
+                if s.pending.as_ref() != Some(&want) {
+                    return;
+                }
+                s.pending = None;
+                s.art_for = Some(want);
+                s.art = art.map(Arc::new);
+                cx.notify();
+            });
+        })
+        .detach();
+        current
     }
 
-    /// The player-bar cover slot: the shaped cover with its progress ring when
-    /// "Shaped cover in the bottom bar" is on.
-    pub fn bar_cover(&mut self, src: Option<&str>, progress: f32, cx: &mut Context<Self>) -> AnyElement {
-        let el = self.shaped_cover(Which::Bar, src, 54.0, 78.0, Some(Ring::Progress(progress)));
-        // A 62 px slot; the ring's 78 px canvas spills over its margins.
+    /// Frame `key` of sprite `id`: the last image when nothing changed (a hold, a
+    /// pause), otherwise drawn now.
+    fn sprite_image(&mut self, id: &'static str, key: u64, scene: &sprite::Scene) -> Option<Arc<RenderImage>> {
+        let s = self.fx.sprites.entry(id).or_default();
+        let art = s.art.clone();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut h);
+        art.as_ref().map(|a| Arc::as_ptr(a) as usize).hash(&mut h);
+        let key = h.finish();
+        if s.key == key && s.img.is_some() {
+            return s.img.clone();
+        }
+        let img = sprite::render(scene, art.as_deref()).and_then(super::glow::render_image)?;
+        s.key = key;
+        let old = s.img.replace(img.clone());
+        self.fx.old.extend(old);
+        Some(img)
+    }
+
+    /// The player-bar cover slot with "Shaped cover in the bottom bar" on: the turning,
+    /// morphing shape with its shadow and progress ring (app.js:2513-2591), drawn on a
+    /// 120 px canvas that spills over the 72 px slot.
+    pub fn bar_cover(&mut self, src: Option<&str>, progress: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let k = scale();
+        let dev = k * window.scale_factor();
+        let (hover, easing) = self.fx.bar_hover_t.at(Instant::now());
+        if easing {
+            self.fx.active = true;
+        }
+        if self.fx.playing {
+            self.fx.want = true;
+        }
+        let size = COVER_PX * (1.0 + hover * HOVER_GROW);
+        // app.js:2502: art(url, COVER_PX * 1.25); drawn at most 70·1.16·1.06 across.
+        let art_side = (COVER_PX * (1.0 + HOVER_GROW) * 1.06 * dev).ceil() as u32;
+        self.sprite_art("bar", src, COVER_PX * 1.25, art_side, window, cx);
+        let (a, b) = self.fx.bar.profiles();
+        let e = self.fx.bar.e();
+        let progress = progress.clamp(0.0, 1.0);
+        let fill = c(HOVER); // --container-high (#222224 in the noxx theme, ui.md:269)
+        let accent = c(ACCENT); // --primary
+        let half = COVER_CANVAS / 2.0;
+        let scene = sprite::Scene {
+            side: (COVER_CANVAS * dev).round().max(1.0) as u32,
+            scale: dev,
+            a,
+            b,
+            e,
+            rot: self.fx.rot,
+            cx: half,
+            cy: half - hover * HOVER_LIFT,
+            radius: size / 2.0 * 1.02,
+            points: shapes::K,
+            fill: rgba(fill),
+            shadow: Some(sprite::Shadow {
+                color: sprite::Rgba { r: 0.0, g: 0.0, b: 0.0, a: SHADOW_ALPHA },
+                blur: 10.0 + hover * 8.0,
+                dy: 4.0 + hover * 4.0,
+            }),
+            art_d: (size * 1.06).ceil(),
+            ring: Some(sprite::Ring { progress, color: rgba(accent), gap: RING_GAP, width: RING_W }),
+        };
+        let [fh, fs, fl, fa] = hsla_key(fill);
+        let [ah, as_, al, aa] = hsla_key(accent);
+        let key = key_of(&[
+            self.fx.bar.from as f32,
+            self.fx.bar.to as f32,
+            e,
+            self.fx.rot,
+            hover,
+            (progress * sprite::RING_STEPS as f32).round(),
+            dev,
+            fh,
+            fs,
+            fl,
+            fa,
+            ah,
+            as_,
+            al,
+            aa,
+        ]);
+        let img = self.sprite_image("bar", key, &scene);
+        let off = -(COVER_CANVAS - COVER_SLOT) / 2.0;
         div()
             .id("pb-shape")
             .relative()
-            .size(px(62.0))
+            .size(px(COVER_SLOT))
             .flex_none()
-            .child(div().absolute().top(px(-8.0)).left(px(-8.0)).child(el))
+            .child(div().absolute().top(px(off)).left(px(off)).child(sprite_el(img, COVER_CANVAS)))
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.fx.bar_hover = *h;
+                let to = if *h { 1.0 } else { 0.0 };
+                this.fx.bar_hover_t.retarget(to, crate::motion::ui_ms(crate::motion::FADE_MS), Instant::now());
                 cx.notify();
             }))
             .into_any_element()
+    }
+
+    /// The now-playing shaped cover ("Now playing cover: Shaped"), `side` px across:
+    /// the art clipped to the morphing shape, no turn, ring or shadow
+    /// (nowplaying.js:229-269, nowplaying.css:37-39). `id` tells apart the places it
+    /// is shown, which share one timeline.
+    pub fn np_cover(&mut self, id: &'static str, src: Option<&str>, side: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let k = scale();
+        let dev = k * window.scale_factor();
+        let (motion_off, morph, keep) = {
+            let p = &self.state.read(cx).prefs;
+            (p.reduce_motion || p.perf_mode, p.cover_morph, p.cover_shape.map(usize::from))
+        };
+        self.fx.np_seen = true;
+        if morph {
+            let wanted = self.fx.playing && !motion_off;
+            match self.fx.np.step(Instant::now(), wanted, &mut self.fx.picker) {
+                NpNeed::Frames => self.fx.want = true,
+                NpNeed::At(t) => self.fx.wake = Some(self.fx.wake.map_or(t, |w| w.min(t))),
+                NpNeed::Nothing => {}
+            }
+        } else {
+            self.fx.np.pin(keep);
+        }
+        let art_side = (side * dev).ceil() as u32;
+        self.sprite_art(id, src, side, art_side, window, cx);
+        let (a, b) = self.fx.np.profiles();
+        let e = self.fx.np.e();
+        // .rp-art background: --container (style.css:219). It only shows while there
+        // is no art: under a picture it would fringe the anti-aliased edge.
+        let has_art = self.fx.sprites.get(id).is_some_and(|s| s.art.is_some());
+        let fill = if has_art { c(RAISED).opacity(0.0) } else { c(RAISED) };
+        let scene = sprite::Scene {
+            side: (side * dev).round().max(1.0) as u32,
+            scale: dev,
+            a,
+            b,
+            e,
+            rot: 0.0,
+            cx: side / 2.0,
+            cy: side / 2.0,
+            // nowplaying.js:239: r = profile / 160 · 0.5 of the box.
+            radius: side / 2.0,
+            points: shapes::K / 3,
+            fill: rgba(fill),
+            shadow: None,
+            art_d: side,
+            ring: None,
+        };
+        let [fh, fs, fl, fa] = hsla_key(fill);
+        let key = key_of(&[self.fx.np.from as f32, self.fx.np.to as f32, e, side, dev, fh, fs, fl, fa]);
+        let img = self.sprite_image(id, key, &scene);
+        sprite_el(img, side).into_any_element()
     }
 
     /// playbar.js wave visualizer: 12 bars in 60×24 (Settings › Show wave visualizer).
@@ -628,25 +721,43 @@ impl NoxxApp {
         )
     }
 
-    /// End of a frame: if anything asked for another, schedule exactly one.
+    /// End of a frame: if anything asked for another, schedule exactly one on the
+    /// next frame slot (app.js:2600-2622): at the active rate while a hover or drag
+    /// eases, at the playback rate while things play, or once when a hold ends.
     pub(super) fn schedule_fx(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for old in self.fx.old.drain(..) {
+        for old in self.fx.retired.drain(..) {
             let _ = window.drop_image(old);
         }
-        if !self.fx.want || self.fx.tick_pending {
+        self.fx.retired = std::mem::take(&mut self.fx.old);
+        let now = Instant::now();
+        let tier = if self.fx.active {
+            Some(FPS_ACTIVE)
+        } else if self.fx.want {
+            Some(FPS_PLAYING)
+        } else {
+            None
+        };
+        let at = match tier {
+            Some(fps) => {
+                let interval = crate::motion::loop_interval(window).max(Duration::from_nanos(1_000_000_000 / fps));
+                Some(crate::motion::next_slot(now, interval))
+            }
+            None => self.fx.wake,
+        };
+        let Some(at) = at else { return };
+        if self.fx.pending.is_some_and(|p| p <= at) {
             return;
         }
-        self.fx.tick_pending = true;
-        // Every loop runs at the "Animation frame rate" setting.
-        let dt = crate::motion::frame();
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(dt).await;
+        self.fx.pending = Some(at);
+        let this = cx.entity().downgrade();
+        crate::motion::at_frame(window, cx, at, move |_, cx| {
             let _ = this.update(cx, |this, cx| {
-                this.fx.tick_pending = false;
+                if this.fx.pending == Some(at) {
+                    this.fx.pending = None;
+                }
                 cx.notify();
             });
-        })
-        .detach();
+        });
     }
 
     /// My Wave's ambient light: the focused cover, shrunk, blurred and darkened once
@@ -715,8 +826,7 @@ pub fn blur_ambient(w: u32, h: u32, bgra: Vec<u8>) -> Option<(u32, u32, Vec<u8>)
 
 #[cfg(test)]
 mod tests {
-    use super::{BINS, bar_heights, blur_ambient, flow_at, ring_level, smooth_step, tv_heights};
-    use std::f32::consts::PI;
+    use super::{BINS, bar_heights, blur_ambient, flow_at, smooth_step, tv_heights};
 
     #[test]
     fn smoothing_follows_riffs_curve_at_30_fps() {
@@ -729,23 +839,6 @@ mod tests {
         let a = smooth_step(smooth_step(0.2, 0.6, 0.8, 1.0, 1.0 / 60.0), 0.6, 0.8, 1.0, 1.0 / 60.0);
         let b = smooth_step(0.2, 0.6, 0.8, 1.0, 1.0 / 30.0);
         assert!((a - b).abs() < 1e-4);
-    }
-
-    #[test]
-    fn ring_is_mirrored_with_bass_at_the_bottom() {
-        let mut l = [0.0; BINS];
-        l[0] = 1.0;
-        assert!((ring_level(&l, PI / 2.0) - 1.0).abs() < 1e-4, "bottom = bin 0");
-        assert!(ring_level(&l, -PI / 2.0) < 1e-4, "top = high bins");
-        for (i, v) in l.iter_mut().enumerate() {
-            *v = i as f32 / 63.0;
-        }
-        for phi in [0.3f32, 1.0, 2.0] {
-            // Left and right halves mirror each other.
-            let right = ring_level(&l, -PI / 2.0 + phi);
-            let left = ring_level(&l, -PI / 2.0 - phi);
-            assert!((right - left).abs() < 1e-4);
-        }
     }
 
     #[test]

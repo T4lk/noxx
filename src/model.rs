@@ -880,6 +880,17 @@ pub struct Prefs {
     /// Animation frame rate (GPUI-only, gpui-prefs.json).
     #[serde(default)]
     pub frame_rate: FrameRate,
+    /// Shaped covers morph between shapes (Tauri always does; GPUI-only switch).
+    #[serde(default = "yes")]
+    pub cover_morph: bool,
+    /// With morphing off: the shape kept (index into the shape list), or None to
+    /// stay on whichever shape is showing (GPUI-only).
+    #[serde(default)]
+    pub cover_shape: Option<u8>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for Prefs {
@@ -997,6 +1008,8 @@ impl Default for Prefs {
             global_keys: HashMap::new(),
             output_device: None,
             frame_rate: FrameRate::Display,
+            cover_morph: true,
+            cover_shape: None,
         }
     }
 }
