@@ -18,6 +18,26 @@ pub struct MixesBuilt {
     pub count: usize,
 }
 
+/// What happened to one item of an import (its index in the list sent to `imports.run`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ImportStep {
+    pub index: usize,
+    pub outcome: ImportOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum ImportOutcome {
+    /// Matched to a playable track (`source`: "soundcloud" | "youtube" | "ytmusic").
+    Found { title: String, artist: String, source: String },
+    /// Searched fine, nothing close enough.
+    NotFound,
+    /// Every search for it failed.
+    Failed { error: String },
+    /// Not searched (the import was stopped first).
+    Skipped,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MediaKey {
@@ -41,8 +61,10 @@ pub enum CoreEvent {
     AudioCacheChanged { count: usize, bytes: u64 },
     /// `download-progress` (throttled to one per 150 ms per job).
     DownloadProgress(downloads::JobView),
-    /// `import-progress`.
-    ImportProgress { job: String, done: usize, total: usize, matched: usize },
+    /// `import-progress`: one more item matched (or not). `step` says which and how.
+    ImportProgress { job: String, done: usize, total: usize, matched: usize, step: Option<ImportStep> },
+    /// Reading a long remote list page by page (`imports.fetch` with a `job`).
+    ImportReading { job: String, read: usize, total: usize },
     /// `localfiles-changed`.
     LocalFilesChanged { count: usize },
     /// `mixes:updated`: a rebuild finished (or failed).

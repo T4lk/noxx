@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use regex::Regex;
 use serde_json::{json, Value};
 
-use super::{http, Item, Remote, UA};
+use super::{http, Item, ReadProgress, Remote, UA};
 
 pub const REDIRECT_PORT: u16 = 43827;
 pub const REDIRECT_URI: &str = "http://127.0.0.1:43827/callback";
@@ -39,10 +39,25 @@ fn s(v: &Value) -> String {
     v.as_str().unwrap_or("").trim().to_string()
 }
 
-/// Public playlist/album/track. Uses the Web API when an account is connected, otherwise
-/// the embed page (name, cover; playlists stop at 100 tracks there) and, for longer
-/// playlists, the web player's guest API for the rest.
-pub async fn fetch(data_dir: &Path, kind: &str, id: &str) -> Result<Remote, String> {
+/// Public playlist/album/track, and the signed-in user's own (private) playlists.
+///
+/// Playlists are read whole, page by page, in this order:
+/// 1. signed in to Spotify in noxx (`sp_dc`, the session Liked songs use): the web player's
+///    `fetchPlaylistContents` as the user, so private and collaborative lists work too;
+/// 2. a connected developer app (PKCE): the Web API;
+/// 3. anonymous: the same web-player query with a guest token.
+///
+/// The embed page (first 100 tracks only) is just a fallback for name and cover, or for the
+/// tracks when every way above failed, and then the result says it is partial.
+pub async fn fetch(data_dir: &Path, kind: &str, id: &str, progress: ReadProgress<'_>) -> Result<Remote, String> {
+    if kind == "playlist" {
+        if let Some(sp_dc) = web::sp_dc(data_dir) {
+            match signed_in_playlist(&sp_dc, id, progress).await {
+                Ok(r) => return Ok(r),
+                Err(e) => eprintln!("[imports] spotify playlist {id} as the signed-in user: {e}"),
+            }
+        }
+    }
     if Auth::connected(data_dir) {
         match web_fetch(data_dir, kind, id).await {
             Ok(r) if !r.tracks.is_empty() => return Ok(r),
@@ -53,37 +68,55 @@ pub async fn fetch(data_dir: &Path, kind: &str, id: &str) -> Result<Remote, Stri
     if kind != "playlist" {
         return embed(kind, id).await;
     }
-    // The embed's "first 100" can hold fewer songs (local files are dropped), so its count
-    // can't tell whether the list is cut: always ask the guest API too, at the same time.
-    let (page, full) = tokio::join!(embed(kind, id), guest::playlist(id));
+    let (page, full) = tokio::join!(embed(kind, id), guest::playlist(None, id, progress));
     match page {
         Ok(r) => Ok(whole(r, full, id)),
         // Embed blocked or changed: the guest API alone still gives the tracks.
         Err(e) => {
-            let base = Remote { name: "Spotify playlist".into(), cover: String::new(), source: "spotify", total: 0, partial: true, note: String::new(), tracks: Vec::new() };
+            let base = Remote { name: "Spotify playlist".into(), cover: String::new(), source: "spotify", total: 0, partial: true, note: String::new(), tracks: Vec::new(), skipped: Vec::new() };
             let r = whole(base, full, id);
             if r.tracks.is_empty() { Err(e) } else { Ok(r) }
         }
     }
 }
 
-/// Replaces the embed's first 100 tracks with the whole playlist when the guest API answered.
-fn whole(mut r: Remote, full: Result<(Vec<Item>, usize), String>, id: &str) -> Remote {
-    match full {
-        Ok((tracks, total)) if tracks.len() >= r.tracks.len() && !tracks.is_empty() => {
-            r.partial = tracks.len() < total;
-            r.note = if r.partial {
-                format!("Spotify returned {} of {} tracks. Connect Spotify in Settings → Integrations to import the rest.", tracks.len(), total)
-            } else {
-                String::new()
-            };
-            r.total = total.max(tracks.len());
-            r.tracks = tracks;
-        }
-        Ok(_) => {}
-        Err(e) => eprintln!("[imports] spotify guest {id}: {e}"),
+/// A playlist read as the signed-in user, with its name and cover (embed page for public
+/// lists, the `fetchPlaylist` query for private ones).
+async fn signed_in_playlist(sp_dc: &str, id: &str, progress: ReadProgress<'_>) -> Result<Remote, String> {
+    let (page, full) = tokio::join!(embed("playlist", id), guest::playlist(Some(sp_dc), id, progress));
+    let w = full?;
+    if w.items.is_empty() {
+        return Err("no importable tracks".into());
     }
-    r
+    let (name, cover) = match page {
+        Ok(r) => (r.name, r.cover),
+        Err(_) => guest::playlist_meta(sp_dc, id).await.unwrap_or_default(),
+    };
+    Ok(from_walk(if name.is_empty() { "Spotify playlist".into() } else { name }, cover, w))
+}
+
+/// A whole-list read as a [`Remote`]. Unimportable entries are listed as skipped, not missing.
+fn from_walk(name: String, cover: String, w: guest::Walked) -> Remote {
+    let importable = w.total.saturating_sub(w.skipped.len());
+    let partial = w.error.is_some() || w.items.len() < importable;
+    let note = match &w.error {
+        Some(_) => format!("Spotify stopped answering after {} of {} tracks. Try the import again later to get the rest.", w.read, w.total),
+        None if partial => format!("Spotify returned {} of {} tracks.", w.items.len(), importable),
+        None => String::new(),
+    };
+    Remote { name, cover, source: "spotify", total: importable.max(w.items.len()), partial, note, tracks: w.items, skipped: w.skipped }
+}
+
+/// Replaces the embed's first 100 tracks with the whole playlist when the guest API answered.
+fn whole(r: Remote, full: Result<guest::Walked, String>, id: &str) -> Remote {
+    match full {
+        Ok(w) if w.items.len() >= r.tracks.len() && !w.items.is_empty() => from_walk(r.name, r.cover, w),
+        Ok(_) => r,
+        Err(e) => {
+            eprintln!("[imports] spotify guest {id}: {e}");
+            r
+        }
+    }
 }
 
 pub async fn embed(kind: &str, id: &str) -> Result<Remote, String> {
@@ -164,11 +197,12 @@ pub fn parse_embed(kind: &str, body: &str) -> Result<Remote, String> {
         total,
         partial,
         note: if partial {
-            "Without an account Spotify only shows the first 100 tracks. Connect Spotify in Settings → Integrations to import the whole playlist.".into()
+            "Spotify only showed the first 100 tracks. Sign in to Spotify in Settings → Integrations and import again to get the whole playlist.".into()
         } else {
             String::new()
         },
         tracks,
+        skipped: Vec::new(),
     })
 }
 
@@ -483,7 +517,7 @@ async fn web_fetch(dir: &Path, kind: &str, id: &str) -> Result<Remote, String> {
         _ => playlist_items(dir, id, "playlist").await.map_err(|e| e.1)?,
     };
     let cover = meta["images"][0]["url"].as_str().or(meta["album"]["images"][0]["url"].as_str()).unwrap_or("").to_string();
-    Ok(Remote { name: s(&meta["name"]), cover, source: "spotify", total: tracks.len(), partial: false, note: String::new(), tracks })
+    Ok(Remote { name: s(&meta["name"]), cover, source: "spotify", total: tracks.len(), partial: false, note: String::new(), tracks, skipped: Vec::new() })
 }
 
 /// The connected user's liked songs and playlists.
@@ -536,7 +570,7 @@ mod tests {
     #[ignore = "network"]
     async fn live_whole_playlist_without_account() {
         let dir = std::env::temp_dir().join("noxx-spotify-guest-test");
-        let r = fetch(&dir, "playlist", "6yPiKpy7evrwvZodByKvM9").await.expect("fetch");
+        let r = fetch(&dir, "playlist", "6yPiKpy7evrwvZodByKvM9", &|_, _| {}).await.expect("fetch");
         println!("'{}': {} tracks, total {}, partial={}, cover={}, note='{}'", r.name, r.tracks.len(), r.total, r.partial, !r.cover.is_empty(), r.note);
         assert!(r.tracks.len() > 100 && !r.partial);
     }

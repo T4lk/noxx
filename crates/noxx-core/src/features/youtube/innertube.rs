@@ -176,6 +176,21 @@ pub fn continuation(v: &Value) -> Option<String> {
     found.first().and_then(|c| c["continuation"].as_str()).map(String::from)
 }
 
+/// A YouTube Music playlist page's title (the header of the first browse answer).
+pub fn playlist_title(v: &Value) -> Option<String> {
+    for key in ["musicResponsiveHeaderRenderer", "musicDetailHeaderRenderer", "musicEditablePlaylistDetailHeaderRenderer", "musicImmersiveHeaderRenderer"] {
+        let mut found = Vec::new();
+        collect(v, key, &mut found);
+        for h in found {
+            let runs = h["title"]["runs"].as_array().or_else(|| h["header"]["musicResponsiveHeaderRenderer"]["title"]["runs"].as_array());
+            if let Some(t) = runs.map(|r| r.iter().filter_map(|x| x["text"].as_str()).collect::<String>()).filter(|t| !t.trim().is_empty()) {
+                return Some(t.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
 pub fn yt_thumb(id: &str) -> String {
     format!("https://i.ytimg.com/vi/{id}/hq720.jpg")
 }
@@ -456,6 +471,15 @@ pub fn expire_of(url: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playlist_title_from_the_header() {
+        let v = json!({ "contents": { "twoColumnBrowseResultsRenderer": { "tabs": [{ "tabRenderer": { "content": { "sectionListRenderer": { "contents": [
+            { "musicResponsiveHeaderRenderer": { "title": { "runs": [{ "text": "Road " }, { "text": "Trip" }] } } }
+        ] } } } }] } } });
+        assert_eq!(playlist_title(&v).as_deref(), Some("Road Trip"));
+        assert_eq!(playlist_title(&json!({})), None);
+    }
 
     #[test]
     fn youtube_durations_and_ids() {

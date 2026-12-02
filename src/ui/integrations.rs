@@ -5,6 +5,7 @@
 use super::settings::{Act, Ctl, Ctls};
 use super::widgets::{Kind, avatar};
 use super::{Cmd, ModalKind, NoxxApp};
+use crate::imports::{ImportPhase, ImportSource};
 use crate::integrations::{DiscordConfig, DiscordField, SpotifyState, ago};
 #[allow(unused_imports)]
 use crate::theme::{px, rx, tx};
@@ -73,10 +74,12 @@ impl NoxxApp {
         } else {
             sp.text()
         };
+        // Liked songs import through the import dialog (its progress shows there).
+        let likes_running = self.state.read(cx).import.as_ref().is_some_and(|j| j.running() && j.source == Some(ImportSource::SpotifyLikes));
         let control = if sp.signed_in() {
             let import = self
-                .button("sp-likes", Some(IconName::Heart), Some(if it.importing_likes { "Importing…" } else { "Import Liked songs" }.into()), Kind::Accent, 32.0, cx)
-                .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.import_spotify_likes(cx))));
+                .button("sp-likes", Some(IconName::Heart), Some(if likes_running { "Importing…" } else { "Import Liked songs" }.into()), Kind::Accent, 32.0, cx)
+                .on_click(cx.listener(|this, _, w, cx| this.run(Cmd::ImportFrom(ImportSource::SpotifyLikes), w, cx)));
             let out = self
                 .button("sp-out", Some(IconName::LogOut), Some("Sign out".into()), Kind::OnRaised, 32.0, cx)
                 .on_click(cx.listener(|this, _, w, cx| this.open_modal(ModalKind::SpotifySignOut, w, cx)));
@@ -180,11 +183,22 @@ impl NoxxApp {
         Ctl::right(self.text_field(&input, 220.0, invalid, window, cx))
     }
 
-    fn import_ctl(&mut self, key: &str, cx: &mut Context<Self>) -> Ctl {
+    /// An import row's button: opens the import dialog on `src`. While a job
+    /// from that source runs, the row says how far it got and the button shows
+    /// the progress.
+    fn import_ctl(&mut self, key: &str, src: ImportSource, cx: &mut Context<Self>) -> Ctl {
+        let busy = self.state.read(cx).import.as_ref().filter(|j| j.running() && j.source == Some(src)).map(|j| match &j.phase {
+            ImportPhase::Matching => format!("Importing: matched {} of {}", j.matched, j.searchable()),
+            _ => "Importing: reading the playlist…".to_string(),
+        });
         let b = self
-            .button(key.to_string(), None, Some("Import".into()), Kind::Accent, 32.0, cx)
-            .on_click(cx.listener(|this, _, w, cx| this.run(Cmd::ImportPlaylist, w, cx)));
-        Ctl::right(b)
+            .button(key.to_string(), None, Some(if busy.is_some() { "Show" } else { "Import" }.into()), Kind::Accent, 32.0, cx)
+            .on_click(cx.listener(move |this, _, w, cx| this.run(Cmd::ImportFrom(src), w, cx)));
+        let ctl = Ctl::right(b);
+        match busy {
+            Some(line) => ctl.desc(line),
+            None => ctl,
+        }
     }
 
     pub(super) fn integrations_ctls(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Ctls {
@@ -228,14 +242,19 @@ impl NoxxApp {
                 Some(s) if s.app_connected => Some("Developer app connected: playlists import in full, plus your liked songs".to_string()),
                 _ => None,
             };
-            let mut c = self.import_ctl("imp-spotify", cx);
-            if let Some(d) = sp_desc {
+            let mut c = self.import_ctl("imp-spotify", ImportSource::Spotify, cx);
+            if let (Some(d), None) = (sp_desc, &c.desc) {
                 c = c.desc(d);
             }
             m.insert("imp-spotify", c);
         }
-        for key in ["imp-youtube", "imp-ytmusic", "imp-soundcloud", "imp-apple"] {
-            let c = self.import_ctl(key, cx);
+        for (key, src) in [
+            ("imp-youtube", ImportSource::YouTube),
+            ("imp-ytmusic", ImportSource::YouTubeMusic),
+            ("imp-soundcloud", ImportSource::SoundCloud),
+            ("imp-apple", ImportSource::Apple),
+        ] {
+            let c = self.import_ctl(key, src, cx);
             m.insert(key, c);
         }
         m

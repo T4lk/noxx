@@ -40,6 +40,18 @@ pub enum BackendEvent {
     MixesChanged,
     /// Discord Rich Presence connected, dropped or shows another song.
     Discord(crate::integrations::DiscordInfo),
+    /// An import read `read` of `total` entries of a long list (0 = unknown).
+    ImportReading { job: String, read: usize, total: usize },
+    /// An import looked up one more song (`index` into the list being matched).
+    ImportStep {
+        job: String,
+        done: usize,
+        #[allow(dead_code)]
+        total: usize,
+        matched: usize,
+        index: usize,
+        status: crate::imports::RowStatus,
+    },
 }
 
 /// What the views need from the rest of noxx. Queries return futures;
@@ -86,7 +98,13 @@ pub trait Backend: 'static {
     fn remove_from_playlist(&self, playlist_id: String, track_key: String) -> Fut<()>;
     fn rename_playlist(&self, playlist_id: String, name: String) -> Fut<()>;
     fn delete_playlist(&self, playlist_id: String) -> Fut<()>;
-    fn import_playlist(&self, url: String) -> Fut<PlaylistCard>;
+    /// Reads a list to import (`job` tags its `ImportReading` events).
+    fn import_fetch(&self, job: String, link: crate::imports::ImportLink) -> Fut<crate::imports::ImportPreview>;
+    /// Matches the list `import_fetch` read for `job` and saves it (a new playlist called
+    /// `name`, or into `target`), reporting each song with `ImportStep`.
+    fn import_run(&self, job: String, name: String, target: Option<String>, prefer: String) -> Fut<crate::imports::ImportResult>;
+    /// Stops `import_run` for `job` (its result then says `cancelled`).
+    fn import_cancel(&self, job: String);
     fn download(&self, tracks: Vec<TrackRow>) -> Fut<()>;
     fn follow(&self, artist_id: String, on: bool) -> Fut<bool>;
     fn clear_history(&self) -> Fut<()>;
@@ -141,10 +159,6 @@ pub trait Backend: 'static {
         Box::pin(async { Err(anyhow::anyhow!("Spotify isn't available")) })
     }
     fn spotify_sign_out(&self) -> Fut<crate::integrations::SpotifyInfo> {
-        Box::pin(async { Err(anyhow::anyhow!("Spotify isn't available")) })
-    }
-    /// The Spotify account's Liked songs, matched and saved as a new playlist.
-    fn import_spotify_likes(&self) -> Fut<PlaylistCard> {
         Box::pin(async { Err(anyhow::anyhow!("Spotify isn't available")) })
     }
     /// Reads the SoundCloud likes now.
@@ -237,6 +251,13 @@ pub struct AppState {
     /// A running preset blend (dropping it stops it) and where it has got to.
     sound_tween: Option<Task<()>>,
     sound_now: Option<SoundPrefs>,
+    /// The playlist import running or just finished (`crate::imports`).
+    pub import: Option<crate::imports::ImportJob>,
+    pub(crate) import_seq: u64,
+    /// The import dialog is open (a finished import toasts only when it isn't).
+    pub import_visible: bool,
+    pub(crate) import_painted: Instant,
+    pub(crate) import_paint_due: bool,
     /// Cache, yt-dlp, update and output device info for Settings.
     pub sys: crate::prefs_bridge::SysInfo,
     /// Spotify, Discord and likes-sync state for Settings > Integrations.
@@ -284,6 +305,11 @@ impl AppState {
             sleep: None,
             sound_tween: None,
             sound_now: None,
+            import: None,
+            import_seq: 0,
+            import_visible: false,
+            import_painted: Instant::now(),
+            import_paint_due: false,
             sys: Default::default(),
             integrations: Default::default(),
             session_pending,
@@ -798,18 +824,6 @@ impl AppState {
         self.run(f, cx, |s, _, cx| s.toast("Playlist deleted", cx));
     }
 
-    pub fn import_playlist(&mut self, url: String, cx: &mut Context<Self>) {
-        self.toast("Importing…", cx);
-        let f = self.backend.import_playlist(url);
-        self.run(f, cx, |s, card, cx| {
-            s.toast(format!("Imported “{}” · {} songs", card.title, card.track_count), cx);
-            if let Load::Ready(lib) = &mut s.library {
-                lib.local_playlists.insert(0, card);
-            }
-            cx.notify();
-        });
-    }
-
     pub fn download(&mut self, tracks: Vec<TrackRow>, cx: &mut Context<Self>) {
         let n = tracks.len();
         let f = self.backend.download(tracks);
@@ -890,7 +904,7 @@ impl AppState {
         f(&mut self.prefs);
         if self.prefs.sound != before {
             let preset = self.prefs.sound.preset != before.preset;
-            if preset && self.prefs.sound.smooth_presets {
+            if preset && !self.prefs.sound.preset.is_empty() && self.prefs.sound.smooth_presets {
                 self.blend_sound(before, cx);
             } else {
                 self.sound_tween = None;
@@ -1376,6 +1390,7 @@ impl AppState {
                 self.load_discover(cx);
             }
             BackendEvent::Discord(d) => self.on_discord(d, cx),
+            ev @ (BackendEvent::ImportReading { .. } | BackendEvent::ImportStep { .. }) => self.on_import_event(ev, cx),
         }
     }
 }

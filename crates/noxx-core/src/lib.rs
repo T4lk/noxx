@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 pub use api::*;
-pub use events::{CoreEvent, EventBus, MediaKey, MixesBuilt};
+pub use events::{CoreEvent, EventBus, ImportOutcome, ImportStep, MediaKey, MixesBuilt};
 pub use features::discord::{Config as DiscordConfig, Presence as DiscordPresence, Status as DiscordStatus};
 pub use features::downloads::JobView;
 pub use library::{LibraryData, LocalPlaylist, SyncResult};

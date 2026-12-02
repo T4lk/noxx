@@ -13,6 +13,7 @@ mod detail;
 mod discover;
 pub mod glow;
 mod home;
+mod import_dialog;
 pub mod images;
 mod integrations;
 mod library;
@@ -160,6 +161,10 @@ pub enum Cmd {
     Sleep(Option<u32>),
     SleepEnd,
     ImportPlaylist,
+    /// The import dialog with a source picked (SpotifyLikes starts at once).
+    ImportFrom(crate::imports::ImportSource),
+    /// "Import into" in the import dialog (None: a new playlist).
+    ImportTarget(Option<(String, String)>),
     SignIn,
     SignOut,
     Search(String),
@@ -194,6 +199,12 @@ pub struct NoxxApp {
     next_fold: Option<(bool, Instant, u64)>,
     search: Entity<InputState>,
     modal_input: Entity<InputState>,
+    /// The sound panel's preset name field.
+    preset_input: Entity<InputState>,
+    /// The import dialog's link field.
+    import_input: Entity<InputState>,
+    sound_panel: sound::SoundPanel,
+    import_dialog: import_dialog::ImportDialog,
     search_open: bool,
     menu: Option<Menu>,
     menu_seq: u64,
@@ -240,6 +251,8 @@ impl NoxxApp {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("What do you want to play?"));
         let modal_input = cx.new(|cx| InputState::new(window, cx));
+        let preset_input = cx.new(|cx| InputState::new(window, cx));
+        let import_input = cx.new(|cx| InputState::new(window, cx));
         let subs = vec![
             cx.observe(&state, |_, _, cx| cx.notify()),
             // The mesh float parks while the window is in the background (glow.rs).
@@ -283,6 +296,19 @@ impl NoxxApp {
                     this.confirm_modal(window, cx);
                 }
             }),
+            cx.subscribe_in(&preset_input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = ev {
+                    this.finish_naming(window, cx);
+                }
+            }),
+            cx.subscribe_in(&import_input, window, |this: &mut Self, s, ev: &InputEvent, window, cx| match ev {
+                InputEvent::PressEnter { .. } => this.submit_import(window, cx),
+                InputEvent::Change => {
+                    this.import_dialog.text = s.read(cx).value().to_string();
+                    cx.notify();
+                }
+                _ => {}
+            }),
         ];
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -303,6 +329,10 @@ impl NoxxApp {
             next_fold: None,
             search,
             modal_input,
+            preset_input,
+            import_input,
+            sound_panel: Default::default(),
+            import_dialog: Default::default(),
             search_open: false,
             menu: None,
             menu_seq: 0,
@@ -389,6 +419,10 @@ impl NoxxApp {
                 "lyrics" => self.set_right(RightMode::Lyrics, cx),
                 "queue" => self.set_right(RightMode::Queue, cx),
                 "tv" => self.set_tv(true, window, cx),
+                "sound" => {
+                    let tab = sound::TABS.iter().find(|t| t.1.to_lowercase().starts_with(&arg.to_lowercase())).map(|t| t.0);
+                    self.open_sound_panel(tab.filter(|_| !arg.is_empty()), cx)
+                }
                 "settings" => {
                     let tab = settings::TABS
                         .iter()
@@ -398,7 +432,7 @@ impl NoxxApp {
                     self.go(Route::Settings(tab), cx)
                 }
                 "modal" => match arg {
-                    "import" => self.open_modal(ModalKind::ImportPlaylist, window, cx),
+                    "import" => self.open_import(None, window, cx),
                     "shortcuts" => self.open_modal(ModalKind::Shortcuts, window, cx),
                     _ => self.open_modal(ModalKind::CreatePlaylist(None), window, cx),
                 },
@@ -570,7 +604,12 @@ impl NoxxApp {
                 st.update(cx, |s, cx| s.add_to_playlist(&id, &name, &track, cx))
             }
             Cmd::NewPlaylist(t) => self.open_modal(ModalKind::CreatePlaylist(t), window, cx),
-            Cmd::ImportPlaylist => self.open_modal(ModalKind::ImportPlaylist, window, cx),
+            Cmd::ImportPlaylist => self.open_import(None, window, cx),
+            Cmd::ImportFrom(src) => self.open_import(Some(src), window, cx),
+            Cmd::ImportTarget(t) => {
+                self.import_dialog.target = t;
+                cx.notify();
+            }
             Cmd::StartRadio(t) => st.update(cx, |s, cx| s.start_radio(t, cx)),
             Cmd::GoArtist(t) => {
                 // SoundCloud uploaders open by id; YouTube channels, local files and the
@@ -899,6 +938,13 @@ impl NoxxApp {
             self.menu = None;
         } else if self.modal.is_some() {
             self.close_modal(window, cx);
+        } else if self.import_dialog.open {
+            self.close_import(window, cx);
+        } else if self.sound_panel.naming.is_some() {
+            self.sound_panel.naming = None;
+            window.focus(&self.focus, cx);
+        } else if self.sound_panel.open && !self.sound_panel.closing {
+            self.close_sound_panel(cx);
         } else if self.tv {
             self.set_tv(false, window, cx);
         } else if self.search.read(cx).focus_handle(cx).is_focused(window) {
@@ -1122,6 +1168,8 @@ impl Render for NoxxApp {
             .children(self.search_popup(lay, window, cx))
             .children(self.toasts_layer())
             .children(self.tv_layer(lay, dt, window, cx))
+            .children(self.sound_layer(window, cx))
+            .children(self.import_layer(window, cx))
             .children(self.menu_layer(window, cx))
             .children(self.modal_layer(window, cx))
             .map(|d| actions::on_actions(d, cx));

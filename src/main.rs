@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![recursion_limit = "256"]
 
 mod app_state;
 mod assets;
 mod core_backend;
 mod demo;
 mod http;
+mod imports;
 mod integrations;
 mod likes;
 mod lyrics;

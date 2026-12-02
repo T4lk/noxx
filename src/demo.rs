@@ -3,6 +3,7 @@
 
 use crate::app_state::{Backend, BackendEvent, Fut};
 use crate::model::*;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -215,6 +216,9 @@ struct Store {
     mixes_made: bool,
     following: Vec<String>,
     prefs: Prefs,
+    /// Lists read for an import, by job, and jobs asked to stop.
+    imports: HashMap<String, Vec<TrackRow>>,
+    import_cancel: HashSet<String>,
 }
 
 pub struct DemoBackend {
@@ -289,6 +293,8 @@ impl DemoBackend {
             mixes_made: false,
             following: Vec::new(),
             prefs: Prefs::default(),
+            imports: HashMap::new(),
+            import_cancel: HashSet::new(),
         }));
         spawn_clock(sim.clone(), tx.clone());
         DemoBackend {
@@ -885,28 +891,98 @@ impl Backend for DemoBackend {
         ok(())
     }
 
-    fn import_playlist(&self, url: String) -> Fut<PlaylistCard> {
-        if !url.starts_with("http") {
-            return Box::pin(async { Err(anyhow::anyhow!("That doesn't look like a playlist link")) });
+    fn import_fetch(&self, job: String, link: crate::imports::ImportLink) -> Fut<crate::imports::ImportPreview> {
+        use crate::imports::{ImportLink, ImportPreview, ImportSource, ImportTrack};
+        let (url, name) = match &link {
+            ImportLink::Url(u) => (u.clone(), None),
+            ImportLink::SpotifyLikes => ("spotify:likes".to_string(), Some("Liked songs (Spotify)".to_string())),
+        };
+        if name.is_none() && ImportSource::detect(&url).is_none() {
+            return Box::pin(async { Err(anyhow::anyhow!("Paste a Spotify, Apple Music, SoundCloud or YouTube link.")) });
         }
         let g = self.make();
         let n = hash(&url);
-        let tracks = g.tracks(n % 30_000 + 200_000, 24, Source::SoundCloud);
-        let card = PlaylistCard {
-            id: format!("local:imp{}", n % 10_000),
-            title: format!("Imported {}", WORDS_B[(n % 24) as usize]),
-            subtitle: format!("Playlist · {} songs", tracks.len()),
-            artwork: tracks[0].artwork.clone(),
-            track_count: tracks.len(),
-            kind: PlaylistKind::Local,
-            source: Source::Local,
+        let count = 40 + (n % 160) as usize;
+        let rows = g.tracks(n % 30_000 + 200_000, count, Source::SoundCloud);
+        let tx = self.tx.clone();
+        let total = rows.len() + 2;
+        let preview = ImportPreview {
+            name: name.unwrap_or_else(|| format!("Imported {}", WORDS_B[(n % 24) as usize])),
+            cover: rows[0].artwork.clone(),
+            source: ImportSource::detect(&url).map_or("Spotify", |s| s.label()).to_string(),
+            total: rows.len(),
+            partial: false,
+            note: String::new(),
+            tracks: rows.iter().map(|t| ImportTrack { title: t.title.clone(), artist: t.artist.clone(), duration: t.duration_ms / 1000 }).collect(),
+            skipped: vec![
+                (ImportTrack { title: "Voice memo".into(), artist: String::new(), duration: 0 }, "Local file on someone's computer".into()),
+                (ImportTrack { title: "Removed song".into(), artist: "Unknown".into(), duration: 0 }, "No longer on Spotify".into()),
+            ],
         };
-        self.store
-            .lock()
-            .unwrap()
-            .local_playlists
-            .insert(0, (card.clone(), tracks));
-        ok(card)
+        self.store.lock().unwrap().imports.insert(job.clone(), rows);
+        // Read in pages, like a long Spotify list (on a thread: the UI awaits the answer).
+        let (done_tx, done_rx) = flume::bounded(1);
+        std::thread::spawn(move || {
+            for read in (0..total).step_by(100).skip(1).chain(std::iter::once(total)) {
+                std::thread::sleep(Duration::from_millis(120));
+                let _ = tx.send(BackendEvent::ImportReading { job: job.clone(), read, total });
+            }
+            let _ = done_tx.send(preview);
+        });
+        Box::pin(async move { done_rx.recv_async().await.map_err(|e| anyhow::anyhow!("{e}")) })
+    }
+
+    fn import_run(&self, job: String, name: String, target: Option<String>, _prefer: String) -> Fut<crate::imports::ImportResult> {
+        use crate::imports::{ImportResult, RowStatus};
+        let rows = self.store.lock().unwrap().imports.remove(&job).unwrap_or_default();
+        let store = self.store.clone();
+        let tx = self.tx.clone();
+        let (done_tx, done_rx) = flume::bounded(1);
+        std::thread::spawn(move || {
+            let r = (|| {
+            let total = rows.len();
+            let mut found = Vec::new();
+            for (i, t) in rows.iter().enumerate() {
+                std::thread::sleep(Duration::from_millis(25));
+                if store.lock().unwrap().import_cancel.remove(&job) {
+                    return ImportResult { cancelled: true, ..Default::default() };
+                }
+                let status = if hash(&t.key) % 9 == 0 {
+                    RowStatus::NotFound
+                } else {
+                    found.push(t.clone());
+                    RowStatus::Found { title: t.title.clone(), artist: t.artist.clone(), source: t.source }
+                };
+                let _ = tx.send(BackendEvent::ImportStep { job: job.clone(), done: i + 1, total, matched: found.len(), index: i, status });
+            }
+            let matched = found.len();
+            let mut st = store.lock().unwrap();
+            let id = match target {
+                Some(id) => id,
+                None => {
+                    let id = format!("local:imp{}", hash(&job) % 100_000);
+                    let card = PlaylistCard {
+                        id: id.clone(),
+                        title: name.clone(),
+                        subtitle: format!("Playlist · {matched} songs"),
+                        artwork: found.first().and_then(|t| t.artwork.clone()),
+                        track_count: matched,
+                        kind: PlaylistKind::Local,
+                        source: Source::Local,
+                    };
+                    st.local_playlists.insert(0, (card, found));
+                    id
+                }
+            };
+            ImportResult { playlist_id: id, name, matched, added: matched, ..Default::default() }
+            })();
+            let _ = done_tx.send(r);
+        });
+        Box::pin(async move { done_rx.recv_async().await.map_err(|e| anyhow::anyhow!("{e}")) })
+    }
+
+    fn import_cancel(&self, job: String) {
+        self.store.lock().unwrap().import_cancel.insert(job);
     }
 
     fn download(&self, tracks: Vec<TrackRow>) -> Fut<()> {

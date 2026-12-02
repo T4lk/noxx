@@ -112,7 +112,6 @@ fn offset_of(items: &[Item], ix: usize) -> f32 {
 pub enum ModalKind {
     /// New playlist; the song is added to it once made.
     CreatePlaylist(Option<TrackRow>),
-    ImportPlaylist,
     Shortcuts,
     SignIn,
     /// Rename a local playlist (id, current name).
@@ -385,7 +384,6 @@ impl NoxxApp {
         self.menu = None;
         let (value, placeholder) = match &kind {
             ModalKind::CreatePlaylist(_) => ("", "My playlist"),
-            ModalKind::ImportPlaylist => ("", "https://soundcloud.com/… or a Spotify / YouTube link"),
             ModalKind::RenamePlaylist(_, name) => (name.as_str(), "Playlist name"),
             ModalKind::SpotifySignIn => ("", "sp_dc cookie value"),
             _ => ("", ""),
@@ -399,7 +397,6 @@ impl NoxxApp {
         let has_input = matches!(
             kind,
             ModalKind::CreatePlaylist(_)
-                | ModalKind::ImportPlaylist
                 | ModalKind::RenamePlaylist(..)
                 | ModalKind::SpotifySignIn
                 | ModalKind::DiscordText(_)
@@ -439,13 +436,6 @@ impl NoxxApp {
             ModalKind::CreatePlaylist(t) => {
                 let name = if text.is_empty() { "My playlist".to_string() } else { text };
                 self.state.update(cx, |s, cx| s.create_playlist(name, t, cx));
-            }
-            ModalKind::ImportPlaylist => {
-                if text.is_empty() {
-                    self.modal = Some(m);
-                    return;
-                }
-                self.state.update(cx, |s, cx| s.import_playlist(text, cx));
             }
             ModalKind::SignIn => self.state.update(cx, |s, cx| s.sign_in(cx)),
             ModalKind::RenamePlaylist(id, _) => {
@@ -490,17 +480,6 @@ impl NoxxApp {
                 Some("Create"),
                 true,
                 420.0,
-            ),
-            ModalKind::ImportPlaylist => (
-                "Import a playlist",
-                Some(
-                    "Paste a link to a SoundCloud, YouTube, YouTube Music, Spotify or Apple Music playlist. \
-                     noxx finds each song and saves the playlist here."
-                        .to_string(),
-                ),
-                Some("Import"),
-                true,
-                460.0,
             ),
             ModalKind::SignIn => (
                 "Connect SoundCloud",

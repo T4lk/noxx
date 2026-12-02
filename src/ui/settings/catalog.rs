@@ -298,6 +298,7 @@ pub const DEFS: &[Def] = &[
     Def { tab: Sound, group: "Speed and pitch", id: "speed", title: "Speed", desc: "Faster or slower, same pitch.", keys: "tempo", ..D },
     Def { tab: Sound, group: "Speed and pitch", id: "speed-pitch", title: "Speed (pitch)", desc: "Like a tape: faster is higher.", keys: "tempo nightcore slowed", ..D },
     Def { tab: Sound, group: "Speed and pitch", id: "pitch", title: "Pitch", desc: "Higher or lower, same speed.", keys: "semitones key", ..D },
+    Def { tab: Sound, group: "Speed and pitch", id: "gain", title: "Volume gain", desc: "Makes the music louder or quieter on top of the volume. 100% leaves it as it is.", keys: "loudness boost amplify louder quieter", ..D },
     Def { tab: Sound, group: "Audio effects", id: "fx-reverb", title: "Reverb", desc: "Room echo around the sound.", keys: "fx", ..D },
     Def { tab: Sound, group: "Audio effects", id: "fx-dist", title: "Distortion", desc: "Crunchy, overdriven sound.", keys: "fx", ..D },
     Def { tab: Sound, group: "Audio effects", id: "fx-echo", title: "Echo", desc: "Repeats that fade out.", keys: "fx delay", ..D },
@@ -307,8 +308,10 @@ pub const DEFS: &[Def] = &[
     Def { tab: Sound, group: "Equalizer", id: "eq", title: "10-band equalizer", desc: "Drag a band. Double-click resets it.", keys: "eq bands", ..D },
     Def { tab: Sound, group: "Sleep", id: "sleep", title: "Sleep timer", desc: "", keys: "stop pause timer", ..D },
     Def { tab: Sound, group: "Presets", id: "presets", title: "Presets", desc: "", keys: "sound", ..D },
+    Def { tab: Sound, group: "Presets", id: "custom-presets", title: "Your presets", desc: "Sounds you saved. Use, rename or delete them.", keys: "custom saved save rename delete my own", ..D },
     Def { tab: Sound, group: "Presets", id: "sound-reset", title: "Reset audio settings", desc: "Turns every sound change off.", keys: "default", ..D },
     Def { tab: Sound, group: "Output", id: "out-device", title: "Output device", desc: "Where noxx plays.", keys: "speakers headphones audio device", ..D },
+    Def { tab: Sound, group: "Output", id: "open-panel", title: "Sound panel", desc: "The same controls in a card above the player bar.", keys: "audio popup floating card player bar", ..D },
 ];
 
 /// The row with this id.

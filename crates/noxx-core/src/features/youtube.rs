@@ -727,10 +727,15 @@ impl Yt {
     // ------------------------------------------------------------ links
 
     pub async fn link(&self, text: &str) -> Result<Vec<Track>, String> {
+        Ok(self.link_titled(text, &|_, _| {}).await?.1)
+    }
+
+    /// [`Yt::link`] plus the playlist's title when it is one, reporting `(read, 0)` as pages come in.
+    pub async fn link_titled(&self, text: &str, progress: &(dyn Fn(usize, usize) + Send + Sync)) -> Result<(Option<String>, Vec<Track>), String> {
         let l = innertube::parse_link(text).ok_or("Not a YouTube link")?;
         if let Some(list) = l.list.as_deref().filter(|id| !id.starts_with("RD")) {
-            match self.playlist(list, l.music).await {
-                Ok(t) if !t.is_empty() => return Ok(t),
+            match self.playlist(list, l.music, progress).await {
+                Ok((title, t)) if !t.is_empty() => return Ok((title, t)),
                 Ok(_) => {}
                 Err(e) => eprintln!("[youtube] playlist {list}: {e}"),
             }
@@ -739,31 +744,48 @@ impl Yt {
         let (stream, player) = self.player(&vid).await?;
         self.store(&vid, stream);
         let t = innertube::track_from_player(&player, l.music).ok_or("Video not found")?;
-        Ok(vec![t])
+        Ok((None, vec![t]))
     }
 
     /// Playlist via YouTube Music's browse (www's playlist page moved to lockupViewModel; YTM still has plain rows).
-    async fn playlist(&self, list: &str, music: bool) -> Result<Vec<Track>, String> {
+    /// Follows every continuation (about 100 songs each) up to MAX_PLAYLIST_PAGES.
+    async fn playlist(&self, list: &str, music: bool, progress: &(dyn Fn(usize, usize) + Send + Sync)) -> Result<(Option<String>, Vec<Track>), String> {
+        const MAX_PLAYLIST_PAGES: usize = 200;
         let visitor = lock(&self.visitor).0.clone();
         let mut body = json!({ "context": innertube::ytm_context(&visitor), "browseId": format!("VL{list}") });
         let mut out: Vec<Track> = Vec::new();
-        for _ in 0..20 {
-            let v = self.post("music.youtube.com", "browse", &body, None).await?;
-            let before = out.len();
+        let mut ids: HashSet<String> = HashSet::new();
+        let mut title = None;
+        let mut tokens: HashSet<String> = HashSet::new();
+        for page in 0..MAX_PLAYLIST_PAGES {
+            let v = match self.post("music.youtube.com", "browse", &body, None).await {
+                Ok(v) => v,
+                // A later page failing keeps what was read; the first one failing is an error.
+                Err(e) if page > 0 => {
+                    eprintln!("[youtube] playlist {list} page {page}: {e}");
+                    break;
+                }
+                Err(e) => return Err(e),
+            };
+            if page == 0 {
+                title = innertube::playlist_title(&v);
+            }
             for mut t in innertube::parse_ytm_songs(&v) {
                 if !music {
                     t.url = t.url.replace("music.youtube.com", "www.youtube.com");
                 }
-                if !out.iter().any(|o| o.id == t.id) {
+                if ids.insert(t.id.clone()) {
                     out.push(t);
                 }
             }
+            progress(out.len(), 0);
+            // Stop only when there is no next page (or YouTube hands back one it already gave).
             match innertube::continuation(&v) {
-                Some(c) if out.len() > before => body = json!({ "context": innertube::ytm_context(&visitor), "continuation": c }),
+                Some(c) if tokens.insert(c.clone()) => body = json!({ "context": innertube::ytm_context(&visitor), "continuation": c }),
                 _ => break,
             }
         }
-        Ok(out)
+        Ok((title, out))
     }
 
     // ------------------------------------------------------------ streams
