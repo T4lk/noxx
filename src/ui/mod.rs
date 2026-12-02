@@ -12,6 +12,7 @@ mod home;
 pub mod images;
 mod library;
 mod lyrics_view;
+pub mod mini;
 mod nowplaying;
 mod overlay;
 mod playbar;

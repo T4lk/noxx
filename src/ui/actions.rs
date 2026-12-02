@@ -193,9 +193,7 @@ pub fn on_actions(d: Stateful<Div>, cx: &mut Context<NoxxApp>) -> Stateful<Div> 
         window.activate_window();
         cx.activate(true);
     }))
-    .on_action(cx.listener(|this, _: &MiniPlayer, _, cx| {
-        this.info("The mini player comes with the system integration", cx)
-    }))
+    .on_action(cx.listener(|this, _: &MiniPlayer, _, cx| super::mini::toggle(&this.state, cx)))
     .on_action(cx.listener(|this, _: &ToggleTv, window, cx| {
         let on = !this.tv;
         this.set_tv(on, window, cx)
