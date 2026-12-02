@@ -320,6 +320,7 @@ impl NoxxApp {
                 }
                 "home" => self.go(Route::Home, cx),
                 "discover" => self.go(Route::Discover, cx),
+                "wave" => self.wave_focus = arg.parse().unwrap_or(0),
                 "likes" => self.go(Route::Library(LibTab::Likes), cx),
                 "playlists" => self.go(Route::Library(LibTab::Playlists), cx),
                 "history" => self.go(Route::Library(LibTab::History), cx),

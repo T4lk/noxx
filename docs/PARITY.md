@@ -64,29 +64,31 @@ Research notes the port is based on: `docs/port/backend.md`, `docs/port/ui.md`, 
 
 ## App (`src/`)
 
+🟡 here = the UI is done and runs on the demo backend (`src/demo.rs`); it still needs `noxx-core`/`noxx-audio` behind `trait Backend` (`src/app_state.rs`). Not yet in the UI: window size/position restore, lyrics translation, the CSS-only looks (mesh gradient, blur glass: the knobs are stored), drag-and-drop of local files, the shaped/wavy covers and visualizers.
+
 | Feature | Status |
 |---|---|
-| Theme tokens, fonts (Inter static weights), Lucide icons | ⬜ |
-| Window: custom title bar, size/position restore, min size | ⬜ |
-| Shell: sidebar, top bar with search + source switch, main view, queue panel, playbar | ⬜ |
-| Player service: queue model (context/order/pos/userQueue), shuffle, repeat, resolvers chain, retries, session restore | ⬜ |
-| Home (trending) | ⬜ |
-| Search: SoundCloud, YouTube, YouTube Music (albums), recent searches | ⬜ |
-| Library: likes, playlists, local playlists, history | ⬜ |
-| Discover: mixes, My Wave, radio, artist pages | ⬜ |
-| Album / playlist / artist pages | ⬜ |
-| Now playing (full) + album glow | ⬜ |
-| Lyrics: synced, karaoke highlight, fullscreen, translate, offset nudge | ⬜ |
-| Queue panel: reorder, remove, play next | ⬜ |
-| Context menus, toasts, modals | ⬜ |
-| Settings: all tabs from `docs/port/ui.md` §5 | ⬜ |
-| Sound settings UI: EQ, effects, tempo/pitch, presets, crossfade, sleep timer | ⬜ |
-| Looks: accent colour (HSL), album auto-colour, card opacity, glow, darken, banner/background image | ⬜ |
+| Theme tokens, fonts (Inter static weights), Lucide icons | 🟡 |
+| Window: custom title bar, size/position restore, min size | 🟡 |
+| Shell: sidebar, top bar with search + source switch, main view, queue panel, playbar | 🟡 |
+| Player service: queue model (context/order/pos/userQueue), shuffle, repeat, resolvers chain, retries, session restore | 🟡 |
+| Home (trending) | 🟡 |
+| Search: SoundCloud, YouTube, YouTube Music (albums), recent searches | 🟡 |
+| Library: likes, playlists, local playlists, history | 🟡 |
+| Discover: mixes, My Wave, radio, artist pages | 🟡 |
+| Album / playlist / artist pages | 🟡 |
+| Now playing (full) + album glow | 🟡 |
+| Lyrics: synced, karaoke highlight, fullscreen, translate, offset nudge | 🟡 |
+| Queue panel: reorder, remove, play next | 🟡 |
+| Context menus, toasts, modals | 🟡 |
+| Settings: all tabs from `docs/port/ui.md` §5 | 🟡 |
+| Sound settings UI: EQ, effects, tempo/pitch, presets, crossfade, sleep timer | 🟡 |
+| Looks: accent colour (HSL), album auto-colour, card opacity, glow, darken, banner/background image | 🟡 |
 | Background video | ⏸ |
-| Imports UI | ⬜ |
-| Downloads + offline mode UI | ⬜ |
+| Imports UI | 🟡 |
+| Downloads + offline mode UI | 🟡 |
 | Local files (drag and drop onto the window) | ⬜ |
-| Keyboard shortcuts (15 rebindable) | ⬜ |
+| Keyboard shortcuts (15 rebindable) | 🟡 |
 | System-wide hotkeys | ⬜ |
 | Media keys / SMTC (souvlaki) | ⬜ |
 | Tray, minimize to tray | ⬜ |

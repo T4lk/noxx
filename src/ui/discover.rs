@@ -164,22 +164,18 @@ impl NoxxApp {
                 cx.stop_propagation();
                 cx.notify();
             }));
-        let center = cw / 2.0 - 40.0;
-        for (i, t) in wave.iter().enumerate() {
+        // The card has 20 px padding each side.
+        let center = (cw - 40.0) / 2.0;
+        // Far cards first so nearer ones paint over them.
+        let mut order: Vec<usize> = (0..n).filter(|i| (1..=2).contains(&i.abs_diff(focus))).collect();
+        order.sort_by_key(|i| std::cmp::Reverse(i.abs_diff(focus)));
+        for i in order {
+            let t = &wave[i];
             let d = i.abs_diff(focus);
-            if d > 3 {
-                continue;
-            }
             let (s, o) = flow_look(d);
             let size = card * s;
             let side = if i < focus { -1.0 } else { 1.0 };
-            let step = card * 0.62;
-            let shift = match d {
-                0 => 0.0,
-                1 => step,
-                2 => step + card * 0.5,
-                _ => step + card,
-            } * side;
+            let shift = if d == 1 { card * 0.78 } else { card * 1.36 } * side;
             let x = center + shift - size / 2.0;
             let y = (card - size) / 2.0;
             let wave_list = wave.to_vec();
@@ -194,6 +190,16 @@ impl NoxxApp {
                 .opacity(o)
                 .cursor_pointer()
                 .child(cover(t.artwork.as_deref(), size, 16.0))
+                // A veil reads better than opacity over images.
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .rounded(rx(16.0))
+                        .bg(c(RAISED).opacity(1.0 - o)),
+                )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if i == this.wave_focus {
                         let list = wave_list.clone();
@@ -209,12 +215,8 @@ impl NoxxApp {
                 .with_animation(
                     SharedString::from(format!("wave-{i}-{focus}")),
                     motion::anim(motion::FADE_MS + 40),
-                    |d, t| d.opacity(0.4 + 0.6 * t),
+                    move |d, t| d.opacity(o * (0.4 + 0.6 * t)),
                 );
-            // The focused card paints last so it sits on top.
-            if d == 0 {
-                continue;
-            }
             flow = flow.child(el);
         }
         if let Some(t) = wave.get(focus) {
