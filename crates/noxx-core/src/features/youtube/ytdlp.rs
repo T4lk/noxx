@@ -84,9 +84,34 @@ pub fn find(app_bin: Option<&Path>) -> Option<PathBuf> {
     let appdata = std::env::var("APPDATA").ok();
     let local = std::env::var("LOCALAPPDATA").ok();
     let path = std::env::var("PATH").ok();
-    candidates(app_bin, appdata.as_deref(), local.as_deref(), path.as_deref())
+    let found = candidates(app_bin, appdata.as_deref(), local.as_deref(), path.as_deref())
         .into_iter()
-        .find(|p| p.is_file() && std::fs::metadata(p).map(|m| m.len() > 1000).unwrap_or(false))
+        .find(|p| p.is_file() && std::fs::metadata(p).map(|m| m.len() > 1000).unwrap_or(false))?;
+    Some(adopt(found, app_bin))
+}
+
+/// A copy left by riff (the app's old name) is copied into noxx's own bin folder
+/// once, so noxx keeps working if riff's folder goes and shows its own path.
+/// A failed copy keeps using riff's.
+fn adopt(found: PathBuf, app_bin: Option<&Path>) -> PathBuf {
+    let Some(bin) = app_bin else { return found };
+    let from_riff = found.components().any(|c| c.as_os_str().eq_ignore_ascii_case("Riff"));
+    if !from_riff || found.starts_with(bin) {
+        return found;
+    }
+    let own = bin.join(exe_name());
+    let tmp = bin.join(format!("{}.part", exe_name()));
+    let copied = std::fs::create_dir_all(bin)
+        .and_then(|_| std::fs::copy(&found, &tmp))
+        .and_then(|_| std::fs::rename(&tmp, &own));
+    match copied {
+        Ok(()) => own,
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            log::warn!("yt-dlp: could not copy riff's copy into noxx's folder: {e}");
+            found
+        }
+    }
 }
 
 fn command(bin: &Path) -> Command {
@@ -232,6 +257,22 @@ pub async fn install(http: &reqwest::Client, bin_dir: &Path, progress: impl Fn(u
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn riff_copy_is_adopted() {
+        let dir = std::env::temp_dir().join(format!("noxx-ytdlp-{}", std::process::id()));
+        let riff = dir.join("Riff").join("bin");
+        let own = dir.join("noxx").join("bin");
+        std::fs::create_dir_all(&riff).unwrap();
+        let src = riff.join(exe_name());
+        std::fs::write(&src, vec![7u8; 2000]).unwrap();
+        let got = adopt(src.clone(), Some(&own));
+        assert_eq!(got, own.join(exe_name()));
+        assert_eq!(std::fs::read(&got).unwrap().len(), 2000);
+        // Already ours: unchanged.
+        assert_eq!(adopt(got.clone(), Some(&own)), got);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     #[test]
