@@ -303,6 +303,9 @@ pub struct MiniPlayer {
     pos: MiniPos,
     hover_disc: bool,
     hover_info: bool,
+    /// The title card's bounds, and the poll that notices the pointer leaving it.
+    info_box: Rc<Cell<Bounds<Pixels>>>,
+    info_poll: Option<Task<()>>,
     hover_bar: bool,
     /// Bumped on every hover change of the cover, so the play/pause hint fades each way.
     hint_gen: u64,
@@ -352,6 +355,8 @@ impl MiniPlayer {
             pos,
             hover_disc: false,
             hover_info: false,
+            info_box: Rc::new(Cell::new(Bounds::default())),
+            info_poll: None,
             hover_bar: false,
             hint_gen: 0,
             spin: 0.0,
@@ -399,6 +404,49 @@ impl MiniPlayer {
                     window.start_window_move();
                 }
             })
+    }
+
+    fn pointer_on_info(&self, window: &Window) -> bool {
+        let b = self.info_box.get();
+        crate::system::window::cursor_in(window).is_some_and(|p| b.size.width > px(0.0) && b.contains(&p))
+    }
+
+    /// Show or hide the title card's extra buttons. While shown, the pointer is checked
+    /// every 50 ms, since leaving through the drag area sends GPUI no event.
+    fn set_info_hover(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hover_info != on {
+            self.hover_info = on;
+            cx.notify();
+        }
+        if !on {
+            self.info_poll = None;
+            return;
+        }
+        if self.info_poll.is_some() {
+            return;
+        }
+        let handle = window.window_handle();
+        self.info_poll = Some(cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+            let gone = handle
+                .update(cx, |_, window, cx| {
+                    this.update(cx, |this, cx| {
+                        if this.pointer_on_info(window) {
+                            false
+                        } else {
+                            this.hover_info = false;
+                            this.info_poll = None;
+                            cx.notify();
+                            true
+                        }
+                    })
+                    .unwrap_or(true)
+                })
+                .unwrap_or(true);
+            if gone {
+                break;
+            }
+        }));
     }
 
     // ---------------------------------------------- frame loop
@@ -816,10 +864,18 @@ impl Render for MiniPlayer {
             .flex()
             .items_center()
             .gap(px(6.0))
-            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.hover_info = *h;
-                cx.notify();
+            // The title is a window-drag area, where Windows takes the mouse away from
+            // GPUI, so a hover "leave" fires while the pointer is still on the card and
+            // the extra buttons blinked. Trust the OS pointer instead: show on enter, and
+            // hide only once the pointer is really off the card.
+            .on_hover(cx.listener(|this, h: &bool, window, cx| {
+                if *h {
+                    this.set_info_hover(true, window, cx);
+                } else if !this.pointer_on_info(window) {
+                    this.set_info_hover(false, window, cx);
+                }
             }))
+            .child(super::widgets::probe(&self.info_box))
             .child(meta)
             .child(ctrls);
 
@@ -1114,11 +1170,16 @@ fn paint_viz(b: Bounds<Pixels>, style: MiniViz, levels: &[f32; BANDS], frac: f32
                 if to - from <= 0.0 {
                     continue;
                 }
-                let mut p = stroke(1.6);
+                // A smooth curve through the band peaks (each point is a control point,
+                // the curve passes the midpoints between them), not a saw-tooth.
+                let mut p = stroke(1.8);
                 p.move_to(point(px(pts[0].0), px(pts[0].1)));
-                for q in &pts[1..] {
-                    p.line_to(point(px(q.0), px(q.1)));
+                for w in pts.windows(2).skip(1) {
+                    let mid = ((w[0].0 + w[1].0) / 2.0, (w[0].1 + w[1].1) / 2.0);
+                    p.curve_to(point(px(mid.0), px(mid.1)), point(px(w[0].0), px(w[0].1)));
                 }
+                let last = pts[pts.len() - 1];
+                p.line_to(point(px(last.0), px(last.1)));
                 let Ok(path) = p.build() else { continue };
                 // Generous vertically: the round joins may poke past the canvas like Tauri's
                 // `rect(from·W, 0, …, H)` clip would cut them; keep that exact rectangle.
@@ -1127,9 +1188,12 @@ fn paint_viz(b: Bounds<Pixels>, style: MiniViz, levels: &[f32; BANDS], frac: f32
             }
         }
         MiniViz::Dots => {
+            // Round 3 px dots on whole pixels (fractional rows shimmered as they lit).
             let cols = (w / 5.0).floor().max(1.0) as usize;
             let rows = 4usize;
-            let rh = h / rows as f32;
+            let rh = (h / rows as f32).floor().max(3.0);
+            let top = y0 + ((h - rh * rows as f32) / 2.0).floor();
+            let left = x0 + ((w - cols as f32 * 5.0 + 2.0) / 2.0).floor();
             for cidx in 0..cols {
                 let v = level(cidx * BANDS / cols);
                 let on = (v * rows as f32).round() as usize;
@@ -1139,11 +1203,9 @@ fn paint_viz(b: Bounds<Pixels>, style: MiniViz, levels: &[f32; BANDS], frac: f32
                     } else {
                         hsla(0.0, 0.0, 1.0, 0.12)
                     };
-                    let q = Bounds {
-                        origin: point(px(x0 + cidx as f32 * 5.0), px(y0 + h - (r as f32 + 1.0) * rh + 1.0)),
-                        size: size(px(3.0), px((rh - 2.0).max(1.0))),
-                    };
-                    window.paint_quad(fill(q, color));
+                    let cy = top + (rows - 1 - r) as f32 * rh + ((rh - 3.0) / 2.0).floor();
+                    let q = Bounds { origin: point(px(left + cidx as f32 * 5.0), px(cy)), size: size(px(3.0), px(3.0)) };
+                    window.paint_quad(fill(q, color).corner_radii(px(1.5)));
                 }
             }
         }

@@ -125,6 +125,29 @@ mod win32 {
 
 /// Raw Win32 calls (no-ops off Windows). Call them deferred (see [`defer`]) from GPUI code.
 #[allow(unused_imports)]
+/// The mouse pointer in `window`'s client area, in GPUI's logical pixels, read from the
+/// OS. GPUI loses the pointer over a `WindowControlArea::Drag` area (Windows hit-tests it
+/// as caption, so no client mouse events arrive there), which this does not.
+#[cfg(windows)]
+pub fn cursor_in(window: &gpui_kit::Window) -> Option<gpui_kit::Point<gpui_kit::Pixels>> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let h = hwnd_of(window)?;
+    let mut p = POINT { x: 0, y: 0 };
+    unsafe {
+        if GetCursorPos(&mut p) == 0 || ScreenToClient(h as _, &mut p) == 0 {
+            return None;
+        }
+    }
+    let k = window.scale_factor().max(0.1);
+    Some(gpui_kit::point(gpui_kit::px(p.x as f32 / k), gpui_kit::px(p.y as f32 / k)))
+}
+#[cfg(not(windows))]
+pub fn cursor_in(window: &gpui_kit::Window) -> Option<gpui_kit::Point<gpui_kit::Pixels>> {
+    window.mouse_position().into()
+}
+
 pub use win32::{hide_hwnd, is_minimized, is_visible, minimize, restore, show_and_focus};
 
 /// One window's entry in `.window-state.json` (tauri-plugin-window-state v2 fields, physical px).
