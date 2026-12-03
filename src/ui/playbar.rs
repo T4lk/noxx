@@ -418,7 +418,7 @@ impl NoxxApp {
                 row = row
                     .child(
                         self.icon_btn("pb-like", IconName::Heart, 34.0, 17.0, false, cx)
-                            .when(liked, |d| d.child(div().absolute().size_full().flex().items_center().justify_center().child(icon(IconName::Heart, 17.0, c(ACCENT)))))
+                            .when(liked, |d| d.child(div().absolute().size_full().flex().items_center().justify_center().child(crate::assets::heart(true, 17.0, c(ACCENT)))))
                             .tooltip(tip(if liked { "Remove from likes (L)" } else { "Add to likes (L)" }))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let t = t2.clone();

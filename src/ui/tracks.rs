@@ -77,7 +77,11 @@ impl NoxxApp {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .child(icon(glyph, 16.0, if on { c(ACCENT) } else { c(DIM) }))
+            .child(if on && glyph == IconName::Heart {
+                crate::assets::heart(true, 16.0, c(ACCENT))
+            } else {
+                icon(glyph, 16.0, if on { c(ACCENT) } else { c(DIM) })
+            })
     }
 
     /// One track row (61 px): index, cover, title/artist, hover actions,
@@ -211,7 +215,7 @@ impl NoxxApp {
             )
             .children((!badges.is_empty()).then(|| like_badges(&badges)))
             .child(actions)
-            .when(liked && !opts.hide_fav, |d| d.child(icon(IconName::Heart, 13.0, c(ACCENT))))
+            .when(liked && !opts.hide_fav, |d| d.child(crate::assets::heart(true, 13.0, c(ACCENT))))
             .child(
                 div()
                     .w(px(44.0))

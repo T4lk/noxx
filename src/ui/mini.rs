@@ -376,6 +376,10 @@ impl MiniPlayer {
     }
 
     fn ctrl_btn(id: &'static str, glyph: IconName, color: Hsla, hint: &'static str) -> Stateful<Div> {
+        Self::ctrl_btn_path(id, glyph.path(), color, hint)
+    }
+
+    fn ctrl_btn_path(id: &'static str, path: impl Into<SharedString>, color: Hsla, hint: &'static str) -> Stateful<Div> {
         div()
             .id(id)
             .size(px(28.0))
@@ -388,7 +392,7 @@ impl MiniPlayer {
             .hover(|s| s.bg(col(0xFFFFFF1A)))
             .occlude()
             .tooltip(tip(hint))
-            .child(svg().path(glyph.path()).size(px(15.0)).flex_none().text_color(color))
+            .child(svg().path(path.into()).size(px(15.0)).flex_none().text_color(color))
     }
 
     /// The title card and the time card move the window; a double-click on the title card
@@ -836,7 +840,12 @@ impl Render for MiniPlayer {
             .gap(px(1.0))
             .flex_none()
             .child(
-                Self::ctrl_btn("mini-like", IconName::Heart, if liked { col(LIKED) } else { col(FG) }, if liked { "Remove from likes" } else { "Like" })
+                Self::ctrl_btn_path(
+                    "mini-like",
+                    if liked { SharedString::from(crate::assets::HEART_FILL) } else { IconName::Heart.path() },
+                    if liked { col(LIKED) } else { col(FG) },
+                    if liked { "Remove from likes" } else { "Like" },
+                )
                     .on_click({
                         let state = state.clone();
                         move |_, _, cx| state.update(cx, |s, cx| s.like_current(cx))
