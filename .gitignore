@@ -1,9 +1,4 @@
-/src-tauri/target/
-/src-tauri/gen/schemas/
 /target-next/
 /dist/
-/src-tauri/target-pkg/
 /target-*/
-/src-tauri/node_modules/
-/src-tauri/package-lock.json
 /target/
