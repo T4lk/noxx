@@ -239,7 +239,10 @@ pub struct NoxxApp {
     pub(crate) settings_ui: settings::SettingsUi,
     /// My Wave coverflow: the card in the middle.
     pub(crate) wave_focus: usize,
-    wave_wheel_at: Instant,
+    /// Trackpad swipe on My Wave: how far (in cards) the flow is dragged past
+    /// the focused card; settles back to 0 once the swipe stops.
+    pub(crate) wave_drag: f32,
+    pub(crate) wave_wheel_at: Instant,
     /// Shaped covers, visualizers and their frame clock (covers.rs).
     fx: covers::CoverFx,
     /// Glow orbs, the karaoke visualizer and lyric line motion (ambient.rs).
@@ -364,6 +367,7 @@ impl NoxxApp {
             settings_tab: SettingsTab::Interface,
             settings_ui: Default::default(),
             wave_focus: 0,
+            wave_drag: 0.0,
             wave_wheel_at: Instant::now(),
             _subs: subs,
         };

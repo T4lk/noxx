@@ -150,6 +150,10 @@ impl NoxxApp {
     fn wave_card(&mut self, wave: &[TrackRow], basis: &str, cw: f32, body_h: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let n = wave.len();
         let focus = self.wave_focus.min(n.saturating_sub(1));
+        // Never-ending: fetch more songs while a few are still ahead.
+        if n > 0 && focus + 15 >= n {
+            self.state.update(cx, |s, cx| s.extend_wave(cx));
+        }
         let _ = body_h;
         let card = wave_card_size(f32::from(window.viewport_size().height));
         let refresh = self
@@ -164,6 +168,7 @@ impl NoxxApp {
             .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.play_wave(cx))));
 
         // Coverflow: the focused card full size, two either side smaller.
+        let step_px = card + 24.0;
         let mut flow = div()
             .id("wave-flow")
             .relative()
@@ -171,20 +176,43 @@ impl NoxxApp {
             .h(px(card + 40.0))
             .overflow_hidden()
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
-                let d = ev.delta.pixel_delta(gpui_kit::px(20.0));
-                let v = f32::from(if f32::from(d.x).abs() > f32::from(d.y).abs() { d.x } else { d.y });
-                if v.abs() < 1.0 {
-                    return;
-                }
-                let now = std::time::Instant::now();
-                if now.duration_since(this.wave_wheel_at).as_millis() < 160 {
-                    return;
-                }
-                this.wave_wheel_at = now;
-                if v < 0.0 {
-                    this.wave_focus = (this.wave_focus + 1).min(n.saturating_sub(1));
-                } else {
-                    this.wave_focus = this.wave_focus.saturating_sub(1);
+                let last = n.saturating_sub(1) as f32;
+                match ev.delta {
+                    // Mouse wheel: one card per notch. No throttle, so a fast spin
+                    // glides across several cards in one eased slide.
+                    ScrollDelta::Lines(l) => {
+                        let v = if l.x.abs() > l.y.abs() { l.x } else { l.y };
+                        if v.abs() < 0.01 {
+                            return;
+                        }
+                        let notches = v.abs().round().max(1.0) * -v.signum();
+                        this.wave_drag = 0.0;
+                        this.wave_focus = (this.wave_focus as f32 + notches).clamp(0.0, last) as usize;
+                    }
+                    // Trackpad / smooth scrolling: the flow follows the fingers,
+                    // then settles on the nearest card.
+                    ScrollDelta::Pixels(p) => {
+                        let v = f32::from(if f32::from(p.x).abs() > f32::from(p.y).abs() { p.x } else { p.y });
+                        if v.abs() < 0.5 {
+                            return;
+                        }
+                        let at = (this.wave_focus as f32 + this.wave_drag - v / step_px).clamp(-0.25, last + 0.25);
+                        let f = at.round().clamp(0.0, last);
+                        this.wave_focus = f as usize;
+                        this.wave_drag = at - f;
+                        let stamp = std::time::Instant::now();
+                        this.wave_wheel_at = stamp;
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(std::time::Duration::from_millis(140)).await;
+                            let _ = this.update(cx, |this, cx| {
+                                if this.wave_wheel_at == stamp {
+                                    this.wave_drag = 0.0;
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .detach();
+                    }
                 }
                 cx.stop_propagation();
                 cx.notify();
@@ -193,7 +221,7 @@ impl NoxxApp {
         let center = (cw - 40.0) / 2.0;
         // The coverflow slides: its position eases toward the focused card (≈180 ms).
         let reduce = self.state.read(cx).prefs.reduce_motion;
-        let pos = self.fx.wave_step(focus as f32, reduce);
+        let pos = self.fx.wave_step(focus as f32 + self.wave_drag, reduce);
         // Far cards first so nearer ones paint over them.
         let mut order: Vec<usize> = (0..n).filter(|&i| (i as f32 - pos).abs() < 3.0).collect();
         order.sort_by(|a, b| (*b as f32 - pos).abs().total_cmp(&(*a as f32 - pos).abs()));
@@ -294,6 +322,7 @@ impl NoxxApp {
             this.icon_btn(key.to_string(), glyph, 32.0, 16.0, false, cx)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let f = this.wave_focus as i32 + delta;
+                    this.wave_drag = 0.0;
                     this.wave_focus = f.clamp(0, n.saturating_sub(1) as i32) as usize;
                     cx.notify();
                 }))
@@ -304,6 +333,18 @@ impl NoxxApp {
         let ambient_on = self.state.read(cx).prefs.home_ambient;
         let amb_src = wave.get(focus).and_then(|t| t.artwork.clone()).filter(|_| ambient_on);
         let seq = self.fx.ambient_seq;
+        // The previous cover stays underneath while the new one fades in, so a
+        // slide crossfades instead of dipping to dark.
+        let prev = self.fx.ambient_prev.clone().filter(|_| ambient_on).map(|amb| {
+            div()
+                .absolute()
+                .top(px(-40.0))
+                .left(px(-40.0))
+                .right(px(-40.0))
+                .bottom(px(-40.0))
+                .opacity(0.35)
+                .child(img(amb).size_full().object_fit(ObjectFit::Cover))
+        });
         let ambient = self.wave_ambient(amb_src.as_deref(), window, cx).filter(|_| ambient_on).map(|amb| {
             div()
                 .absolute()
@@ -324,6 +365,7 @@ impl NoxxApp {
             .flex()
             .flex_col()
             .gap(px(14.0))
+            .children(prev)
             .children(ambient)
             .child(
                 div()
