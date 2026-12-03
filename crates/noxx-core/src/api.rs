@@ -215,18 +215,23 @@ impl LibraryApi {
         self.0.lib.lock().unwrap().is_favorite(id)
     }
 
-    /// Local heart. SoundCloud tracks are also liked / unliked on SoundCloud in the background
-    /// (then `LibraryChanged`). When SoundCloud refuses a like, it stays a noxx-only like;
-    /// a refused unlike is put back. Either way `LibraryChanged`, then `ScLikeError`.
+    /// Local heart: noxx always does what was asked. SoundCloud tracks are also liked /
+    /// unliked on SoundCloud in the background while the login works (an expired one is
+    /// left alone); an unlike only goes there for songs liked there. When SoundCloud refuses,
+    /// the heart stays as set here, then `LibraryChanged` and `ScLikeError` say so.
     /// Returns the new state.
     pub fn toggle_favorite(&self, track: Track) -> bool {
         let core = &self.0;
         let id = track.id.clone();
         let from_sc = track.source.is_empty() || track.source == "soundcloud";
-        let undo = track.clone();
-        let on = core.lib.lock().unwrap().toggle_favorite(track);
+        let (on, on_sc) = {
+            let mut lib = core.lib.lock().unwrap();
+            let on_sc = lib.is_synced_like(&id);
+            (lib.toggle_favorite(track), on_sc)
+        };
         core.events.emit(CoreEvent::LibraryChanged(None));
-        if from_sc && core.sc.is_logged_in() && id.bytes().all(|b| b.is_ascii_digit()) {
+        let login_works = core.sc.token().is_some() && core.sc.user_id().is_ok();
+        if from_sc && login_works && (on || on_sc) && id.bytes().all(|b| b.is_ascii_digit()) {
             let c = core.clone();
             core.rt.spawn(async move {
                 match c.sc.set_like(&id, on).await {
@@ -240,16 +245,11 @@ impl LibraryApi {
                         c.events.emit(CoreEvent::LibraryChanged(None));
                         c.events.emit(CoreEvent::ScLikeError(format!("Liked in noxx only. {e}")));
                     }
-                    // A refused unlike is put back: the next likes sync would bring it back anyway.
+                    // A refused unlike stays unliked here; SoundCloud still has it, so a
+                    // later likes sync may bring it back.
                     Err(e) => {
-                        {
-                            let mut lib = c.lib.lock().unwrap();
-                            if !lib.is_favorite(&id) {
-                                lib.toggle_favorite(undo);
-                            }
-                        }
                         c.events.emit(CoreEvent::LibraryChanged(None));
-                        c.events.emit(CoreEvent::ScLikeError(format!("Couldn't unlike it on SoundCloud. {e}")));
+                        c.events.emit(CoreEvent::ScLikeError(format!("Unliked in noxx only. {e}")));
                     }
                 }
             });

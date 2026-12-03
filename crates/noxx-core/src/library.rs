@@ -80,6 +80,11 @@ impl Library {
         now_fav
     }
 
+    /// True when the id is liked on SoundCloud as far as the last sync or push knows.
+    pub fn is_synced_like(&self, id: &str) -> bool {
+        self.data.synced_like_ids.iter().any(|x| x == id)
+    }
+
     /// After a heart was pushed to SoundCloud: track whether the id now counts as a synced like,
     /// so a later unlike on soundcloud.com removes it here too.
     pub fn mark_synced_like(&mut self, id: &str, liked: bool) {
