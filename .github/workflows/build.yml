@@ -59,13 +59,23 @@ jobs:
           name: noxx-windows
           path: dist/*
 
+      # The release title is the tag's own message (git tag -a v0.2.0 -m "noxx 0.2.0: ..."),
+      # never the commit's, which may be a PR merge; "noxx 0.2.0" without one.
+      - name: Release title
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          git fetch --force --depth=1 origin "+refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          title=$(git tag -l --format='%(contents:subject)' "${GITHUB_REF_NAME}")
+          echo "title=${title:-noxx ${GITHUB_REF_NAME#v}}" >> "$GITHUB_OUTPUT"
+        id: title
+
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*
-          # The tagged commit's one-line message ("noxx 0.2.0: ...") titles the release.
-          name: ${{ github.event.head_commit.message }}
+          name: ${{ steps.title.outputs.title }}
           generate_release_notes: true
 
   linux:
@@ -104,13 +114,23 @@ jobs:
           name: noxx-linux
           path: dist/*
 
+      # The release title is the tag's own message (git tag -a v0.2.0 -m "noxx 0.2.0: ..."),
+      # never the commit's, which may be a PR merge; "noxx 0.2.0" without one.
+      - name: Release title
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          git fetch --force --depth=1 origin "+refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          title=$(git tag -l --format='%(contents:subject)' "${GITHUB_REF_NAME}")
+          echo "title=${title:-noxx ${GITHUB_REF_NAME#v}}" >> "$GITHUB_OUTPUT"
+        id: title
+
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*
-          # The tagged commit's one-line message ("noxx 0.2.0: ...") titles the release.
-          name: ${{ github.event.head_commit.message }}
+          name: ${{ steps.title.outputs.title }}
           generate_release_notes: true
 
   # Auto-update manifest: latest.json points the Windows installer and the Linux AppImage at this
