@@ -142,7 +142,7 @@ pub type Ctls = HashMap<&'static str, Ctl>;
 /// Settings page state that is not a pref.
 #[derive(Default)]
 pub struct SettingsUi {
-    search: Option<Entity<InputState>>,
+    pub(in crate::ui) search: Option<Entity<InputState>>,
     pub(crate) query: String,
     /// The row to flash (opened from a search result or a link).
     flash: Option<&'static str>,
@@ -361,7 +361,7 @@ impl NoxxApp {
     }
 
     /// Settings search and the other text fields, made once a window exists.
-    fn ensure_settings_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn ensure_settings_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_ui.search.is_some() {
             return;
         }

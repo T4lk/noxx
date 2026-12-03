@@ -373,12 +373,34 @@ impl NoxxApp {
         me
     }
 
-    /// Debug builds: `NOXX_DEMO=play,search:daft punk,settings:theme …`
+    /// Debug builds: `NOXX_DEMO=play,search:daft punk,settings:theme,setsearch:glow …`
+    /// and `NOXX_DEMO_PREFS={"accent":…}` (merged over the settings)
     /// opens screens at start for screenshots (like the switcher's
     /// `NOXX_SWITCHER_DEMO`). Items run in order.
     pub fn apply_demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !cfg!(debug_assertions) {
             return;
+        }
+        // `NOXX_DEMO_PREFS={"accent":…}`: settings merged over the current ones.
+        if let Ok(json) = std::env::var("NOXX_DEMO_PREFS") {
+            let mut v = serde_json::to_value(&self.state.read(cx).prefs).unwrap_or_default();
+            fn merge(a: &mut serde_json::Value, b: serde_json::Value) {
+                match (a, b) {
+                    (serde_json::Value::Object(a), serde_json::Value::Object(b)) => {
+                        for (k, v) in b {
+                            merge(a.entry(k).or_insert(serde_json::Value::Null), v);
+                        }
+                    }
+                    (a, b) => *a = b,
+                }
+            }
+            if let Ok(add) = serde_json::from_str(&json) {
+                merge(&mut v, add);
+            }
+            match serde_json::from_value::<crate::model::Prefs>(v) {
+                Ok(p) => self.state.update(cx, |s, cx| s.update_prefs(cx, |cur| *cur = p)),
+                Err(e) => log::warn!("NOXX_DEMO_PREFS: {e}"),
+            }
         }
         let Ok(spec) = std::env::var("NOXX_DEMO") else { return };
         for item in spec.split(',').map(str::trim) {
@@ -430,6 +452,14 @@ impl NoxxApp {
                         .map(|t| t.0)
                         .unwrap_or(SettingsTab::Interface);
                     self.go(Route::Settings(tab), cx)
+                }
+                "setsearch" => {
+                    self.go(Route::Settings(SettingsTab::Interface), cx);
+                    self.ensure_settings_inputs(window, cx);
+                    if let Some(s) = self.settings_ui.search.clone() {
+                        s.update(cx, |s, cx| s.set_value(arg.to_string(), window, cx));
+                    }
+                    self.settings_ui.query = arg.to_string();
                 }
                 "modal" => match arg {
                     "import" => self.open_import(None, window, cx),
