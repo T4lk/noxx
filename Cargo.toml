@@ -1,14 +1,12 @@
 [package]
 name = "noxx"
-version = "0.2.0-gpui"
+version = "0.2.0"
 edition = "2024"
 description = "Fast desktop music player for SoundCloud, YouTube and YouTube Music (GPUI)"
 license-file = "LICENSE"
 
 [workspace]
 members = ["crates/*"]
-# The Tauri app stays on this branch as the reference for the port; it is its own Cargo project.
-exclude = ["src-tauri"]
 resolver = "3"
 
 [workspace.dependencies]
