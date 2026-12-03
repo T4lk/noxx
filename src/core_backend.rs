@@ -525,6 +525,14 @@ impl Backend for CoreBackend {
         self.task(async move { Ok(conv.rows(&browse::wave(&c, refresh, src, &[]).await?.0)) })
     }
 
+    fn wave_more(&self, avoid: Vec<String>) -> Fut<Vec<TrackRow>> {
+        let (c, conv, src) = (self.core.clone(), self.conv(), self.load_prefs().music_sources);
+        self.task(async move {
+            let avoid: Vec<String> = avoid.iter().map(|k| core_id(k)).collect();
+            Ok(conv.rows(&browse::wave(&c, true, src, &avoid).await?.0))
+        })
+    }
+
     // ---- library changes
 
     fn set_liked(&self, track: TrackRow, liked: bool) -> Fut<bool> {

@@ -93,6 +93,8 @@ pub struct CoverFx {
     wave_hover_t: f32,
     /// My Wave ambient light: blurred focused cover.
     pub ambient: Option<(String, Arc<RenderImage>)>,
+    /// The ambient it replaced, drawn under the new one while that fades in.
+    pub ambient_prev: Option<Arc<RenderImage>>,
     ambient_pending: Option<String>,
     pub ambient_seq: u64,
     /// Images replaced this render, and the ones replaced the render before
@@ -135,6 +137,7 @@ impl Default for CoverFx {
             wave_hover: false,
             wave_hover_t: 0.0,
             ambient: None,
+            ambient_prev: None,
             ambient_pending: None,
             ambient_seq: 0,
             old: Vec::new(),
@@ -786,7 +789,7 @@ impl NoxxApp {
                 this.fx.ambient_pending = None;
                 if let Some(img) = baked.and_then(super::glow::render_image) {
                     if let Some((_, old)) = this.fx.ambient.replace((url, img)) {
-                        this.fx.old.push(old);
+                        this.fx.old.extend(this.fx.ambient_prev.replace(old));
                     }
                     this.fx.ambient_seq += 1;
                 }

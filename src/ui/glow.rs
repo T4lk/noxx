@@ -215,6 +215,36 @@ pub fn paint_art(img: &image::RgbaImage, w: u32, h: u32, blur: f32, zoom: f32) -
     image::imageops::crop_imm(&canvas, pad, pad, w, h).to_image()
 }
 
+/// The softest the panel banner gets (panel px); the Banner blur setting goes higher.
+pub const BANNER_MIN_BLUR: f32 = 22.0;
+
+/// `img` fitted to the canvas width (times `zoom`) at the top of a `w`×`h` canvas, its
+/// last rows stretched down to the bottom, then Gaussian-blurred by `blur` with `2·blur`
+/// of padding so no edge fades in or shows a seam.
+pub fn paint_top(img: &image::RgbaImage, w: u32, h: u32, blur: f32, zoom: f32) -> image::RgbaImage {
+    let (iw, ih) = img.dimensions();
+    let (w, h) = (w.max(1), h.max(1));
+    if iw == 0 || ih == 0 {
+        return image::RgbaImage::new(w, h);
+    }
+    let pad = (blur.max(0.0) * 2.0).ceil() as u32;
+    let (cw, ch) = (w + pad * 2, h + pad * 2);
+    let s = cw as f32 / iw as f32 * zoom.max(1.0);
+    let (dw, dh) = (((iw as f32 * s).round() as u32).max(1), ((ih as f32 * s).round() as u32).max(1));
+    let fitted = image::imageops::resize(img, dw, dh, image::imageops::FilterType::Triangle);
+    let x0 = (dw as i64 - cw as i64) / 2;
+    let mut canvas = image::RgbaImage::new(cw, ch);
+    for y in 0..ch {
+        let sy = y.min(dh - 1);
+        for x in 0..cw {
+            let sx = (x as i64 + x0).clamp(0, dw as i64 - 1) as u32;
+            canvas.put_pixel(x, y, *fitted.get_pixel(sx, sy));
+        }
+    }
+    let canvas = if blur > 0.0 { image::imageops::blur(&canvas, blur) } else { canvas };
+    image::imageops::crop_imm(&canvas, pad, pad, w, h).to_image()
+}
+
 /// Bake the album glow, the karaoke backdrop and the panel banner for `shape`.
 /// Blocking; run on a worker.
 pub fn bake_shaped(src: &Sources, shape: Shape, look: ShapeLook) -> Shaped {
@@ -243,9 +273,14 @@ pub fn bake_shaped(src: &Sources, shape: Shape, look: ShapeLook) -> Shaped {
         // app.js:2689-2690, :2696: banner blur in panel px, zoom 1.06, alpha 1 (the
         // opacity is applied when drawn), no filter, and the panel fade
         // `[[0,1],[fade·.55,1],[fade,0],[1,0]]`.
+        //
+        // noxx: the panel is about three times taller than wide, so cover-fitting a square
+        // cover zoomed into a narrow, nearly sharp strip with hard edges. The cover is fitted
+        // to the panel's width at the top instead, and blurred enough to read as a glow.
         let (w, h) = banner_size(shape.pw, shape.ph);
-        let blur = banner_blur * h as f32 / shape.ph.max(1.0);
-        fade_stops(to_bgra(&paint_art(img, w, h, blur, 1.06), 1.0, 1.0), &rp_fade(fade))
+        let per_px = h as f32 / shape.ph.max(1.0);
+        let blur = banner_blur.max(BANNER_MIN_BLUR) * per_px;
+        fade_stops(to_bgra(&paint_top(img, w, h, blur, 1.06), 0.8, 1.1), &rp_fade(fade))
     });
     Shaped { glow, glow_frost, tv, banner }
 }
@@ -1487,6 +1522,18 @@ impl NoxxApp {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn panel_banner_fits_the_width_and_fills_the_height() {
+        // A square cover on a tall canvas: no clear rows below it, no seam.
+        let img = image::RgbaImage::from_pixel(40, 40, image::Rgba([200, 80, 40, 255]));
+        let out = super::paint_top(&img, 30, 90, 4.0, 1.0);
+        assert_eq!(out.dimensions(), (30, 90));
+        for y in [0, 45, 89] {
+            let p = out.get_pixel(15, y).0;
+            assert!(p[3] > 250 && (p[0] as i32 - 200).abs() < 4, "row {y}: {p:?}");
+        }
+    }
+
     // Not `super::*`: that brings in gpui's `test` macro, which shadows `#[test]`.
     use super::{
         BgSource, Layout, MeshLook, Prefs, Shape, ShapeLook, auto_color, bg_source, crop_fill, saturate_px, set_bg_source, backdrop, bake, bake_frost, bake_shaped, blur_mesh, card_rects, cover_pair,

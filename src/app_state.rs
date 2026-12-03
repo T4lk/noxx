@@ -90,6 +90,10 @@ pub trait Backend: 'static {
     fn radio(&self, seed: TrackRow, avoid: Vec<String>) -> Fut<Vec<TrackRow>>;
     /// My Wave.
     fn wave(&self, refresh: bool) -> Fut<Vec<TrackRow>>;
+    /// More My Wave songs, none of `avoid` (keys): the carousel never runs out.
+    fn wave_more(&self, _avoid: Vec<String>) -> Fut<Vec<TrackRow>> {
+        self.wave(true)
+    }
 
     // ---- library changes
     fn set_liked(&self, track: TrackRow, liked: bool) -> Fut<bool>;
@@ -236,6 +240,10 @@ pub struct AppState {
     pub account: AccountInfo,
     pub home: Load<HomeFeed>,
     pub discover: Load<DiscoverFeed>,
+    /// A "more My Wave" fetch is in flight.
+    wave_loading: bool,
+    /// Fetches in a row that found nothing new (stops asking after 3).
+    wave_dry: u8,
     pub library: Load<LibrarySnapshot>,
     pub search: Option<Load<SearchPage>>,
     pub search_source: Source,
@@ -295,6 +303,8 @@ impl AppState {
             account: AccountInfo::default(),
             home: Load::Loading,
             discover: Load::Loading,
+            wave_loading: false,
+            wave_dry: 0,
             library: Load::Loading,
             search: None,
             search_source: Source::SoundCloud,
@@ -466,6 +476,7 @@ impl AppState {
     }
 
     pub fn refresh_wave(&mut self, cx: &mut Context<Self>) {
+        self.wave_dry = 0;
         let f = self.backend.wave(true);
         self.run(f, cx, |s, wave, cx| {
             if let Load::Ready(d) = &mut s.discover {
@@ -473,6 +484,40 @@ impl AppState {
             }
             cx.notify();
         });
+    }
+
+    /// Append more My Wave songs (no repeats). Discover calls it as the
+    /// carousel nears its end, so it never runs out.
+    pub fn extend_wave(&mut self, cx: &mut Context<Self>) {
+        let Load::Ready(d) = &self.discover else { return };
+        if self.wave_loading || self.wave_dry >= 3 || d.wave.is_empty() || d.wave.len() >= 600 {
+            return;
+        }
+        self.wave_loading = true;
+        let avoid: Vec<String> = d.wave.iter().map(|t| t.key.clone()).collect();
+        let f = self.backend.wave_more(avoid);
+        cx.spawn(async move |this, cx| {
+            let r = f.await;
+            let _ = this.update(cx, |s, cx| {
+                s.wave_loading = false;
+                match r {
+                    Ok(more) => {
+                        if let Load::Ready(d) = &mut s.discover {
+                            let seen: std::collections::HashSet<String> = d.wave.iter().map(|t| t.key.clone()).collect();
+                            let before = d.wave.len();
+                            d.wave.extend(more.into_iter().filter(|t| !seen.contains(&t.key)));
+                            s.wave_dry = if d.wave.len() > before { 0 } else { s.wave_dry + 1 };
+                        }
+                        cx.notify();
+                    }
+                    Err(e) => {
+                        s.wave_dry += 1;
+                        log::warn!("wave: more: {e:#}");
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     /// Search `query` on the current source (results replace the last search).
