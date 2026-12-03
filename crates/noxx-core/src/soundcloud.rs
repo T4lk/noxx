@@ -21,7 +21,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures::{stream, StreamExt};
 use regex::Regex;
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, ORIGIN, REFERER};
+use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, COOKIE, ORIGIN, REFERER, SET_COOKIE, USER_AGENT as USER_AGENT_HEADER};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::Mutex;
@@ -105,6 +105,20 @@ pub struct Session {
     pub user_id: String,
     pub username: String,
     pub avatar: String,
+    /// The browser's DataDome cookie (SoundCloud's bot check) from the sign-in, sent with
+    /// likes so they pass the check like the browser's own requests. "" when not handed over.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub datadome: String,
+    /// The user agent of the browser that got that cookie: DataDome checks they match.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub user_agent: String,
+}
+
+/// What the browser sign-in hands over besides the token.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BrowserContext {
+    pub datadome: String,
+    pub user_agent: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -169,6 +183,12 @@ fn app_version_of(v: &Value) -> String {
 fn is_datadome(dd_header: bool, body: &str) -> bool {
     let b = body.to_ascii_lowercase();
     dd_header || b.contains("captcha-delivery.com") || b.contains("datadome")
+}
+
+/// The value of a `Set-Cookie: datadome=...` header ("" or a deletion counts as none).
+fn datadome_of_set_cookie(h: &str) -> Option<String> {
+    let v = h.trim().strip_prefix("datadome=")?.split(';').next()?.trim();
+    (!v.is_empty() && v.bytes().all(|b| b.is_ascii_graphic() && b != b',')).then(|| v.to_string())
 }
 
 /// The message for a refused like / unlike.
@@ -382,6 +402,12 @@ impl SoundCloud {
 
     /// Validates a token with /me and saves it as the session.
     pub async fn login_with_token(&self, token: &str) -> Result<Status> {
+        self.login_with_browser_token(token, BrowserContext::default()).await
+    }
+
+    /// [`login_with_token`](Self::login_with_token), keeping the browser's DataDome cookie
+    /// and user agent for likes.
+    pub async fn login_with_browser_token(&self, token: &str, browser: BrowserContext) -> Result<Status> {
         let token = token.trim();
         if token.is_empty() {
             return Err(msg("Empty token"));
@@ -415,11 +441,22 @@ impl SoundCloud {
             user_id: id_of(&me).unwrap_or_default(),
             username: str_of(&me, "username").or_else(|| str_of(&me, "full_name")).unwrap_or_default(),
             avatar: str_of(&me, "avatar_url").unwrap_or_default(),
+            datadome: browser.datadome,
+            user_agent: browser.user_agent,
         };
         write_json(&self.dir.join("soundcloud-session.json"), &session);
         *self.session.write().unwrap() = Some(session);
         self.rejected_token.write().unwrap().clear();
         Ok(self.status())
+    }
+
+    /// Stores a renewed DataDome cookie in the session (and its file).
+    fn set_datadome(&self, v: &str) {
+        let mut g = self.session.write().unwrap();
+        if let Some(s) = g.as_mut().filter(|s| s.datadome != v) {
+            s.datadome = v.to_string();
+            write_json(&self.dir.join("soundcloud-session.json"), &*s);
+        }
     }
 
     pub fn logout(&self) {
@@ -533,9 +570,10 @@ impl SoundCloud {
     /// `client_id`, `app_version` and `app_locale` in the query, `Authorization: OAuth <token>`,
     /// `Origin` / `Referer` soundcloud.com, the web `Accept`, an empty body with
     /// `Content-Length: 0`. Unliking something that isn't liked (404) counts as done.
-    /// (The browser also sends `x-datadome-clientid`, its DataDome cookie; noxx has none: the
-    /// sign-in bookmark only carries `oauth_token`, and DataDome ties that cookie to the
-    /// browser's own fingerprint.)
+    /// When the browser sign-in handed over the browser's DataDome cookie and user agent, they
+    /// go along too (`Cookie: datadome=…`, `x-datadome-clientid`, `User-Agent`), and a renewed
+    /// cookie from the answer is kept. DataDome may still refuse: it also fingerprints the
+    /// connection, which noxx can't make look like the browser's.
     ///
     /// Write endpoints sit behind DataDome bot protection: without a DataDome cookie from a
     /// real browser session SoundCloud may answer 403 with a captcha link. That refusal is
@@ -549,6 +587,13 @@ impl SoundCloud {
         let endpoint = format!("/users/{uid}/track_likes/{track_id}");
         let mut client_id = self.client_id(false).await?;
         let app_version = self.app_version().await;
+        let (datadome, browser_ua) = self
+            .session
+            .read()
+            .unwrap()
+            .as_ref()
+            .map(|s| (s.datadome.clone(), s.user_agent.clone()))
+            .unwrap_or_default();
         let mut refreshed = false;
         let mut attempt = 0usize;
         loop {
@@ -558,13 +603,24 @@ impl SoundCloud {
             }
             let url = Self::build_url(&endpoint, &params, &client_id)?;
             let req = if on { self.http.put(url) } else { self.http.delete(url) };
-            let req = req
+            let mut req = req
                 .header(ACCEPT, "application/json, text/javascript, */*; q=0.01")
                 .header(AUTHORIZATION, format!("OAuth {token}"))
                 .header(ORIGIN, WEB_BASE)
                 .header(REFERER, format!("{WEB_BASE}/"))
                 .header(CONTENT_LENGTH, "0")
+                .header("Sec-Fetch-Site", "same-site")
+                .header("Sec-Fetch-Mode", "cors")
+                .header("Sec-Fetch-Dest", "empty")
                 .body(Vec::<u8>::new());
+            // As the browser that signed in: its DataDome cookie, also as the header the web
+            // client sends, and its user agent (DataDome ties the cookie to it).
+            if !datadome.is_empty() {
+                req = req.header(COOKIE, format!("datadome={datadome}")).header("x-datadome-clientid", datadome.as_str());
+            }
+            if !browser_ua.is_empty() {
+                req = req.header(USER_AGENT_HEADER, browser_ua.as_str());
+            }
             let res = match req.send().await {
                 Ok(r) => r,
                 Err(e) if attempt < RETRY_DELAYS_MS.len() => {
@@ -576,6 +632,10 @@ impl SoundCloud {
                 Err(e) => return Err(msg(format!("SoundCloud request failed: {e}"))),
             };
             let status = res.status().as_u16();
+            // DataDome renews its cookie on answers (also on a refusal): keep the newest.
+            if let Some(v) = res.headers().get_all(SET_COOKIE).iter().filter_map(|h| h.to_str().ok()).find_map(datadome_of_set_cookie) {
+                self.set_datadome(&v);
+            }
             if res.status().is_success() || (!on && status == 404) {
                 return Ok(());
             }
@@ -1190,6 +1250,8 @@ mod tests {
             user_id: "1".into(),
             username: "x".into(),
             avatar: String::new(),
+            datadome: String::new(),
+            user_agent: String::new(),
         });
         let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let f = fired.clone();
@@ -1216,6 +1278,12 @@ mod tests {
         assert!(is_datadome(true, ""));
         assert!(!is_datadome(false, r#"{"errors":[{"error_message":"Forbidden"}]}"#));
         assert!(like_refusal(403, true).contains("bot check"));
+        assert_eq!(
+            datadome_of_set_cookie("datadome=Ab~12_x; Max-Age=31536000; Domain=.soundcloud.com; Path=/; Secure; SameSite=Lax").as_deref(),
+            Some("Ab~12_x")
+        );
+        assert_eq!(datadome_of_set_cookie("datadome=; Max-Age=0"), None);
+        assert_eq!(datadome_of_set_cookie("sc_anonymous_id=1"), None);
         assert!(like_refusal(403, false).contains("(403)"));
         assert_eq!(app_version_of(&serde_json::json!({ "app": "1733488523" })), "1733488523");
         assert_eq!(app_version_of(&serde_json::json!({ "app": 1733488523u64 })), "1733488523");

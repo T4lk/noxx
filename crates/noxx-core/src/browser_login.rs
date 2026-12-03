@@ -21,7 +21,7 @@ const LIFETIME: Duration = Duration::from_secs(600);
 
 fn bookmarklet() -> String {
     format!(
-        "javascript:(()=>{{if(!/(^|\\.)soundcloud\\.com$/.test(location.hostname)){{alert('Open soundcloud.com first, then click this bookmark there.');return}}const m=document.cookie.match(/(?:^|; )oauth_token=([^;]+)/);if(!m){{alert('Sign in to SoundCloud first, then click this bookmark again.');return}}location.href='http://127.0.0.1:{PORT}/cb#'+m[1]}})()"
+        "javascript:(()=>{{if(!/(^|\\.)soundcloud\\.com$/.test(location.hostname)){{alert('Open soundcloud.com first, then click this bookmark there.');return}}const c=n=>(document.cookie.match(new RegExp('(?:^|; )'+n+'=([^;]+)'))||[])[1]||'',t=c('oauth_token');if(!t){{alert('Sign in to SoundCloud first, then click this bookmark again.');return}}location.href='http://127.0.0.1:{PORT}/cb#'+new URLSearchParams({{t,dd:c('datadome'),ua:navigator.userAgent}})}})()"
     )
 }
 
@@ -49,7 +49,7 @@ fn index_html() -> String {
 fn callback_html() -> String {
     page(
         "<h1 id=t>Signing in…</h1><p id=m class=muted></p><script>\
-const tok=decodeURIComponent(location.hash.slice(1));history.replaceState(null,'',location.pathname);\
+const raw=location.hash.slice(1),tok=raw.startsWith('t=')?raw:decodeURIComponent(raw);history.replaceState(null,'',location.pathname);\
 const t=document.getElementById('t'),m=document.getElementById('m');\
 if(!tok){t.textContent='No login found';m.textContent='Click the bookmark while you are on soundcloud.com and signed in.';}\
 else fetch('/token',{method:'POST',headers:{'Content-Type':'text/plain'},body:tok}).then(r=>r.text().then(x=>[r.ok,x])).then(([ok,x])=>{\
@@ -70,6 +70,27 @@ fn clean_token(raw: &str) -> String {
     let t = t.trim().trim_matches('"').trim();
     let t = t.strip_prefix("OAuth ").unwrap_or(t).trim();
     t.to_string()
+}
+
+/// What `/token` receives: `t=<token>&dd=<DataDome cookie>&ua=<user agent>` from the current
+/// bookmark, or the bare token from bookmarks made before it.
+fn parse_login(body: &str) -> (String, crate::soundcloud::BrowserContext) {
+    let body = body.trim();
+    if !body.starts_with("t=") {
+        return (clean_token(body), Default::default());
+    }
+    let mut token = String::new();
+    let mut ctx = crate::soundcloud::BrowserContext::default();
+    for (k, v) in url::form_urlencoded::parse(body.as_bytes()) {
+        match k.as_ref() {
+            "t" => token = clean_token(&v),
+            // A cookie value: printable ASCII, no separators.
+            "dd" if v.len() <= 1024 && v.bytes().all(|b| b.is_ascii_graphic() && b != b';' && b != b',') => ctx.datadome = v.into_owned(),
+            "ua" if v.len() <= 512 && v.bytes().all(|b| (b' '..=b'~').contains(&b)) => ctx.user_agent = v.trim().to_string(),
+            _ => {}
+        }
+    }
+    (token, ctx)
 }
 
 /// Length and character classes of a value, for logs (never the value itself).
@@ -159,15 +180,21 @@ pub fn run(app: AppHandle) -> Result<String, String> {
             ("GET", "/") => respond(&mut sock, "200 OK", "text/html", &index_html()),
             ("GET", "/cb") => respond(&mut sock, "200 OK", "text/html", &callback_html()),
             ("POST", "/token") => {
-                let token = clean_token(&body);
+                let (token, browser) = parse_login(&body);
                 if token.is_empty() || token.len() > 1024 || !token.bytes().all(|b| b.is_ascii_graphic()) {
                     // Never log the token itself, only its shape.
                     crate::logging::line(&app.data_dir, "warn", &format!("browser sign-in: rejected login value ({})", shape(&body)));
                     respond(&mut sock, "400 Bad Request", "text/plain", "That doesn't look like a SoundCloud login. Make sure you're signed in on soundcloud.com, then click the bookmark again.");
                     continue;
                 }
+                // Presence only, never the values.
+                crate::logging::line(
+                    &app.data_dir,
+                    "info",
+                    &format!("browser sign-in: datadome cookie {}, user agent {}", if browser.datadome.is_empty() { "missing" } else { "present" }, if browser.user_agent.is_empty() { "missing" } else { "present" }),
+                );
                 let sc = app.sc.clone();
-                match app.rt.block_on(sc.login_with_token(&token)) {
+                match app.rt.block_on(sc.login_with_browser_token(&token, browser)) {
                     Ok(status) => {
                         let name = status.username.clone();
                         respond(&mut sock, "200 OK", "text/plain", if name.trim().is_empty() { "your account" } else { &name });
@@ -200,5 +227,26 @@ mod tests {
         assert!(b.starts_with("javascript:"));
         assert!(b.contains("http://127.0.0.1:47231/cb#"));
         assert!(b.contains("oauth_token"));
+        assert!(b.contains("datadome") && b.contains("navigator.userAgent"));
+    }
+
+    #[test]
+    fn login_with_and_without_browser_context() {
+        let t = "2-312345-123456789-AbCdEfGhIjKlMn";
+        // Old bookmarks: the bare token.
+        let (tok, ctx) = super::parse_login(t);
+        assert_eq!(tok, t);
+        assert_eq!(ctx, Default::default());
+        // The current bookmark (URLSearchParams encoding).
+        let body = format!("t={t}&dd=AbC~123_-xyz&ua=Mozilla%2F5.0+%28Windows+NT+10.0%29+Chrome%2F142.0");
+        let (tok, ctx) = super::parse_login(&body);
+        assert_eq!(tok, t);
+        assert_eq!(ctx.datadome, "AbC~123_-xyz");
+        assert_eq!(ctx.user_agent, "Mozilla/5.0 (Windows NT 10.0) Chrome/142.0");
+        // No cookie, or one that would break the header: left out.
+        let (_, ctx) = super::parse_login(&format!("t={t}&dd=&ua=X"));
+        assert_eq!(ctx.datadome, "");
+        let (_, ctx) = super::parse_login(&format!("t={t}&dd=a%3Bb&ua=X%0AY"));
+        assert_eq!((ctx.datadome.as_str(), ctx.user_agent.as_str()), ("", ""));
     }
 }
