@@ -9,7 +9,13 @@ on:
     branches: [main]
     tags: ['v*']
   pull_request:
+  # Run manually with platform=windows or linux to build only that one.
   workflow_dispatch:
+    inputs:
+      platform:
+        type: choice
+        options: [all, windows, linux]
+        default: all
 
 permissions:
   contents: write
@@ -19,6 +25,7 @@ env:
 
 jobs:
   windows:
+    if: github.event_name != 'workflow_dispatch' || inputs.platform != 'linux'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,7 +43,10 @@ jobs:
       - name: Test
         run: cargo test --workspace --lib --bins --locked
 
-      # NSIS is preinstalled on windows-latest; scripts/package.ps1 finds makensis.
+      # windows-latest (Server 2025) no longer ships NSIS; package.ps1 finds this install.
+      - name: Install NSIS
+        run: choco install nsis -y --no-progress
+
       - name: Build installer and portable zip
         shell: pwsh
         env:
@@ -59,6 +69,7 @@ jobs:
           generate_release_notes: true
 
   linux:
+    if: github.event_name != 'workflow_dispatch' || inputs.platform != 'windows'
     # 22.04 for an older glibc floor, so the AppImage and .deb run on more distros.
     runs-on: ubuntu-22.04
     steps:
