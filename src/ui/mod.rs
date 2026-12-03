@@ -1134,19 +1134,36 @@ impl Render for NoxxApp {
             .text_size(tx(14.0))
             .flex()
             .flex_col()
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                // A release outside the window never reaches us: a move with
-                // the button up ends any drag.
-                if ev.pressed_button != Some(MouseButton::Left) {
-                    if this.drag.is_some() {
-                        this.end_drag(cx);
-                    }
-                    return;
-                }
-                if this.drag.is_some() {
-                    this.slider_to(ev.position, cx);
-                }
-            }))
+            // A slider drag follows the pointer wherever it is: `on_mouse_move` only
+            // fires over an uncovered part of the root, so a drag inside a popover
+            // (the sound panel's EQ) never moved. While dragging, listen window-wide.
+            .when(self.drag.is_some(), |d| {
+                let view = cx.entity().downgrade();
+                d.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |_, _, window, _| {
+                            let view = view.clone();
+                            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                                if phase != DispatchPhase::Capture {
+                                    return;
+                                }
+                                let _ = view.update(cx, |this, cx| {
+                                    // A release outside the window never reaches us: a
+                                    // move with the button up ends the drag.
+                                    if ev.pressed_button != Some(MouseButton::Left) {
+                                        this.end_drag(cx);
+                                    } else if this.drag.is_some() {
+                                        this.slider_to(ev.position, cx);
+                                    }
+                                });
+                            });
+                        },
+                    )
+                    .absolute()
+                    .size_0(),
+                )
+            })
             .capture_any_mouse_up(cx.listener(|this, _: &MouseUpEvent, _, cx| {
                 if this.pressed.take().is_some() {
                     cx.notify();

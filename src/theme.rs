@@ -255,6 +255,12 @@ pub fn ca(hex_rgba: u32) -> Hsla {
     col.into()
 }
 
+/// A theme colour at full opacity, even while see-through panels are on: for popovers,
+/// which Tauri kept readable with a backdrop blur GPUI does not have.
+pub fn solid(hex: u32) -> Hsla {
+    rgb(mapped(hex).0).into()
+}
+
 /// The theme's ground, as a plain value.
 pub fn ground_hex() -> u32 {
     mapped(GROUND).0

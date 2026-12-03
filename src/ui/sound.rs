@@ -934,7 +934,7 @@ impl NoxxApp {
             .w(p(w))
             .h(p(h))
             .rounded(rx(16.0))
-            .bg(c(PANEL))
+            .bg(crate::theme::solid(PANEL))
             .shadow(vec![
                 BoxShadow { color: ca(RING), offset: point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(1.0), inset: true },
                 BoxShadow { color: ca(0x000000A6), offset: point(px(0.0), px(20.0)), blur_radius: px(60.0), spread_radius: px(0.0), inset: false },
