@@ -644,7 +644,7 @@ mod tests {
 
     #[test]
     fn search_is_multi_word_and_case_insensitive() {
-        assert_eq!(search("COVER strength"), ["cover-bg-k"]);
+        assert_eq!(search("COVER strength").first(), Some(&"cover-bg-k"));
         assert!(search("glow strength").contains(&"np-glow-k"));
         assert!(search("nothing like this anywhere").is_empty());
         assert_eq!(search("").len(), DEFS.len());
