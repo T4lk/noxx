@@ -114,6 +114,9 @@ impl AssetSource for AppAssets {
                 "../brand/noxx-mark.svg"
             ))));
         }
+        if path == HEART_FILL {
+            return Ok(Some(Cow::Borrowed(include_bytes!("../assets/icons/heart-fill.svg"))));
+        }
         if let Some(bytes) = AppIcons.load(path)? {
             return Ok(Some(bytes));
         }
@@ -151,6 +154,18 @@ pub fn mark(size: f32, color: Hsla) -> Svg {
         .flex_none()
         .size(crate::theme::px(size))
         .text_color(color)
+}
+
+/// Lucide's heart, filled: the "liked" state of every like button.
+pub const HEART_FILL: &str = "icons/heart-fill.svg";
+
+/// The like heart at `size` px: filled when `liked`, else the outline icon.
+pub fn heart(liked: bool, size: f32, color: Hsla) -> Svg {
+    if liked {
+        svg().path(HEART_FILL).flex_none().size(crate::theme::px(size)).text_color(color)
+    } else {
+        icon(IconName::Heart, size, color)
+    }
 }
 
 /// A Lucide icon at `size` px, tinted with `color`.

@@ -241,6 +241,22 @@ fn mapped(hex: u32) -> (u32, f32) {
     LOOK.with(|l| l.borrow().map.get(&hex).copied().unwrap_or((hex, 1.0)))
 }
 
+/// Copy the current look's text colours into gpui-component's theme (inputs read
+/// theirs from it). Run every frame after the look is set; writes only on a change,
+/// so switching to a light theme no longer leaves light text in the search box.
+pub fn sync_components(cx: &mut gpui_kit::App) {
+    let (fg, muted, caret, sel) = (c(TEXT), c(MUTE), c(ACCENT), c(ACCENT).opacity(0.28));
+    let t = gpui_kit::component::Theme::global(cx);
+    if t.foreground == fg && t.muted_foreground == muted && t.caret == caret && t.selection == sel {
+        return;
+    }
+    let t = gpui_kit::component::Theme::global_mut(cx);
+    t.foreground = fg;
+    t.muted_foreground = muted;
+    t.caret = caret;
+    t.selection = sel;
+}
+
 pub fn c(hex: u32) -> Hsla {
     let (v, a) = mapped(hex);
     let mut col: Rgba = rgb(v);

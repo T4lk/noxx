@@ -183,11 +183,34 @@ pub fn placeholder(size: f32, radius: f32) -> Div {
 /// A square cover, loaded asynchronously with a placeholder while it loads
 /// (and if it fails).
 pub fn cover(src: Option<&str>, size: f32, radius: f32) -> AnyElement {
+    cover_from(src, size, size, radius)
+}
+
+/// A cover drawn at `size` but fetched at `fetch` px: for covers whose size animates
+/// (My Wave), so the source stays one image instead of switching resolution (and
+/// flashing the placeholder) as the size crosses a CDN size step.
+pub fn cover_from(src: Option<&str>, fetch: f32, size: f32, radius: f32) -> AnyElement {
+    match src {
+        Some(s) => img(image_source(&super::images::sized(s, fetch)))
+            .size(px(size))
+            .flex_none()
+            .rounded(rx(radius))
+            .object_fit(ObjectFit::Cover)
+            .with_loading(move || placeholder(size, radius).into_any_element())
+            .with_fallback(move || placeholder(size, radius).into_any_element())
+            .into_any_element(),
+        None => placeholder(size, radius).into_any_element(),
+    }
+}
+
+/// A cover with only its left corners rounded (list tiles whose own left corners
+/// it sits in: GPUI clips children to the parent's rectangle, not its rounding).
+pub fn cover_left(src: Option<&str>, size: f32, radius: f32) -> AnyElement {
     match src {
         Some(s) => img(image_source(&super::images::sized(s, size)))
             .size(px(size))
             .flex_none()
-            .rounded(rx(radius))
+            .rounded_l(rx(radius))
             .object_fit(ObjectFit::Cover)
             .with_loading(move || placeholder(size, radius).into_any_element())
             .with_fallback(move || placeholder(size, radius).into_any_element())

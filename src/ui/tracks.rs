@@ -123,14 +123,25 @@ impl NoxxApp {
                 .child((ix + 1).to_string())
                 .into_any_element()
         };
+        // The like button keeps its place: always shown (filled) on a liked song, on
+        // hover otherwise; queue and more appear on hover. Nothing shifts.
+        let on_hover = |d: Stateful<Div>, g: &SharedString| d.invisible().group_hover(g.clone(), |s| s.visible());
+        let like_btn = self
+            .surface(format!("{id}-like"), c(HOVER).opacity(0.0), c(HOVER), c(HIGHEST), 8.0, cx)
+            .size(px(32.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .child(crate::assets::heart(liked, 16.0, if liked { c(ACCENT) } else { c(DIM) }));
+        let like_btn = if liked && !opts.hide_fav { like_btn } else { on_hover(like_btn, &group) };
         let actions = div()
             .flex()
             .items_center()
             .gap(px(2.0))
-            .invisible()
-            .group_hover(group.clone(), |s| s.visible())
             .child(
-                self.row_act(cx, format!("{id}-like"), IconName::Heart, liked)
+                like_btn
                     .tooltip(tip(if liked { "Remove from likes" } else { "Add to likes" }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
@@ -138,7 +149,7 @@ impl NoxxApp {
                         this.state.update(cx, |s, cx| s.toggle_like(&t, cx));
                     })),
             )
-            .child(
+            .child(on_hover(
                 self.row_act(cx, format!("{id}-q"), IconName::ListEnd, false)
                     .tooltip(tip("Add to queue"))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -146,8 +157,9 @@ impl NoxxApp {
                         let t = t_queue.clone();
                         this.state.update(cx, |s, cx| s.add_to_queue(t, false, cx));
                     })),
-            )
-            .child(
+                &group,
+            ))
+            .child(on_hover(
                 self.row_act(cx, format!("{id}-more"), IconName::Ellipsis, false).on_click(cx.listener(
                     move |this, ev: &ClickEvent, _, cx| {
                         cx.stop_propagation();
@@ -155,7 +167,8 @@ impl NoxxApp {
                         this.open_row_menu(&t_menu2, &src3, pos, cx);
                     },
                 )),
-            );
+                &group,
+            ));
         let rest = if playing { c(RAISED) } else { c(PANEL).opacity(0.0) };
         self.surface(id, rest, c(RAISED), c(HIGHEST), 10.0, cx)
             .group(group)
@@ -211,7 +224,6 @@ impl NoxxApp {
             )
             .children((!badges.is_empty()).then(|| like_badges(&badges)))
             .child(actions)
-            .when(liked && !opts.hide_fav, |d| d.child(icon(IconName::Heart, 13.0, c(ACCENT))))
             .child(
                 div()
                     .w(px(44.0))

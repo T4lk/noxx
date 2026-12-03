@@ -304,10 +304,20 @@ impl NoxxApp {
         for (i, p) in home.quick_picks.iter().take(9).enumerate() {
             let id = p.id.clone();
             let kind = p.kind;
+            // The art rounds its own left corners: the tile's rounding does not clip it.
             let art = if kind == PlaylistKind::Liked {
-                liked_art(54.0, 0.0)
+                div()
+                    .size(px(54.0))
+                    .flex_none()
+                    .rounded_l(rx(10.0))
+                    .bg(c(HIGHEST))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon(IconName::Heart, 54.0 * 0.4, c(TEXT)))
+                    .into_any_element()
             } else {
-                cover(p.artwork.as_deref(), 54.0, 0.0)
+                super::widgets::cover_left(p.artwork.as_deref(), 54.0, 10.0)
             };
             tiles.push(
                 self.surface(format!("qp-{i}"), c(RAISED), c(HOVER), c(HIGHEST), 10.0, cx)
@@ -318,7 +328,7 @@ impl NoxxApp {
                     .items_center()
                     .gap(px(12.0))
                     .cursor_pointer()
-                    .child(div().rounded_l(rx(10.0)).overflow_hidden().child(art))
+                    .child(art)
                     .child(
                         div()
                             .flex_1()

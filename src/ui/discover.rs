@@ -26,6 +26,9 @@ pub fn flow_look(d: usize) -> (f32, f32) {
     }
 }
 
+/// Lines GPUI reports for one mouse-wheel notch (Linux `SCROLL_LINES`).
+const WHEEL_LINES: f32 = 3.0;
+
 /// My Wave card size: discover.css:50 `--wave-card: clamp(170px, 26vh, 290px)`.
 pub fn wave_card_size(vh: f32) -> f32 {
     (vh * 0.26).clamp(170.0, 290.0)
@@ -150,6 +153,26 @@ impl NoxxApp {
     fn wave_card(&mut self, wave: &[TrackRow], basis: &str, cw: f32, body_h: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let n = wave.len();
         let focus = self.wave_focus.min(n.saturating_sub(1));
+        // Preload the covers around the focus (more ahead than behind) at the size the
+        // cards fetch them, so a fast scroll finds them decoded instead of empty.
+        {
+            let card_px = wave_card_size(f32::from(window.viewport_size().height));
+            let lo = focus.saturating_sub(4);
+            let hi = (focus + 14).min(n);
+            for t in &wave[lo..hi] {
+                if let Some(a) = t.artwork.as_deref() {
+                    let url = super::images::sized(a, card_px);
+                    let res: Resource = if url.starts_with("http://") || url.starts_with("https://") {
+                        Resource::Uri(SharedUri::from(url))
+                    } else {
+                        std::path::PathBuf::from(url).into()
+                    };
+                    self.images.update(cx, |c, cx| {
+                        let _ = c.load(&res, window, cx);
+                    });
+                }
+            }
+        }
         // Never-ending: fetch more songs while a few are still ahead.
         if n > 0 && focus + 15 >= n {
             self.state.update(cx, |s, cx| s.extend_wave(cx));
@@ -178,16 +201,29 @@ impl NoxxApp {
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
                 let last = n.saturating_sub(1) as f32;
                 match ev.delta {
-                    // Mouse wheel: one card per notch. No throttle, so a fast spin
-                    // glides across several cards in one eased slide.
+                    // Mouse wheel: exactly one card per notch. GPUI reports a notch as
+                    // 3 lines (Linux `SCROLL_LINES`; high-res wheels split it into
+                    // smaller events), so lines add up and every 3 move one card. A
+                    // fast spin still glides across several cards in one eased slide.
                     ScrollDelta::Lines(l) => {
                         let v = if l.x.abs() > l.y.abs() { l.x } else { l.y };
                         if v.abs() < 0.01 {
                             return;
                         }
-                        let notches = v.abs().round().max(1.0) * -v.signum();
+                        let now = std::time::Instant::now();
+                        let idle = now.duration_since(this.wave_wheel_at).as_millis() > 300;
+                        if idle || this.wave_lines.signum() != v.signum() {
+                            this.wave_lines = 0.0;
+                        }
+                        this.wave_wheel_at = now;
+                        this.wave_lines += v / WHEEL_LINES;
+                        let cards = this.wave_lines.trunc();
+                        this.wave_lines -= cards;
+                        if cards == 0.0 {
+                            return;
+                        }
                         this.wave_drag = 0.0;
-                        this.wave_focus = (this.wave_focus as f32 + notches).clamp(0.0, last) as usize;
+                        this.wave_focus = (this.wave_focus as f32 - cards).clamp(0.0, last) as usize;
                     }
                     // Trackpad / smooth scrolling: the flow follows the fingers,
                     // then settles on the nearest card.
@@ -258,7 +294,8 @@ impl NoxxApp {
                 }])
                 .opacity(o)
                 .cursor_pointer()
-                .child(cover(t.artwork.as_deref(), size, 28.0 * s))
+                // Fetched at the full card size: the scale animates every slide.
+                .child(super::widgets::cover_from(t.artwork.as_deref(), card, size, 28.0 * s))
                 .children(blurred.map(|b| {
                     img(b).absolute().top_0().left_0().size_full().rounded(rx(28.0 * s)).object_fit(ObjectFit::Cover).opacity(blur)
                 }))
@@ -335,24 +372,24 @@ impl NoxxApp {
         let seq = self.fx.ambient_seq;
         // The previous cover stays underneath while the new one fades in, so a
         // slide crossfades instead of dipping to dark.
+        // Both fill the card exactly and round themselves: GPUI clips children to the
+        // card's rectangle, not its rounded corners, so a bigger image squared them off.
         let prev = self.fx.ambient_prev.clone().filter(|_| ambient_on).map(|amb| {
             div()
                 .absolute()
-                .top(px(-40.0))
-                .left(px(-40.0))
-                .right(px(-40.0))
-                .bottom(px(-40.0))
+                .top_0()
+                .left_0()
+                .size_full()
                 .opacity(0.35)
-                .child(img(amb).size_full().object_fit(ObjectFit::Cover))
+                .child(img(amb).size_full().rounded(rx(16.0)).object_fit(ObjectFit::Cover))
         });
         let ambient = self.wave_ambient(amb_src.as_deref(), window, cx).filter(|_| ambient_on).map(|amb| {
             div()
                 .absolute()
-                .top(px(-40.0))
-                .left(px(-40.0))
-                .right(px(-40.0))
-                .bottom(px(-40.0))
-                .child(img(amb).size_full().object_fit(ObjectFit::Cover))
+                .top_0()
+                .left_0()
+                .size_full()
+                .child(img(amb).size_full().rounded(rx(16.0)).object_fit(ObjectFit::Cover))
                 .with_animation(("wave-amb", seq), motion::anim(motion::FADE_MS + 40), |d, t| d.opacity(0.35 * t))
         });
         div()

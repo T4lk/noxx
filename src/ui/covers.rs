@@ -314,7 +314,8 @@ impl CoverFx {
         self.wave_at = now;
         let pos = match self.wave_pos {
             Some(p) if !reduce_motion && (p - target).abs() < 4.0 => {
-                let next = p + (target - p) * (dt * 25.0).min(1.0);
+                // ≈200 ms to settle: soft enough to read as a glide, quick enough to follow a spin.
+                let next = p + (target - p) * (dt * 15.0).min(1.0);
                 if (next - target).abs() < 0.004 { target } else { next }
             }
             _ => target,

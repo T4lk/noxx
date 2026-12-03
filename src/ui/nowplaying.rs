@@ -65,6 +65,7 @@ impl NoxxApp {
         let t_like = t.clone();
         let like = self
             .icon_btn("np-like", IconName::Heart, 38.0, 19.0, liked, cx)
+            .when(liked, |d| d.child(div().absolute().size_full().flex().items_center().justify_center().child(crate::assets::heart(true, 19.0, c(ACCENT)))))
             .tooltip(super::widgets::tip(if liked { "Remove from likes" } else { "Add to likes" }))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let t = t_like.clone();

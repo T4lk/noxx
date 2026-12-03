@@ -242,6 +242,8 @@ pub struct NoxxApp {
     /// Trackpad swipe on My Wave: how far (in cards) the flow is dragged past
     /// the focused card; settles back to 0 once the swipe stops.
     pub(crate) wave_drag: f32,
+    /// Mouse-wheel notches not yet turned into a card step (fractions of a notch).
+    pub(crate) wave_lines: f32,
     pub(crate) wave_wheel_at: Instant,
     /// Shaped covers, visualizers and their frame clock (covers.rs).
     fx: covers::CoverFx,
@@ -368,6 +370,7 @@ impl NoxxApp {
             settings_ui: Default::default(),
             wave_focus: 0,
             wave_drag: 0.0,
+            wave_lines: 0.0,
             wave_wheel_at: Instant::now(),
             _subs: subs,
         };
@@ -1092,6 +1095,7 @@ impl Render for NoxxApp {
         self.images.update(cx, |c, cx| c.begin_frame(window, cx));
         self.sync_glow(window, cx);
         self.sync_look(cx);
+        crate::theme::sync_components(cx);
         {
             let p = &self.state.read(cx).prefs;
             motion::set_perf(p.perf_mode);
