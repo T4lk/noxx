@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=noxx
+GenericName=Music player
+Comment=Fast music player for SoundCloud, YouTube and YouTube Music
+Exec=noxx
+Icon=noxx
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=music;player;soundcloud;youtube;
+StartupWMClass=noxx
