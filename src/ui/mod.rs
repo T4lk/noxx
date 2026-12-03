@@ -243,6 +243,9 @@ pub struct NoxxApp {
     /// the focused card; settles back to 0 once the swipe stops.
     pub(crate) wave_drag: f32,
     pub(crate) wave_wheel_at: Instant,
+    /// Mouse wheel on My Wave: notches not yet turned into a card step (high-resolution
+    /// wheels send fractions of a notch).
+    pub(crate) wave_wheel_acc: f32,
     /// Shaped covers, visualizers and their frame clock (covers.rs).
     fx: covers::CoverFx,
     /// Glow orbs, the karaoke visualizer and lyric line motion (ambient.rs).
@@ -369,6 +372,7 @@ impl NoxxApp {
             wave_focus: 0,
             wave_drag: 0.0,
             wave_wheel_at: Instant::now(),
+            wave_wheel_acc: 0.0,
             _subs: subs,
         };
         let prefs = me.state.read(cx).prefs.clone();

@@ -150,6 +150,27 @@ pub fn cursor_in(window: &gpui_kit::Window) -> Option<gpui_kit::Point<gpui_kit::
 
 pub use win32::{hide_hwnd, is_minimized, is_visible, minimize, restore, show_and_focus};
 
+/// How many "lines" GPUI reports for one wheel notch: Windows scales each notch by the
+/// user's lines-per-notch (vertical) or chars-per-notch (horizontal) setting, 3 by default.
+/// `None` when a notch scrolls a whole page.
+#[cfg(windows)]
+pub fn wheel_lines_per_notch(horizontal: bool) -> Option<f32> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES, SystemParametersInfoW};
+    let mut n: u32 = 3;
+    let what = if horizontal { SPI_GETWHEELSCROLLCHARS } else { SPI_GETWHEELSCROLLLINES };
+    let ok = unsafe { SystemParametersInfoW(what, 0, (&mut n as *mut u32).cast(), 0) } != 0;
+    match (ok, n) {
+        (false, _) => Some(3.0),
+        (true, u32::MAX) => None,
+        (true, n) => Some(n.max(1) as f32),
+    }
+}
+/// Elsewhere GPUI reports one line per notch.
+#[cfg(not(windows))]
+pub fn wheel_lines_per_notch(_horizontal: bool) -> Option<f32> {
+    Some(1.0)
+}
+
 /// One window's entry in `.window-state.json` (tauri-plugin-window-state v2 fields, physical px).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

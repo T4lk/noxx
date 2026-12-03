@@ -181,13 +181,18 @@ impl NoxxApp {
                     // Mouse wheel: one card per notch. No throttle, so a fast spin
                     // glides across several cards in one eased slide.
                     ScrollDelta::Lines(l) => {
-                        let v = if l.x.abs() > l.y.abs() { l.x } else { l.y };
+                        let horizontal = l.x.abs() > l.y.abs();
+                        let v = if horizontal { l.x } else { l.y };
                         if v.abs() < 0.01 {
                             return;
                         }
-                        let notches = v.abs().round().max(1.0) * -v.signum();
+                        let steps = wheel_steps(&mut this.wave_wheel_acc, -v, crate::system::window::wheel_lines_per_notch(horizontal));
                         this.wave_drag = 0.0;
-                        this.wave_focus = (this.wave_focus as f32 + notches).clamp(0.0, last) as usize;
+                        if steps == 0.0 {
+                            cx.stop_propagation();
+                            return;
+                        }
+                        this.wave_focus = (this.wave_focus as f32 + steps).clamp(0.0, last) as usize;
                     }
                     // Trackpad / smooth scrolling: the flow follows the fingers,
                     // then settles on the nearest card.
@@ -407,9 +412,55 @@ impl NoxxApp {
     }
 }
 
+/// Whole cards to move for a wheel delta of `lines` (signed, + = forward). GPUI reports each
+/// notch as `per_notch` lines (3 by default on Windows), so one notch is one card; fractions
+/// from high-resolution wheels add up in `acc` until they make a notch. `None`: the system
+/// scrolls a page per notch, so each event is one card.
+fn wheel_steps(acc: &mut f32, lines: f32, per_notch: Option<f32>) -> f32 {
+    let Some(per) = per_notch.filter(|p| *p > 0.0) else {
+        *acc = 0.0;
+        return lines.signum();
+    };
+    // Turning back drops what was left over the other way.
+    if *acc != 0.0 && acc.signum() != lines.signum() {
+        *acc = 0.0;
+    }
+    *acc += lines / per;
+    // A hair under a whole notch still counts (float noise from the division).
+    let steps = (*acc + 0.01 * acc.signum()).trunc();
+    *acc -= steps;
+    if steps != 0.0 && acc.abs() < 0.02 {
+        *acc = 0.0;
+    }
+    steps
+}
+
 #[cfg(test)]
 mod tests {
     use super::flow_look;
+
+    #[test]
+    fn one_wheel_notch_is_one_card() {
+        use super::wheel_steps;
+        let mut acc = 0.0;
+        // Windows default: 3 lines per notch.
+        assert_eq!(wheel_steps(&mut acc, 3.0, Some(3.0)), 1.0);
+        assert_eq!(wheel_steps(&mut acc, -3.0, Some(3.0)), -1.0);
+        assert_eq!(wheel_steps(&mut acc, 6.0, Some(3.0)), 2.0, "two notches in one event");
+        // A high-resolution wheel: thirds of a notch add up to one card.
+        assert_eq!(wheel_steps(&mut acc, 1.0, Some(3.0)), 0.0);
+        assert_eq!(wheel_steps(&mut acc, 1.0, Some(3.0)), 0.0);
+        assert_eq!(wheel_steps(&mut acc, 1.0, Some(3.0)), 1.0);
+        assert_eq!(acc, 0.0);
+        // Turning back forgets the partial notch the other way.
+        assert_eq!(wheel_steps(&mut acc, 2.0, Some(3.0)), 0.0);
+        assert_eq!(wheel_steps(&mut acc, -3.0, Some(3.0)), -1.0);
+        // Other lines-per-notch settings, and page scrolling.
+        assert_eq!(wheel_steps(&mut acc, 10.0, Some(10.0)), 1.0);
+        assert_eq!(wheel_steps(&mut acc, 1.0, Some(1.0)), 1.0);
+        assert_eq!(wheel_steps(&mut acc, 1.0, None), 1.0);
+        assert_eq!(wheel_steps(&mut acc, -1.0, None), -1.0);
+    }
 
     #[test]
     fn wave_cards_follow_discover_css() {
