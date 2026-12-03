@@ -356,22 +356,32 @@ impl NoxxApp {
                 }
             });
             let base_color = if runs.is_some() { dim } else { ink.opacity(opacity) };
-            let text_at = |f: f32, color: Hsla| {
+            // `hidden`: the layout-only copy. Karaoke runs carry their own colours, which
+            // win over the base colour, so they are cleared here too or both copies show.
+            let text_at = |f: f32, color: Hsla, hidden: bool| {
                 let d = div().text_size(tx(f)).line_height(tx(f * line_h)).font_weight(weight).text_color(color);
                 match &runs {
-                    Some(r) => d.child(StyledText::new(l.text.clone()).with_runs(text_runs(r, weight, color))),
+                    Some(r) => {
+                        let mut tr = text_runs(r, weight, color);
+                        if hidden {
+                            for run in &mut tr {
+                                run.color = color;
+                            }
+                        }
+                        d.child(StyledText::new(l.text.clone()).with_runs(tr))
+                    }
                     None => d.child(l.text.clone()),
                 }
             };
             let body = if (scale - 1.0).abs() < 1e-3 {
-                text_at(font, base_color).into_any_element()
+                text_at(font, base_color, false).into_any_element()
             } else {
                 // `transform: scale()` without reflow (GPUI has no transforms): an invisible
                 // copy at the normal size holds the layout, and the visible copy is laid out
                 // at `scale` times the size and width on top of it, centred vertically and
                 // anchored left (full screen: centred), so it wraps the same way and grows
                 // about the same origin as Tauri's `transform-origin`.
-                let ghost = text_at(font, ink.opacity(0.0));
+                let ghost = text_at(font, ink.opacity(0.0), true);
                 let shown = div()
                     .absolute()
                     .top_0()
@@ -382,7 +392,7 @@ impl NoxxApp {
                     .flex()
                     .flex_col()
                     .justify_center()
-                    .child(text_at(font * scale, base_color));
+                    .child(text_at(font * scale, base_color, false));
                 div().relative().child(ghost).child(shown).into_any_element()
             };
             line = line.child(body).children(translation_line(tr, i, font * 0.66));
