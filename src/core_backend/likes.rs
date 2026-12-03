@@ -38,6 +38,8 @@ pub struct Entry {
     pub artist: String,
     /// Seconds.
     pub duration: u64,
+    /// Spotify's album cover ("" in caches written before covers were kept).
+    pub artwork: String,
 }
 
 fn path(dir: &Path) -> PathBuf {
@@ -77,7 +79,11 @@ pub fn rows(c: &Cache) -> Vec<TrackRow> {
             if !seen.insert(key.clone()) {
                 return None;
             }
-            let art = c.matched.get(&key).map(|t| t.artwork.trim()).filter(|a| !a.is_empty()).map(String::from);
+            // Spotify's own cover, else the matched track's.
+            let art = Some(e.artwork.trim())
+                .filter(|a| !a.is_empty())
+                .or_else(|| c.matched.get(&key).map(|t| t.artwork.trim()).filter(|a| !a.is_empty()))
+                .map(String::from);
             Some(TrackRow {
                 key,
                 title: e.title.clone(),

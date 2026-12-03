@@ -266,7 +266,19 @@ fn map_liked(it: &Value) -> Option<Item> {
         .map(|a| a.iter().map(|x| if x["profile"]["name"].is_string() { s(&x["profile"]["name"]) } else { s(&x["name"]) }).filter(|n| !n.is_empty()).collect::<Vec<_>>().join(", "))
         .unwrap_or_default();
     let ms = if t["duration"]["totalMilliseconds"].is_number() { &t["duration"]["totalMilliseconds"] } else { &t["trackDuration"]["totalMilliseconds"] };
-    Some(Item::new(title, artist, secs(ms)))
+    let mut item = Item::new(title, artist, secs(ms));
+    item.artwork = cover_url(&t["albumOfTrack"]["coverArt"]["sources"]);
+    Some(item)
+}
+
+/// The smallest album cover at least 300 px wide (else the largest), "" when there is none.
+fn cover_url(sources: &Value) -> String {
+    let mut all: Vec<(u64, String)> = sources
+        .as_array()
+        .map(|a| a.iter().filter_map(|x| Some((x["width"].as_u64().unwrap_or(0), x["url"].as_str()?.to_string()))).collect())
+        .unwrap_or_default();
+    all.sort_by_key(|(w, _)| *w);
+    all.iter().find(|(w, _)| *w >= 300).or(all.last()).map(|(_, u)| u.clone()).unwrap_or_default()
 }
 
 /// The signed-in user's Liked Songs, newest first: (tracks, how many Spotify says there are).
@@ -545,9 +557,12 @@ mod tests {
     fn liked_items_map() {
         let it = json!({ "addedAt": { "isoString": "2024-01-01T00:00:00Z" }, "track": { "_uri": "spotify:track:x", "data": {
             "__typename": "Track", "name": "Get Lucky", "duration": { "totalMilliseconds": 248413 },
-            "artists": { "items": [{ "profile": { "name": "Daft Punk" } }, { "profile": { "name": "Pharrell Williams" } }] } } } });
+            "artists": { "items": [{ "profile": { "name": "Daft Punk" } }, { "profile": { "name": "Pharrell Williams" } }] },
+            "albumOfTrack": { "coverArt": { "sources": [
+                { "url": "https://i/640", "width": 640 }, { "url": "https://i/64", "width": 64 }, { "url": "https://i/300", "width": 300 } ] } } } } });
         let t = map_liked(&it).expect("track");
         assert_eq!((t.title.as_str(), t.artist.as_str(), t.duration), ("Get Lucky", "Daft Punk, Pharrell Williams", 248));
+        assert_eq!(t.artwork, "https://i/300");
         assert!(map_liked(&json!({ "track": { "data": { "__typename": "Episode", "name": "x" } } })).is_none());
     }
 

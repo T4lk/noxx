@@ -52,16 +52,19 @@ pub struct Item {
     pub artist: String,
     #[serde(default)]
     pub duration: u64,
+    /// Cover art URL when the source gives one (Spotify likes).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub artwork: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track: Option<Track>,
 }
 
 impl Item {
     pub fn new(title: impl Into<String>, artist: impl Into<String>, duration: u64) -> Self {
-        Self { title: title.into(), artist: artist.into(), duration, track: None }
+        Self { title: title.into(), artist: artist.into(), duration, artwork: String::new(), track: None }
     }
     fn ready(t: Track) -> Self {
-        Self { title: t.title.clone(), artist: t.artist.clone(), duration: t.duration, track: Some(t) }
+        Self { title: t.title.clone(), artist: t.artist.clone(), duration: t.duration, artwork: t.artwork.clone(), track: Some(t) }
     }
 }
 
