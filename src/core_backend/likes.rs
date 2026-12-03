@@ -98,6 +98,22 @@ pub fn rows(c: &Cache) -> Vec<TrackRow> {
         .collect()
 }
 
+/// Gives Spotify entries (`sp:` ids) without a cover the one the cache holds: sessions saved
+/// before covers were kept would otherwise come back without art on every launch.
+pub fn fill_art<'a>(c: &Cache, tracks: impl IntoIterator<Item = &'a mut Track>) {
+    let art: HashMap<String, String> = rows(c).into_iter().filter_map(|r| Some((r.key, r.artwork?))).collect();
+    if art.is_empty() {
+        return;
+    }
+    for t in tracks {
+        if t.id.starts_with("sp:") && t.artwork.trim().is_empty() {
+            if let Some(a) = art.get(&t.id) {
+                t.artwork = a.clone();
+            }
+        }
+    }
+}
+
 /// Parses the core's `spotify_web_likes` answer (`{likes: [{title, artist, duration}], total}`).
 pub fn entries(v: &serde_json::Value) -> Vec<Entry> {
     v["likes"]
@@ -221,6 +237,25 @@ mod tests {
         forget(&d);
         assert!(load(&d).items.is_empty());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn fill_art_restores_spotify_covers_only() {
+        let k = crate::likes::spotify_key("Halo", "Beyoncé");
+        let c = Cache {
+            items: vec![Entry { title: "Halo".into(), artist: "Beyoncé".into(), duration: 261, artwork: "https://i/sp.jpg".into() }],
+            ..Default::default()
+        };
+        let mut v = vec![track(&k, ""), track("sp:other", ""), track("123", ""), {
+            let mut t = track(&k, "https://i/keep.jpg");
+            t.title = "kept".into();
+            t
+        }];
+        fill_art(&c, v.iter_mut());
+        assert_eq!(v[0].artwork, "https://i/sp.jpg");
+        assert_eq!(v[1].artwork, "", "not in the cache");
+        assert_eq!(v[2].artwork, "", "not a Spotify entry");
+        assert_eq!(v[3].artwork, "https://i/keep.jpg", "an existing cover stays");
     }
 
     #[test]

@@ -164,6 +164,15 @@ impl Conv {
             .unwrap()
             .get(&r.key)
             .cloned()
+            .map(|mut t| {
+                // A remembered track without a cover never drops the one the row shows.
+                if t.artwork.trim().is_empty() {
+                    if let Some(a) = &r.artwork {
+                        t.artwork = a.clone();
+                    }
+                }
+                t
+            })
             .unwrap_or_else(|| track_from_row(r))
     }
 }
@@ -364,7 +373,12 @@ impl Backend for CoreBackend {
 
     fn restore_player(&self) -> Option<crate::prefs_bridge::SavedPlayer> {
         let conv = self.conv();
-        Some(crate::prefs_bridge::restore(&self.core.prefs().get(), |l| conv.rows(l)))
+        let mut prefs = self.core.prefs().get();
+        if let Some(s) = &mut prefs.session {
+            let cache = likes::load(self.core.data_dir());
+            likes::fill_art(&cache, s.tracks.iter_mut().chain(s.user_queue.iter_mut()).chain(s.current.iter_mut()));
+        }
+        Some(crate::prefs_bridge::restore(&prefs, |l| conv.rows(l)))
     }
 
     fn output_devices(&self) -> Vec<String> {
