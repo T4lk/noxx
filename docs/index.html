@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>noxx · music player for SoundCloud, YouTube and YouTube Music</title>
-<meta name="description" content="noxx: a fast music player for SoundCloud, YouTube and YouTube Music on Windows, Linux and Android. Written in Rust.">
+<title>noxx · native music player for SoundCloud, YouTube and YouTube Music</title>
+<meta name="description" content="noxx: a fast, native music player for SoundCloud, YouTube and YouTube Music on Windows and Linux. Written in Rust.">
 <meta property="og:title" content="noxx">
-<meta property="og:description" content="A fast music player for SoundCloud, YouTube and YouTube Music on Windows, Linux and Android. Written in Rust.">
+<meta property="og:description" content="A fast, native music player for SoundCloud, YouTube and YouTube Music on Windows and Linux. Written in Rust.">
 <meta property="og:image" content="https://t4lk.github.io/noxx/screenshot.png">
 <meta name="theme-color" content="#070707">
 <link rel="icon" href="assets/favicon.png">
@@ -141,7 +141,7 @@
   <header class="hero">
     <img class="mark" src="assets/noxx-mark.svg" alt="noxx logo">
     <h1>noxx</h1>
-    <p class="lead">A fast music player for <b>SoundCloud</b>, <b>YouTube</b> and <b>YouTube Music</b>. One search bar, your likes and playlists, radio that stays in your genre, lyrics, offline play. Written in Rust.</p>
+    <p class="lead">A fast music player for <b>SoundCloud</b>, <b>YouTube</b> and <b>YouTube Music</b>. One search bar, all your likes in one list, radio, lyrics, offline play. A native app written in Rust: fast, light, no web view.</p>
     <div class="btns">
       <a class="btn primary" id="dl-main" href="https://github.com/T4lk/noxx/releases/latest">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
@@ -153,8 +153,8 @@
         Source
       </a>
     </div>
-    <div class="ver" id="ver">Windows · Linux · Android · free</div>
-    <div class="hero-shot"><div class="shot"><img src="screenshot.png" width="1424" height="891" alt="noxx playing a song: home with trending tracks, the album glow behind the app and the queue in the right panel"></div></div>
+    <div class="ver" id="ver">v0.2.0 · Windows · Linux · free</div>
+    <div class="hero-shot"><div class="shot"><img src="screenshot.png" width="1386" height="893" alt="noxx home with your artists, the album glow behind the app and the playing song with its queue in the right panel"></div></div>
   </header>
 
   <div class="sources">
@@ -169,55 +169,63 @@
     <h2>Black and white by default. Colour when you want it.</h2>
     <p class="sub">A minimal layout with glass cards and the playing cover's colour glowing behind the app. Pick an accent and the whole app follows it.</p>
     <div class="gallery">
-      <figure><div class="shot" data-full="screenshot-search.png"><img src="screenshot-search.png" width="1424" height="891" loading="lazy" alt="YouTube Music search in noxx with album results and tracks"></div>
+      <figure><div class="shot" data-full="screenshot-colour.png"><img src="screenshot-colour.png" width="1386" height="893" loading="lazy" alt="Now playing with a shaped cover, synced lyrics and an orange accent"></div>
+        <figcaption><b>Now playing</b>A shaped cover, synced lyrics and an orange accent.</figcaption></figure>
+      <figure><div class="shot" data-full="screenshot-search.png"><img src="screenshot-search.png" width="1386" height="893" loading="lazy" alt="YouTube Music search in noxx with albums, artists and tracks"></div>
         <figcaption><b>One search bar</b>SoundCloud, YouTube or YouTube Music, with albums.</figcaption></figure>
-      <figure><div class="shot" data-full="screenshot-colour.png"><img src="screenshot-colour.png" width="1424" height="891" loading="lazy" alt="noxx Discover page with My Wave in the Colour look, purple accent"></div>
-        <figcaption><b>Discover and My Wave</b>Here in the Colour look with a purple accent.</figcaption></figure>
-      <figure><div class="shot" data-full="screenshot-settings.png"><img src="screenshot-settings.png" width="1424" height="891" loading="lazy" alt="noxx settings, theme tab with blur, card opacity, album glow and darken background"></div>
-        <figcaption><b>Make it yours</b>Blur, card opacity, album glow, themes and more.</figcaption></figure>
+      <figure><div class="shot" data-full="screenshot-sound.png"><img src="screenshot-sound.png" width="1386" height="893" loading="lazy" alt="The sound panel open on the 10-band equalizer"></div>
+        <figcaption><b>Sound panel</b>10-band EQ, effects, speed and pitch, presets.</figcaption></figure>
+      <figure><div class="shot" data-full="screenshot-settings.png"><img src="screenshot-settings.png" width="1386" height="893" loading="lazy" alt="Settings search for glow, with matches from several tabs"></div>
+        <figcaption><b>Settings you can find</b>Search finds a setting in any tab.</figcaption></figure>
+      <figure><div class="shot" data-full="screenshot-wave.png"><img src="screenshot-wave.png" width="1386" height="893" loading="lazy" alt="Discover with My Wave and a peach accent"></div>
+        <figcaption><b>Discover and My Wave</b>Here with a peach accent.</figcaption></figure>
+      <figure><div class="shot" data-full="screenshot-library.png"><img src="screenshot-library.png" width="1386" height="893" loading="lazy" alt="The library with liked songs and a teal accent"></div>
+        <figcaption><b>Your library</b>Songs, playlists, history and your own files.</figcaption></figure>
     </div>
   </section>
 
   <section id="features">
     <p class="eyebrow">Features</p>
     <h2>Everything a music player should do</h2>
-    <p class="sub">And nothing in your way: every animation is under 200 ms, and it runs in a fraction of the memory of the Electron app it replaces.</p>
+    <p class="sub">And nothing in your way. Since 0.2.0 noxx is a native app, rewritten from the ground up in Rust.</p>
     <div class="grid">
-      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7Z"/></svg></div><h3>Your SoundCloud</h3><p>Likes and playlists sync on launch and every 30 minutes, in SoundCloud's order. You stay signed in across restarts.</p></div>
-      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49"/><path d="M7.76 16.24a6 6 0 0 1 0-8.49"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M4.93 19.07a10 10 0 0 1 0-14.14"/></svg></div><h3>Radio that stays on genre</h3><p>Start radio from any song. It keeps adding songs like it, skips remixes, covers and AI songs, and keeps going after a restart.</p></div>
-      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg></div><h3>Playlist imports</h3><p>Paste a Spotify, Apple Music, SoundCloud or YouTube link. Spotify playlists import in full, and your Spotify Liked songs too.</p></div>
-      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16"/><path d="M4 12h10"/><path d="M4 17h13"/></svg></div><h3>Lyrics and karaoke</h3><p>Synced lyrics with word highlighting, a full-screen karaoke mode and translation into 130+ languages.</p></div>
-      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M1 14h6"/><path d="M9 8h6"/><path d="M17 16h6"/></svg></div><h3>Sound</h3><p>10-band EQ, effects, tempo and pitch, your own presets, crossfade and a sleep timer.</p></div>
-      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="3"/></svg></div><h3>Mini player</h3><p>A floating, always-on-top player with a spinning record, a progress ring and a live visualizer.</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg></div><h3>Native and light</h3><p>A Rust app drawn on the GPU with GPUI. No web view: it starts fast, uses little memory and stays smooth.</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7Z"/></svg></div><h3>Likes in one place</h3><p>Your noxx likes, SoundCloud likes and Spotify Liked songs in one list, without duplicates. Chips show one service.</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49"/><path d="M7.76 16.24a6 6 0 0 1 0-8.49"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M4.93 19.07a10 10 0 0 1 0-14.14"/></svg></div><h3>Radio and My Wave</h3><p>Start radio from any song and it keeps adding songs like it. My Wave on Discover picks songs for you.</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg></div><h3>Playlist imports</h3><p>Paste a Spotify, Apple Music, SoundCloud or YouTube link and watch each song get matched, with live progress.</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16"/><path d="M4 12h10"/><path d="M4 17h13"/></svg></div><h3>Lyrics and karaoke</h3><p>Synced lyrics with word highlighting, a full-screen mode and translation into 130 languages.</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M1 14h6"/><path d="M9 8h6"/><path d="M17 16h6"/></svg></div><h3>Sound panel</h3><p>Enhancer, 10-band EQ, reverb, distortion and echo, speed and pitch, presets, crossfade and a sleep timer.</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 2.5c1.6 1.9 3.3 2.2 5.3 1.9.3 2.4 1.2 3.9 3.2 5-1.3 2.1-1.3 3.9 0 6-2 1.1-2.9 2.6-3.2 5-2-.3-3.7 0-5.3 1.9-1.6-1.9-3.3-2.2-5.3-1.9-.3-2.4-1.2-3.9-3.2-5 1.3-2.1 1.3-3.9 0-6 2-1.1 2.9-2.6 3.2-5 2 .3 3.7 0 5.3-1.9Z"/></svg></div><h3>Shaped covers</h3><p>Covers in morphing shapes with a progress ring, and visualizers in the player bar, around the cover and in karaoke.</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="3"/></svg></div><h3>Mini player</h3><p>A small always-on-top player with a spinning record or wavy cover, a progress ring and a live visualizer.</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="13.5" cy="6.5" r="1.5"/><circle cx="17.5" cy="10.5" r="1.5"/><circle cx="8.5" cy="7.5" r="1.5"/><circle cx="6.5" cy="12.5" r="1.5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.7-.8 1.7-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.8-1.7 1.7-1.7H16c3.3 0 6-2.7 6-6 0-4.9-4.5-8.4-10-8.4Z"/></svg></div><h3>The noxx look</h3><p>Black and white like noxx-switcher, or any accent colour. Album glow, mesh gradient or your own picture behind glass cards.</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></div><h3>Settings you can find</h3><p>Grouped by what you want to do, with a search across every tab. Every animation is under 200 ms, at the frame rate you pick.</p></div>
       <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg></div><h3>Offline</h3><p>Songs you play are cached, liked songs can download in the background, and your own music folders play too.</p></div>
-      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2a10 10 0 1 0 10 10"/><path d="M12 6v6l4 2"/></svg></div><h3>Picks up where you left off</h3><p>Your queue, song, position and radio come back after a restart, and so does the window.</p></div>
-      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="13.5" cy="6.5" r="1.5"/><circle cx="17.5" cy="10.5" r="1.5"/><circle cx="8.5" cy="7.5" r="1.5"/><circle cx="6.5" cy="12.5" r="1.5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.7-.8 1.7-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.8-1.7 1.7-1.7H16c3.3 0 6-2.7 6-6 0-4.9-4.5-8.4-10-8.4Z"/></svg></div><h3>Looks</h3><p>Black and white or any accent colour, glass and blur, image or video backgrounds, custom themes and a CSS editor.</p></div>
-      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="2" y="6" width="20" height="12" rx="3"/><path d="M6 10h.01"/><path d="M10 10h.01"/><path d="M14 10h.01"/><path d="M18 10h.01"/><path d="M8 14h8"/></svg></div><h3>Keyboard first</h3><p>Every shortcut can be changed, and any action can get a system-wide key. Media keys and taskbar buttons work too.</p></div>
-      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/></svg></div><h3>On your phone</h3><p>The Android app has a phone layout, full-screen now playing, background playback and lock-screen controls.</p></div>
-      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v4"/><path d="M12 18v4"/><path d="m4.93 4.93 2.83 2.83"/><path d="m16.24 16.24 2.83 2.83"/><path d="M2 12h4"/><path d="M18 12h4"/></svg></div><h3>Extras</h3><p>Discord Rich Presence, history, recent searches, minimize to tray, JavaScript plugins.</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2a10 10 0 1 0 10 10"/><path d="M12 6v6l4 2"/></svg></div><h3>Picks up where you left off</h3><p>Your queue, song and window come back after a restart.</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="2" y="6" width="20" height="12" rx="3"/><path d="M6 10h.01"/><path d="M10 10h.01"/><path d="M14 10h.01"/><path d="M18 10h.01"/><path d="M8 14h8"/></svg></div><h3>Keyboard first</h3><p>Every shortcut can be changed, and actions can get system-wide keys. Media keys and taskbar buttons work too.</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v4"/><path d="M12 18v4"/><path d="m4.93 4.93 2.83 2.83"/><path d="m16.24 16.24 2.83 2.83"/><path d="M2 12h4"/><path d="M18 12h4"/></svg></div><h3>Extras</h3><p>Discord Rich Presence, history, recent searches, minimize to tray, keep the screen awake while playing.</p></div>
     </div>
   </section>
 
   <section id="new">
     <p class="eyebrow">What's new</p>
     <h2>Recent releases</h2>
-    <p class="sub">noxx updates often. Full notes are on the <a href="https://github.com/T4lk/noxx/releases">releases page</a>.</p>
+    <p class="sub">noxx updates often. Full notes are on the <a href="https://github.com/T4lk/noxx/releases">releases page</a>. The old Tauri (web UI) version is archived on the <a href="https://github.com/T4lk/noxx/tree/tauri-legacy">tauri-legacy</a> branch and the <a href="https://github.com/T4lk/noxx/releases/tag/tauri-final">tauri-final</a> tag.</p>
     <div class="news" id="news">
+      <a class="rel" href="https://github.com/T4lk/noxx/releases/tag/v0.2.0"><span class="tag">0.2.0</span><span class="what"><b>noxx is native</b>: a full rewrite in Rust and GPUI, with no web view. Settings grouped by task with a search, one list for all your likes, shaped covers and an animation frame rate setting.</span></a>
       <a class="rel" href="https://github.com/T4lk/noxx/releases/tag/v0.1.24"><span class="tag">0.1.24</span><span class="what"><b>Radio keeps its genre</b> after a restart and while you skip through songs. The progress bar is straight by default.</span></a>
       <a class="rel" href="https://github.com/T4lk/noxx/releases/tag/v0.1.23"><span class="tag">0.1.23</span><span class="what"><b>Settings that did nothing now work</b>, or say what they depend on. Turning Performance mode off brings the GPU back.</span></a>
       <a class="rel" href="https://github.com/T4lk/noxx/releases/tag/v0.1.22"><span class="tag">0.1.22</span><span class="what"><b>Menus and recent searches are always solid</b>, whatever the transparency settings.</span></a>
-      <a class="rel" href="https://github.com/T4lk/noxx/releases/tag/v0.1.20"><span class="tag">0.1.20</span><span class="what"><b>Stays signed in to SoundCloud</b>: noxx renews the sign-in by itself, so a restart never logs you out.</span></a>
     </div>
   </section>
 
   <section id="download">
     <p class="eyebrow">Download</p>
-    <h2>Free for Windows, Linux and Android</h2>
-    <p class="sub">Updates install from inside the app. For personal and other non-commercial use (<a href="https://github.com/T4lk/noxx/blob/main/LICENSE">license</a>).</p>
+    <h2>Free for Windows and Linux</h2>
+    <p class="sub">Updates install from inside the app, and existing installs (the Tauri version too) update in place. For personal and other non-commercial use (<a href="https://github.com/T4lk/noxx/blob/main/LICENSE">license</a>).</p>
     <div class="install">
       <div class="plat" data-os="windows">
         <h3><svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 5.5 10.5 4.5v7H3zM11.5 4.4 21 3v8.5h-9.5zM3 12.5h7.5v7L3 18.5zM11.5 12.5H21V21l-9.5-1.4z"/></svg>Windows <span class="you-tag">Your system</span></h3>
-        <p>Windows 10 or 11. The installer adds Start menu and desktop shortcuts; the portable zip runs from any folder, even a USB stick.</p>
+        <p>Windows 10 or 11, nothing else to install. The installer adds Start menu and desktop shortcuts; the portable zip runs from any folder, even a USB stick.</p>
         <div class="row"><a class="btn primary" id="dl-exe" href="https://github.com/T4lk/noxx/releases/latest">Installer</a><a class="btn" id="dl-zip" href="https://github.com/T4lk/noxx/releases/latest">Portable .zip</a></div>
       </div>
       <div class="plat" data-os="linux">
@@ -225,19 +233,15 @@
         <p>The AppImage runs on most distros (<code>chmod +x</code> it first). Debian and Ubuntu can use the .deb.</p>
         <div class="row"><a class="btn primary" id="dl-appimage" href="https://github.com/T4lk/noxx/releases/latest">AppImage</a><a class="btn" id="dl-deb" href="https://github.com/T4lk/noxx/releases/latest">.deb</a></div>
       </div>
-      <div class="plat" data-os="android">
-        <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/></svg>Android <span class="you-tag">Your system</span></h3>
-        <p>Android 7 or newer, 64-bit. Open the .apk on your phone and allow installing from your browser when asked.</p>
-        <div class="row"><a class="btn primary" id="dl-apk" href="https://github.com/T4lk/noxx/releases/latest">Download .apk</a></div>
-      </div>
     </div>
+    <p class="sub" id="android-note" style="margin:16px 0 0">No Android build any more: the last Android app is on the archived <a href="https://github.com/T4lk/noxx/releases/tag/tauri-final">tauri-final</a> release.</p>
   </section>
 </div>
 
 <footer>
   <div class="wrap">
-    <span><span class="word" style="font-size:18px">noxx</span> · built with Rust and Tauri · <a href="https://github.com/T4lk/noxx">source on GitHub</a></span>
-    <span>Build it yourself: <code>cargo run --release</code></span>
+    <span><span class="word" style="font-size:18px">noxx</span> · built with Rust and GPUI · <a href="https://github.com/T4lk/noxx">source on GitHub</a></span>
+    <span>Build it yourself: <code>cargo run</code></span>
   </div>
 </footer>
 
@@ -261,8 +265,12 @@
   // Which system is this? The main button and the matching download card follow it.
   const ua = navigator.userAgent;
   const os = /Android/i.test(ua) ? 'android' : /Linux/i.test(ua) && !/CrOS/i.test(ua) ? 'linux' : /Windows/i.test(ua) ? 'windows' : null;
-  const LABEL = { windows: 'Download for Windows', linux: 'Download for Linux', android: 'Download for Android' };
-  if (os) {
+  const LABEL = { windows: 'Download for Windows', linux: 'Download for Linux' };
+  if (os === 'android') {
+    // No native Android build: point the main button at the archived Tauri release.
+    document.getElementById('dl-main').href = 'https://github.com/T4lk/noxx/releases/tag/tauri-final';
+    document.getElementById('dl-main-label').textContent = 'Android (old version)';
+  } else if (os) {
     document.getElementById('dl-main-label').textContent = LABEL[os];
     const card = document.querySelector(`.plat[data-os="${os}"]`);
     if (card) { card.classList.add('you'); card.parentElement.prepend(card); }
@@ -281,10 +289,10 @@
       const assets = rel.assets || [];
       const find = (re) => assets.find((a) => re.test(a.name));
       const set = (id, a) => { if (a) document.getElementById(id).href = a.browser_download_url; };
-      const exe = find(/setup\.exe$/i), zip = find(/portable\.zip$/i), img = find(/\.AppImage$/i), deb = find(/\.deb$/i), apk = find(/\.apk$/i);
-      set('dl-exe', exe); set('dl-zip', zip); set('dl-appimage', img); set('dl-deb', deb); set('dl-apk', apk);
-      set('dl-main', { windows: exe, linux: img, android: apk }[os]);
-      document.getElementById('ver').innerHTML = `<a href="${esc(rel.html_url)}">${esc(rel.tag_name)}</a> · released ${fmtDate(rel.published_at)} · Windows · Linux · Android · free`;
+      const exe = find(/setup\.exe$/i), zip = find(/portable\.zip$/i), img = find(/\.AppImage$/i), deb = find(/\.deb$/i);
+      set('dl-exe', exe); set('dl-zip', zip); set('dl-appimage', img); set('dl-deb', deb);
+      set('dl-main', { windows: exe, linux: img }[os]);
+      document.getElementById('ver').innerHTML = `<a href="${esc(rel.html_url)}">${esc(rel.tag_name)}</a> · released ${fmtDate(rel.published_at)} · Windows · Linux · free`;
 
       // What's new: the latest releases' titles (the tag message after "noxx x.y.z: ").
       const news = document.getElementById('news');
