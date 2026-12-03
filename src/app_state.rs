@@ -148,6 +148,10 @@ pub trait Backend: 'static {
     fn check_update(&self) -> Fut<crate::prefs_bridge::UpdateCheck> {
         Box::pin(async { Err(anyhow::anyhow!("Not available")) })
     }
+    /// Downloads and verifies the update; returns the installer / AppImage path.
+    fn download_update(&self) -> Fut<std::path::PathBuf> {
+        Box::pin(async { Err(anyhow::anyhow!("Not available")) })
+    }
 
     // ---- integrations (crate::integrations)
     /// Spotify sign-in state; `check` asks Spotify whether it still works.
@@ -341,6 +345,14 @@ impl AppState {
         });
         self.check_spotify_later(cx);
         self.load_spotify_likes(false, cx);
+        // Automatic updates: look once, a little after start, and say so only if there is one.
+        if self.prefs.updates_auto {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(8)).await;
+                let _ = this.update(cx, |s, cx| s.check_update_quietly(cx));
+            })
+            .detach();
+        }
         // Sleep timer ticker.
         cx.spawn(async move |this, cx| {
             loop {

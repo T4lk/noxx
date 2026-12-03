@@ -387,6 +387,10 @@ impl Backend for CoreBackend {
         crate::prefs_bridge::check_update(&self.core)
     }
 
+    fn download_update(&self) -> Fut<std::path::PathBuf> {
+        crate::prefs_bridge::download_update(&self.core)
+    }
+
     // ---- integrations (accounts.rs)
 
     fn spotify(&self, check: bool) -> Fut<crate::integrations::SpotifyInfo> {

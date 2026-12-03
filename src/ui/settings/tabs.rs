@@ -597,7 +597,11 @@ impl NoxxApp {
         // Tauri's one Updates row: the status, Check now, and the switch.
         {
             let st = self.state.read(cx);
-            let desc = if st.sys.checking_update {
+            let installable = st.sys.update.as_ref().is_some_and(|u| u.available && !u.manual);
+            let installing = st.sys.installing_update;
+            let desc = if installing {
+                Some("Downloading the update…".to_string())
+            } else if st.sys.checking_update {
                 Some("Checking…".to_string())
             } else {
                 match &st.sys.update {
@@ -609,9 +613,13 @@ impl NoxxApp {
                 }
             };
             let on = st.prefs.updates_auto;
-            let check = self
-                .button("upd-now", None, Some("Check now".into()), Kind::OnRaised, 32.0, cx)
-                .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.check_update(cx))));
+            let check = if installable {
+                self.button("upd-install", None, Some(if installing { "Updating…" } else { "Update now" }.into()), Kind::Accent, 32.0, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.install_update(cx))))
+            } else {
+                self.button("upd-now", None, Some("Check now".into()), Kind::OnRaised, 32.0, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.check_update(cx))))
+            };
             let act: Act = Rc::new(move |this, _, cx| this.set_prefs(cx, |p| p.updates_auto = !on));
             let sw = self.switch_el("upd-auto", on, act, cx);
             let mut ctl = Ctl::right(div().flex().items_center().gap(px(14.0)).child(check).child(sw));

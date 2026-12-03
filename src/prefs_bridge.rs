@@ -1269,6 +1269,39 @@ pub fn check_update(core: &Arc<Core>) -> Fut<UpdateCheck> {
     })
 }
 
+pub fn download_update(core: &Arc<Core>) -> Fut<std::path::PathBuf> {
+    let c = core.clone();
+    task(core, async move { Ok(c.updater().download().await?.0) })
+}
+
+/// Hands over to a downloaded update: Windows runs the installer the way Tauri's updater
+/// did (`/P /UPDATE /R`: passive, keep shortcuts, start noxx again); an AppImage is
+/// replaced in place and started. The caller quits right after.
+pub fn launch_update(path: &std::path::Path) -> anyhow::Result<()> {
+    #[cfg(windows)]
+    {
+        std::process::Command::new(path).args(["/P", "/UPDATE", "/R"]).spawn()?;
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let target = std::env::var_os("APPIMAGE").ok_or_else(|| anyhow::anyhow!("not running from an AppImage"))?;
+        let target = std::path::PathBuf::from(target);
+        let tmp = target.with_extension("new");
+        std::fs::copy(path, &tmp)?;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+        std::fs::rename(&tmp, &target)?;
+        std::process::Command::new(&target).spawn()?;
+        Ok(())
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = path;
+        Err(anyhow::anyhow!("updates install from the download page here"))
+    }
+}
+
 /// What Settings shows about storage, tools, updates and devices (filled on demand).
 #[derive(Clone, Debug, Default)]
 pub struct SysInfo {
@@ -1278,6 +1311,8 @@ pub struct SysInfo {
     pub tools: Option<ToolsInfo>,
     pub update: Option<UpdateCheck>,
     pub checking_update: bool,
+    /// Downloading the update ("Update now").
+    pub installing_update: bool,
     pub devices: Vec<String>,
 }
 
@@ -1395,6 +1430,41 @@ impl AppState {
                     s.sys.update = Some(u);
                 }
                 Err(e) => s.toast_err(format!("Couldn't check for updates: {e:#}"), cx),
+            }
+        });
+    }
+
+    /// The start-up check: silent unless there is something new.
+    pub fn check_update_quietly(&mut self, cx: &mut gpui_kit::Context<Self>) {
+        if self.sys.checking_update {
+            return;
+        }
+        self.sys.checking_update = true;
+        let f = self.backend().check_update();
+        self.sys_task(f, cx, |s, r, cx| {
+            s.sys.checking_update = false;
+            if let Ok(u) = r {
+                if let (true, Some(v)) = (u.available, &u.version) {
+                    s.toast(format!("noxx {v} is available. Settings › About › Update now"), cx);
+                }
+                s.sys.update = Some(u);
+            }
+        });
+    }
+
+    /// "Update now": download and verify, then start the installer and quit.
+    pub fn install_update(&mut self, cx: &mut gpui_kit::Context<Self>) {
+        if self.sys.installing_update {
+            return;
+        }
+        self.sys.installing_update = true;
+        self.toast("Downloading the update…", cx);
+        let f = self.backend().download_update();
+        self.sys_task(f, cx, |s, r, cx| {
+            s.sys.installing_update = false;
+            match r.and_then(|p| launch_update(&p)) {
+                Ok(()) => cx.quit(),
+                Err(e) => s.toast_err(format!("Couldn't update: {e:#}"), cx),
             }
         });
     }
