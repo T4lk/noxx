@@ -1,17 +1,21 @@
 <p align="center">
-  <img src="brand/noxx-icon-512.png" width="128" alt="noxx logo">
-</p>
-
-<h1 align="center">noxx</h1>
-
-<p align="center">
-  A fast music player for SoundCloud, YouTube and YouTube Music. Native, written in Rust.<br>
-  <a href="https://github.com/T4lk/noxx/releases/latest"><b>Download for Windows and Linux</b></a> ·
-  <a href="https://t4lk.github.io/noxx/">Website</a>
+  <img src="docs/banner.svg" width="100%" alt="noxx">
 </p>
 
 <p align="center">
-  <img src="docs/screenshot.png" width="860" alt="noxx home with your artists, the album glow behind the app and the playing song with its queue in the right panel">
+  <a href="https://github.com/T4lk/noxx/releases/latest"><img src="https://img.shields.io/github/v/release/T4lk/noxx?style=for-the-badge&labelColor=0C0C0D&color=19191B&logoColor=ECECF0&label=release"></a>
+  <img src="https://img.shields.io/badge/windows-19191B?style=for-the-badge&labelColor=0C0C0D&color=19191B&logoColor=ECECF0&logo=windows">
+  <img src="https://img.shields.io/badge/linux-19191B?style=for-the-badge&labelColor=0C0C0D&color=19191B&logoColor=ECECF0&logo=linux">
+  <img src="https://img.shields.io/badge/rust-19191B?style=for-the-badge&labelColor=0C0C0D&color=19191B&logoColor=ECECF0&logo=rust">
+</p>
+
+<p align="center">
+  A fast, native music player for SoundCloud, YouTube and YouTube Music.<br>
+  <a href="https://github.com/T4lk/noxx/releases/latest"><b>Download</b></a> · <a href="https://t4lk.github.io/noxx/">Website</a>
+</p>
+
+<p align="center">
+  <img src="docs/screenshot.png" width="100%" alt="noxx home with trending songs, and the playing song over its blurred cover with the queue in the right panel">
 </p>
 
 ## noxx 0.2.0: now native
@@ -22,33 +26,33 @@ The earlier Tauri (web UI) version is archived on the [`tauri-legacy`](https://g
 
 ## Features
 
-- **Sources:** SoundCloud (search, trending, your likes and playlists), YouTube and YouTube Music, with a source switch in the search bar. YouTube Music searches also show albums.
-- **Likes in one place:** your noxx likes, SoundCloud likes and Spotify Liked songs in one list, without duplicates, with chips to show one service.
-- **Radio and My Wave:** start radio from any song and it keeps adding songs like it. My Wave on Discover picks songs for you.
-- **Imports:** paste a Spotify, Apple Music, SoundCloud or YouTube link. Each song is matched to a playable one, with live progress (found, not found, skipped) and a Stop button. Sign in to Spotify in Settings to import your Liked songs too.
-- **The noxx look:** minimal black and white by default, with the same feel as noxx-switcher. Pick an accent colour and a palette style, and the album glow, a moving mesh gradient or your own picture sits behind glass cards. Two layouts (Minimal and Full) and custom themes.
-- **Shaped covers and visualizers:** covers in morphing shapes with a progress ring, and visualizers in the player bar, around the cover and in karaoke mode.
-- **Sound panel:** enhancer, speed and pitch, reverb / distortion / echo, tone controls and a 10-band EQ, presets (save your own), volume gain and a sleep timer. Crossfade between songs.
-- **Lyrics:** synced lyrics with karaoke word highlighting, a full-screen mode, translation into 130 languages, and an offset nudge when they run early or late.
-- **Mini player:** a small always-on-top window with a spinning record or wavy cover, a progress ring, a visualizer and like / skip buttons. It can open when you minimize noxx.
-- **Settings you can find:** grouped by what you want to do, with a search across every tab. Settings that depend on another one appear when it is on.
-- **Smooth, your way:** every animation is under 200 ms. Pick the animation frame rate (30, 60, 120 or your display's), or use Reduce motion or Performance mode.
-- **Offline:** songs you play are cached (up to a size you pick), liked songs can download in the background, downloads, and your own music folders.
-- **Picks up where you left off:** your queue, song and window come back after a restart.
-- **Desktop:** rebindable shortcuts and system-wide keys, media keys and the system media controls, taskbar buttons on Windows, tray, Discord Rich Presence and keep the screen awake while playing.
+| | |
+| --- | --- |
+| **Sources** | SoundCloud, YouTube and YouTube Music, one search bar with a source switch |
+| **Likes** | noxx, SoundCloud and Spotify likes in one list, no duplicates |
+| **Radio & My Wave** | endless radio from any song; My Wave picks for you |
+| **Imports** | paste a Spotify, Apple Music, SoundCloud or YouTube playlist link |
+| **Lyrics** | synced, karaoke highlighting, full screen, translation, offset nudge |
+| **Sound** | 10-band EQ, enhancer, speed & pitch, reverb / echo, crossfade, sleep timer |
+| **Look** | black and white by default; accents, album glow, mesh gradient, glass cards, themes |
+| **Mini player** | always-on-top, spinning record, progress ring, visualizer |
+| **Offline** | play cache, background downloads of likes, your own music folders |
+| **Desktop** | rebindable and global hotkeys, media keys, tray, Discord presence |
+
+Every animation is under 200 ms, and your queue, song and window come back after a restart.
 
 ## Screenshots
 
 <p align="center">
-  <img src="docs/screenshot-colour.png" width="420" alt="Now playing with a shaped cover, synced lyrics and an orange accent">
-  <img src="docs/screenshot-search.png" width="420" alt="YouTube Music search in noxx with albums, artists and tracks">
+  <img src="docs/screenshot-colour.png" width="420" alt="Synced lyrics with karaoke highlighting in the right panel">
+  <img src="docs/screenshot-search.png" width="420" alt="Search results with albums, artists and tracks">
 </p>
 <p align="center">
   <img src="docs/screenshot-sound.png" width="420" alt="The sound panel open on the 10-band equalizer">
-  <img src="docs/screenshot-settings.png" width="420" alt="Settings search for glow, with matches from several tabs">
+  <img src="docs/screenshot-settings.png" width="420" alt="Settings, Interface tab">
 </p>
 <p align="center">
-  <img src="docs/screenshot-wave.png" width="420" alt="Discover with My Wave and a peach accent">
+  <img src="docs/screenshot-wave.png" width="420" alt="Discover with the My Wave coverflow">
 </p>
 
 ## Install
