@@ -785,7 +785,7 @@ impl AppState {
         }
         self.rebuild_likes();
         // A heart that goes to SoundCloud too only says something if SoundCloud refuses it
-        // (then the core puts it back and an error toast comes): no success toast first.
+        // (a like then stays noxx-only, an unlike is put back, and a toast says so).
         if toast && !(signed_in && mirrored_to_sc(t)) {
             self.toast(if on { "Added to your likes" } else { "Removed from your likes" }, cx);
         }

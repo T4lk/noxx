@@ -174,9 +174,9 @@ fn is_datadome(dd_header: bool, body: &str) -> bool {
 /// The message for a refused like / unlike.
 fn like_refusal(status: u16, bot_check: bool) -> String {
     if bot_check {
-        "SoundCloud's bot check blocked it (DataDome). Like it on soundcloud.com, or sign in to SoundCloud again from your browser and retry".into()
+        "SoundCloud's bot check (DataDome) blocked it. Sign in to SoundCloud again to sync.".into()
     } else {
-        format!("SoundCloud refused the like ({status}). Your login is unchanged; try again in a bit.")
+        format!("SoundCloud refused it ({status}). Try again in a bit.")
     }
 }
 

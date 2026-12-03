@@ -216,8 +216,9 @@ impl LibraryApi {
     }
 
     /// Local heart. SoundCloud tracks are also liked / unliked on SoundCloud in the background
-    /// (then `LibraryChanged`; when SoundCloud refuses, the local heart is put back, then
-    /// `LibraryChanged` and `ScLikeError`). Returns the new state.
+    /// (then `LibraryChanged`). When SoundCloud refuses a like, it stays a noxx-only like;
+    /// a refused unlike is put back. Either way `LibraryChanged`, then `ScLikeError`.
+    /// Returns the new state.
     pub fn toggle_favorite(&self, track: Track) -> bool {
         let core = &self.0;
         let id = track.id.clone();
@@ -233,17 +234,22 @@ impl LibraryApi {
                         c.lib.lock().unwrap().mark_synced_like(&id, on);
                         c.events.emit(CoreEvent::LibraryChanged(None));
                     }
+                    // A refused like stays a noxx-only like (not marked synced, so the
+                    // Likes page shows it as noxx's); SoundCloud just doesn't have it.
+                    Err(e) if on => {
+                        c.events.emit(CoreEvent::LibraryChanged(None));
+                        c.events.emit(CoreEvent::ScLikeError(format!("Liked in noxx only. {e}")));
+                    }
+                    // A refused unlike is put back: the next likes sync would bring it back anyway.
                     Err(e) => {
-                        // Roll back: noxx and SoundCloud stay in step.
                         {
                             let mut lib = c.lib.lock().unwrap();
-                            if lib.is_favorite(&id) == on {
+                            if !lib.is_favorite(&id) {
                                 lib.toggle_favorite(undo);
                             }
                         }
                         c.events.emit(CoreEvent::LibraryChanged(None));
-                        let what = if on { "like" } else { "unlike" };
-                        c.events.emit(CoreEvent::ScLikeError(format!("Couldn't {what} it on SoundCloud: {e}")));
+                        c.events.emit(CoreEvent::ScLikeError(format!("Couldn't unlike it on SoundCloud. {e}")));
                     }
                 }
             });
