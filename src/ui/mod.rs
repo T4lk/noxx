@@ -209,10 +209,6 @@ pub struct NoxxApp {
     right_tw: Option<motion::Tween>,
     /// Animate the right panel's next width change (double-click reset).
     right_arm: bool,
-    /// The page's layout width last frame, and the one it keeps while a side panel
-    /// is being resized.
-    main_shown: f32,
-    main_hold: Option<f32>,
     /// Bumped when the right panel swaps content (lyrics / up next / queue).
     right_gen: u64,
     /// Bumped on a settings tab switch (the pane fades, the page does not).
@@ -360,8 +356,6 @@ impl NoxxApp {
             rail_gen: 0,
             right_tw: None,
             right_arm: false,
-            main_shown: 0.0,
-            main_hold: None,
             right_gen: 0,
             settings_gen: 0,
             next_fold: None,
@@ -1218,22 +1212,8 @@ impl Render for NoxxApp {
         }
         self.ambient_begin(window);
         let lay = self.layout(window, cx);
-        let target_main = lay.main_w;
         let lay = self.rail_motion(lay, window, cx);
-        // While a side panel's edge is dragged or its width eases, the page keeps the
-        // width it had and the main panel slides over it (noxx-switcher's rail: contents
-        // are never squashed). Re-flowing every frame made Home jitter: cards per row,
-        // card sizes and the quick-pick columns kept snapping. It re-flows once, after.
-        let resizing = self.drag.as_ref().is_some_and(|d| matches!(d.key.as_ref(), "rail-span" | "right-span"))
-            || (lay.main_w - target_main).abs() > 0.5;
-        let view_w = if resizing && self.main_shown > 0.0 {
-            *self.main_hold.get_or_insert(self.main_shown)
-        } else {
-            self.main_hold = None;
-            target_main
-        };
-        self.main_shown = view_w;
-        let view = Layout { main_w: view_w, ..lay };
+        let view = lay;
 
         let main: AnyElement = match self.route.clone() {
             Route::Home => self.home_view(view, window, cx),
@@ -1249,8 +1229,6 @@ impl Render for NoxxApp {
             Route::Settings(tab) => self.settings_view(tab, view, window, cx),
             Route::Wrapped => self.wrapped_view(view, window, cx),
         };
-        // The page lays out at its own width inside the (possibly moving) panel.
-        let main = div().w(px(view_w)).flex_none().h_full().child(main).into_any_element();
         let epoch = self.view_gen;
         let main = div()
             .id("main")

@@ -19,6 +19,10 @@ use gpui_kit::*;
 
 /// Cover corners of cards.
 pub const CARD_R: f32 = 20.0;
+/// Card widths in Home's scrolling rows (mixes and trending, artists, jump back in).
+const ROW_CARD: f32 = 184.0;
+const ARTIST_CARD: f32 = 150.0;
+const SMALL_CARD: f32 = 150.0;
 
 /// The Liked Songs art: a heart on the highest fill.
 pub fn liked_art(size: f32, radius: f32) -> AnyElement {
@@ -645,7 +649,10 @@ impl NoxxApp {
             ("Your era mixes", "mixes-era", &[MixKind::Era], IconName::Calendar, (PUFFY_SQUARE, COOKIE_12)),
             ("Artist mixes", "mixes-artist", &[MixKind::Artist], IconName::MicVocal, (SOFT_BURST, FLOWER)),
         ];
-        let mw = card_w(cw, per_row(cw, 170.0, 16.0).clamp(3, 6), 16.0);
+        // Fixed card sizes in the scrolling rows: fitted to the width they grew, then
+        // shrank as one more fitted, so every section below bounced while a side panel
+        // was dragged. Now a resize shows more or fewer cards and nothing moves.
+        let mw = ROW_CARD;
         for (title, id, kinds, glyph, shapes) in groups {
             let cards: Vec<AnyElement> = home
                 .made_for_you
@@ -669,7 +676,7 @@ impl NoxxApp {
         }
 
         if !home.artists.is_empty() {
-            let w = card_w(cw, per_row(cw, 120.0, 18.0), 18.0).min(150.0);
+            let w = ARTIST_CARD;
             let cards: Vec<AnyElement> = home.artists.iter().map(|a| self.artist_card(a, w, cx)).collect();
             let k = out.len().min(6);
             let body = self.hrow("artists-row", rise("artists-row", k + 1, cards), 18.0);
@@ -677,7 +684,7 @@ impl NoxxApp {
         }
 
         if !home.trending.is_empty() {
-            let w = card_w(cw, per_row(cw, 170.0, 16.0).clamp(3, 6), 16.0);
+            let w = ROW_CARD;
             let cards: Vec<AnyElement> = home
                 .trending
                 .iter()
@@ -692,7 +699,7 @@ impl NoxxApp {
         }
 
         if jump && !home.jump_back.is_empty() {
-            let w = card_w(cw, per_row(cw, 130.0, 14.0).clamp(3, 7), 14.0);
+            let w = SMALL_CARD;
             let cards: Vec<AnyElement> = home
                 .jump_back
                 .iter()
