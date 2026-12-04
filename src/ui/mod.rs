@@ -222,7 +222,8 @@ pub struct NoxxApp {
     /// The import dialog's link field.
     import_input: Entity<InputState>,
     /// The Likes page's search field (made the first time Likes opens).
-    likes_search: Option<Entity<InputState>>,
+    /// The Library search fields, made the first time their list opens.
+    lib_search: std::collections::HashMap<crate::likes::ListSearch, Entity<InputState>>,
     sound_panel: sound::SoundPanel,
     import_dialog: import_dialog::ImportDialog,
     search_open: bool,
@@ -402,7 +403,7 @@ impl NoxxApp {
             wave_drag: 0.0,
             wave_wheel_at: Instant::now(),
             wave_wheel_acc: 0.0,
-            likes_search: None,
+            lib_search: Default::default(),
             _subs: subs,
         };
         let prefs = me.state.read(cx).prefs.clone();

@@ -13,8 +13,18 @@ use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-/// The songs of a list.
-pub fn tracks_of<'a>(st: &'a AppState, src: &ListSrc) -> &'a [TrackRow] {
+/// The songs of a list, narrowed by its search field (History, My files).
+pub fn tracks_of<'a>(st: &'a AppState, src: &ListSrc) -> std::borrow::Cow<'a, [TrackRow]> {
+    let lib = st.library.ready();
+    let all: &'a [TrackRow] = match src {
+        ListSrc::History => return crate::likes::filter_rows(lib.map(|l| l.history.as_slice()).unwrap_or(&[]), &st.lib_query.history),
+        ListSrc::Files => return crate::likes::filter_rows(lib.map(|l| l.local_files.as_slice()).unwrap_or(&[]), &st.lib_query.files),
+        _ => all_tracks_of(st, src),
+    };
+    std::borrow::Cow::Borrowed(all)
+}
+
+fn all_tracks_of<'a>(st: &'a AppState, src: &ListSrc) -> &'a [TrackRow] {
     let lib = st.library.ready();
     match src {
         // The combined Likes (noxx, SoundCloud, Spotify) under the picked source chip.

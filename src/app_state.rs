@@ -265,6 +265,8 @@ pub struct AppState {
     pub liked: HashSet<String>,
     /// The combined Likes page (noxx, SoundCloud, Spotify): see [`crate::likes`].
     pub likes_page: crate::likes::LikesState,
+    /// What the History, My files, Downloads and Playlists search fields hold.
+    pub lib_query: crate::likes::LibQuery,
     pub sleep: Option<Sleep>,
     /// A running preset blend (dropping it stops it) and where it has got to.
     sound_tween: Option<Task<()>>,
@@ -323,6 +325,7 @@ impl AppState {
             tr_toggled: HashSet::new(),
             liked: HashSet::new(),
             likes_page: Default::default(),
+            lib_query: Default::default(),
             sleep: None,
             sound_tween: None,
             sound_now: None,

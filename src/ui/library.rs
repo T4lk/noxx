@@ -9,6 +9,7 @@ use super::tracks::RowOpts;
 use super::widgets::{avatar, cover, empty_state};
 use super::{LibTab, Layout, ListSrc, NoxxApp, Route};
 use crate::assets::icon;
+use crate::likes::ListSearch;
 use crate::model::{AlbumCard, ArtistCard, DownloadState, LikeSource, LikesFilter, PlaylistCard, PlaylistKind, Source, fmt_count, fmt_total, plural};
 use crate::theme::*;
 #[allow(unused_imports)]
@@ -354,17 +355,37 @@ impl NoxxApp {
         }
         match tab {
             LibTab::Likes => self.likes_tab(window, cx),
-            LibTab::History => self.history_tab(cx),
-            LibTab::Files => self.files_tab(cx),
-            LibTab::Playlists => self.playlists_tab(lay, cx),
-            LibTab::Downloads => self.downloads_view(lay, cx),
+            LibTab::History => self.history_tab(window, cx),
+            LibTab::Files => self.files_tab(window, cx),
+            LibTab::Playlists => self.playlists_tab(lay, window, cx),
+            LibTab::Downloads => self.downloads_view(lay, window, cx),
         }
+    }
+
+    /// The row under a list's header: `left` (filter chips) on the left, the search field
+    /// on the right (Tauri `.lib-tools`).
+    fn tools_row(left: Option<AnyElement>, search: AnyElement) -> AnyElement {
+        div()
+            .flex_none()
+            .px(px(28.0))
+            .pb(px(10.0))
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .child(div().flex_1().min_w_0().children(left))
+            .child(search)
+            .into_any_element()
+    }
+
+    /// What a list shows when its search matches nothing.
+    fn no_match(what: &str, query: &str) -> AnyElement {
+        empty_state(IconName::Search, "No matches", Some(format!("Nothing in {what} matches \u{201c}{}\u{201d}.", query.trim()).into()))
     }
 
     /// Likes: noxx, SoundCloud and Spotify likes in one list (app.js `renderLikes`, plus
     /// Spotify), with a chip per service.
     fn likes_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let search = self.likes_search_field(window, cx);
+        let search = self.search_field(ListSearch::Likes, window, cx);
         let st = self.state.read(cx);
         let query = st.likes_page.query.trim().to_string();
         let page = &st.likes_page;
@@ -420,37 +441,27 @@ impl NoxxApp {
             .flex()
             .flex_col()
             .child(head)
-            // The source chips on the left, the search field on the right (Tauri `.lib-tools`).
-            .children(any.then(|| {
-                div()
-                    .flex_none()
-                    .px(px(28.0))
-                    .pb(px(10.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(12.0))
-                    .child(div().flex_1().min_w_0().children(chips))
-                    .child(search)
-            }))
+            .children(any.then(|| Self::tools_row(chips, search)))
             .child(body)
             .into_any_element()
     }
 
-    /// The Likes search field, made the first time Likes opens.
-    fn likes_search_field(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let input = match &self.likes_search {
+    /// A list's search field, made the first time the list opens. Typing narrows the list
+    /// (and jumps back to its top).
+    fn search_field(&mut self, k: ListSearch, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let input = match self.lib_search.get(&k) {
             Some(i) => i.clone(),
             None => {
-                let i = cx.new(|cx| InputState::new(window, cx).placeholder("Search likes"));
-                let sub = cx.subscribe_in(&i, window, |this: &mut Self, s, ev: &InputEvent, _, cx| {
+                let i = cx.new(|cx| InputState::new(window, cx).placeholder(k.placeholder()));
+                let sub = cx.subscribe_in(&i, window, move |this: &mut Self, s, ev: &InputEvent, _, cx| {
                     if let InputEvent::Change = ev {
                         let q = s.read(cx).value().to_string();
                         this.list_scroll.0.borrow().base_handle.set_offset(point(gpui_kit::px(0.0), gpui_kit::px(0.0)));
-                        this.state.update(cx, |st, cx| st.set_likes_query(&q, cx));
+                        this.state.update(cx, |st, cx| st.set_list_query(k, &q, cx));
                     }
                 });
                 self._subs.push(sub);
-                self.likes_search = Some(i.clone());
+                self.lib_search.insert(k, i.clone());
                 i
             }
         };
@@ -459,11 +470,11 @@ impl NoxxApp {
         let h = 40.0;
         let clear = (!empty).then(|| {
             let input = input.clone();
-            self.lib_round("likes-search-clear", IconName::X, 28.0, cx)
+            self.lib_round(&format!("{}-search-clear", k.key()), IconName::X, 28.0, cx)
                 .on_click(cx.listener(move |_, _, window, cx| input.update(cx, |s, cx| s.set_value("", window, cx))))
         });
         div()
-            .id("likes-search")
+            .id(SharedString::from(format!("{}-search", k.key())))
             .key_context("NoxxInput")
             .flex_none()
             .w(px(260.0))
@@ -547,7 +558,10 @@ impl NoxxApp {
         row.into_any_element()
     }
 
-    fn history_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn history_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let search = self.search_field(ListSearch::History, window, cx);
+        let query = self.state.read(cx).lib_query.history.clone();
+        let shown = super::tracks::tracks_of(self.state.read(cx), &ListSrc::History).len();
         let (n, total) = self
             .lib(cx)
             .map(|l| (l.history.len(), l.history.iter().map(|t| t.duration_ms).sum::<u64>()))
@@ -573,13 +587,25 @@ impl NoxxApp {
         let head = self.list_head(LibTab::History, self.lib_title(LibTab::History), tabs, sub, actions);
         let body = if n == 0 {
             empty_state(IconName::Clock, "Nothing played yet", Some("Songs you play show up here.".into()))
+        } else if shown == 0 {
+            Self::no_match("your history", &query)
         } else {
             self.track_list(ListSrc::History, RowOpts::default(), cx)
         };
-        div().size_full().flex().flex_col().child(head).child(body).into_any_element()
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(head)
+            .children((n > 0).then(|| Self::tools_row(None, search)))
+            .child(body)
+            .into_any_element()
     }
 
-    fn files_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn files_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let search = self.search_field(ListSearch::Files, window, cx);
+        let query = self.state.read(cx).lib_query.files.clone();
+        let shown = super::tracks::tracks_of(self.state.read(cx), &ListSrc::Files).len();
         let (n, total) = self
             .lib(cx)
             .map(|l| (l.local_files.len(), l.local_files.iter().map(|t| t.duration_ms).sum::<u64>()))
@@ -606,16 +632,29 @@ impl NoxxApp {
                 "No music files yet",
                 Some("Pick your music folder, or drop files onto the window.".into()),
             )
+        } else if shown == 0 {
+            Self::no_match("your files", &query)
         } else {
             self.track_list(ListSrc::Files, RowOpts::default(), cx)
         };
-        div().size_full().flex().flex_col().child(head).child(body).into_any_element()
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(head)
+            .children((n > 0).then(|| Self::tools_row(None, search)))
+            .child(body)
+            .into_any_element()
     }
 
-    fn playlists_tab(&mut self, lay: Layout, cx: &mut Context<Self>) -> AnyElement {
+    fn playlists_tab(&mut self, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(lib) = self.lib(cx).cloned() else {
             return div().into_any_element();
         };
+        let search = self.search_field(ListSearch::Playlists, window, cx);
+        let query = self.state.read(cx).lib_query.playlists.clone();
+        let words = crate::likes::query_words(&query);
+        let hit = |p: &PlaylistCard| words.is_empty() || crate::likes::matches_query(&p.title, &p.subtitle, &words);
         let cw = lay.content_w();
         let gap = 14.0;
         let w = card_w(cw, per_row(cw, 168.0, gap), gap).min(240.0);
@@ -634,7 +673,7 @@ impl NoxxApp {
             plural(total, "playlist", "playlists"),
             vec![new_btn.into_any_element(), import_btn.into_any_element()],
         );
-        let mut out: Vec<AnyElement> = vec![head];
+        let mut out: Vec<AnyElement> = vec![head, Self::tools_row(None, search)];
         let liked = PlaylistCard {
             id: "likes".into(),
             title: "Liked Songs".into(),
@@ -650,22 +689,30 @@ impl NoxxApp {
             k += 1;
             if k <= ENTER_MAX { enter(el, ("lib-pl", k as u64), k) } else { el.into_any_element() }
         };
-        let mut yours: Vec<AnyElement> = vec![card(self, &liked, cx)];
-        for p in &lib.local_playlists {
+        let mut yours: Vec<AnyElement> = Vec::new();
+        for p in std::iter::once(&liked).chain(&lib.local_playlists).filter(|p| hit(*p)) {
             yours.push(card(self, p, cx));
         }
         let n_yours = yours.len();
-        out.push(self.lib_section(("lib-sec-yours", 0), (CLOVER_4, COOKIE_9), IconName::Library, "Your playlists", n_yours.to_string(), self.grid(yours, gap)));
-        if !lib.playlists.is_empty() {
-            let cards: Vec<AnyElement> = lib.playlists.iter().map(|p| card(self, p, cx)).collect();
-            let n = cards.len();
-            out.push(self.lib_section(("lib-sec-sc", 0), (SOFT_BURST, FLOWER), IconName::Cloud, "From SoundCloud", n.to_string(), self.grid(cards, gap)));
+        if n_yours > 0 {
+            out.push(self.lib_section(("lib-sec-yours", 0), (CLOVER_4, COOKIE_9), IconName::Library, "Your playlists", n_yours.to_string(), self.grid(yours, gap)));
+        }
+        let cards: Vec<AnyElement> = lib.playlists.iter().filter(|p| hit(*p)).map(|p| card(self, p, cx)).collect();
+        let n_sc = cards.len();
+        if n_sc > 0 {
+            out.push(self.lib_section(("lib-sec-sc", 0), (SOFT_BURST, FLOWER), IconName::Cloud, "From SoundCloud", n_sc.to_string(), self.grid(cards, gap)));
+        }
+        if n_yours + n_sc == 0 {
+            out.push(Self::no_match("your playlists", &query));
         }
         self.page("playlists", out)
     }
 
-    fn downloads_view(&mut self, _lay: Layout, cx: &mut Context<Self>) -> AnyElement {
+    fn downloads_view(&mut self, _lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let downloads = self.lib(cx).map(|l| l.downloads.clone()).unwrap_or_default();
+        let search = self.search_field(ListSearch::Downloads, window, cx);
+        let query = self.state.read(cx).lib_query.downloads.clone();
+        let words = crate::likes::query_words(&query);
         let active = downloads
             .iter()
             .filter(|d| matches!(d.state, DownloadState::Queued | DownloadState::Running { .. }))
@@ -690,9 +737,15 @@ impl NoxxApp {
             ));
             return self.page("downloads", out);
         }
+        out.push(Self::tools_row(None, search));
+        let shown: Vec<_> = downloads.iter().filter(|d| words.is_empty() || crate::likes::matches_query(&d.track.title, &d.track.artist, &words)).collect();
+        if shown.is_empty() {
+            out.push(Self::no_match("your downloads", &query));
+            return self.page("downloads", out);
+        }
         let (art, art_r) = row_avatar();
         let mut rows = Vec::new();
-        for (i, d) in downloads.iter().enumerate() {
+        for (i, d) in shown.into_iter().enumerate() {
             let (status, frac, col, glyph) = match &d.state {
                 DownloadState::Queued => ("Waiting".to_string(), None, c(DIM), IconName::Clock),
                 DownloadState::Running { done, total } => {

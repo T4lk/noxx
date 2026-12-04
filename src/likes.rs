@@ -101,6 +101,77 @@ pub fn matches_query(title: &str, artist: &str, words: &[String]) -> bool {
     words.iter().all(|w| hay.contains(w.as_str()))
 }
 
+/// The library lists that have a search field.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ListSearch {
+    Likes,
+    History,
+    Files,
+    Downloads,
+    Playlists,
+}
+
+impl ListSearch {
+    pub fn key(self) -> &'static str {
+        match self {
+            ListSearch::Likes => "likes",
+            ListSearch::History => "history",
+            ListSearch::Files => "files",
+            ListSearch::Downloads => "downloads",
+            ListSearch::Playlists => "playlists",
+        }
+    }
+    pub fn placeholder(self) -> &'static str {
+        match self {
+            ListSearch::Likes => "Search likes",
+            ListSearch::History => "Search history",
+            ListSearch::Files => "Search my files",
+            ListSearch::Downloads => "Search downloads",
+            ListSearch::Playlists => "Search playlists",
+        }
+    }
+}
+
+/// What the search fields of the lists other than Likes hold (Likes keeps its own in
+/// [`LikesState::query`], since it rebuilds a cached view).
+#[derive(Default, Clone, Debug)]
+pub struct LibQuery {
+    pub history: String,
+    pub files: String,
+    pub downloads: String,
+    pub playlists: String,
+}
+
+impl LibQuery {
+    pub fn get(&self, k: ListSearch) -> &str {
+        match k {
+            ListSearch::Likes => "",
+            ListSearch::History => &self.history,
+            ListSearch::Files => &self.files,
+            ListSearch::Downloads => &self.downloads,
+            ListSearch::Playlists => &self.playlists,
+        }
+    }
+    fn slot(&mut self, k: ListSearch) -> Option<&mut String> {
+        match k {
+            ListSearch::Likes => None,
+            ListSearch::History => Some(&mut self.history),
+            ListSearch::Files => Some(&mut self.files),
+            ListSearch::Downloads => Some(&mut self.downloads),
+            ListSearch::Playlists => Some(&mut self.playlists),
+        }
+    }
+}
+
+/// The rows matching the search `q`: all of them (borrowed) when it is blank.
+pub fn filter_rows<'a>(rows: &'a [TrackRow], q: &str) -> std::borrow::Cow<'a, [TrackRow]> {
+    let words = query_words(q);
+    if words.is_empty() {
+        return std::borrow::Cow::Borrowed(rows);
+    }
+    std::borrow::Cow::Owned(rows.iter().filter(|r| matches_query(&r.title, &r.artist, &words)).cloned().collect())
+}
+
 /// Letters and digits only (any script), ASCII-folded where it is easy, single spaces.
 fn squeeze(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -391,6 +462,17 @@ impl AppState {
         cx.notify();
     }
 
+    /// Sets the search of a library list.
+    pub fn set_list_query(&mut self, k: ListSearch, q: &str, cx: &mut Context<Self>) {
+        let Some(slot) = self.lib_query.slot(k) else {
+            return self.set_likes_query(q, cx);
+        };
+        if slot != q {
+            *slot = q.to_string();
+            cx.notify();
+        }
+    }
+
     /// Picks a source chip (remembered in prefs).
     pub fn set_likes_filter(&mut self, f: LikesFilter, cx: &mut Context<Self>) {
         if self.prefs.likes_src != f {
@@ -539,6 +621,16 @@ mod tests {
         assert!(!matches_query("NUMB", "Linkin Park", &w));
         assert!(matches_query("Café del Mar", "Energy 52", &query_words("cafe")));
         assert!(query_words("   ").is_empty());
+        let rows = [row("a", "NUMB", "DEADLIGHT", 1, Source::SoundCloud), row("b", "Snow Drive", "Namine Ritsu", 1, Source::SoundCloud)];
+        assert!(matches!(filter_rows(&rows, " "), std::borrow::Cow::Borrowed(r) if r.len() == 2));
+        let hits = filter_rows(&rows, "snow ritsu");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].key, "b");
+        assert!(filter_rows(&rows, "nothing").is_empty());
+        let mut q = LibQuery::default();
+        *q.slot(ListSearch::Downloads).unwrap() = "x".into();
+        assert_eq!(q.get(ListSearch::Downloads), "x");
+        assert!(q.slot(ListSearch::Likes).is_none());
     }
 
     fn keys(v: &[Merged]) -> Vec<&str> {
