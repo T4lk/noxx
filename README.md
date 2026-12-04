@@ -18,6 +18,10 @@
   <img src="docs/screenshot.png" width="100%" alt="noxx home with trending songs, and the playing song over its blurred cover with the queue in the right panel">
 </p>
 
+## noxx 0.4: search everywhere, a resizable mini player
+
+noxx 0.4.0 brings back searching your Likes and adds the same search to History, My files, Downloads and Playlists. The mini player can now be resized from any edge, remembers its size and place, and changes its layout as it grows. SoundCloud stays signed in by renewing its own login (sign in once more with the new bookmark), playback has more headroom against micro-stutters, and noxx keeps a log and crash reports (Settings, Storage, Logs).
+
 ## noxx 0.3: the Expressive look and noxx Wrapped
 
 noxx 0.3.0 redesigns the whole app in an Expressive style: shape badges, gauges, pill controls and rounded tiles across Home, Discover, Search, Library and detail pages, Now playing and lyrics, the right panel, the playbar and Settings. **noxx Wrapped** recaps your listening for the week, month, year or all time, with a story mode and a banner on Home in December.
@@ -68,13 +72,13 @@ Everything is on the [latest release](https://github.com/T4lk/noxx/releases/late
 
 **Windows** (10 or 11)
 
-- **Installer:** `noxx_0.3.1_x64-setup.exe` installs noxx and adds Start menu and desktop shortcuts.
-- **Portable:** `noxx_0.3.1_x64-portable.zip` needs no install. Unzip it anywhere (even a USB stick) and run `noxx.exe`. Your library, login and settings stay in the `data` folder next to it. To use the normal `%APPDATA%` location instead, delete the `portable` file.
+- **Installer:** `noxx_0.4.0_x64-setup.exe` installs noxx and adds Start menu and desktop shortcuts.
+- **Portable:** `noxx_0.4.0_x64-portable.zip` needs no install. Unzip it anywhere (even a USB stick) and run `noxx.exe`. Your library, login and settings stay in the `data` folder next to it. To use the normal `%APPDATA%` location instead, delete the `portable` file.
 
 **Linux**
 
-- **AppImage:** `noxx_0.3.1_amd64.AppImage` runs on most distros. Make it executable (`chmod +x`) and run it.
-- **Debian / Ubuntu:** `sudo apt install ./noxx_0.3.1_amd64.deb`.
+- **AppImage:** `noxx_0.4.0_amd64.AppImage` runs on most distros. Make it executable (`chmod +x`) and run it.
+- **Debian / Ubuntu:** `sudo apt install ./noxx_0.4.0_amd64.deb`.
 
 **Android:** no native build. The last Android app is on the archived [`tauri-final`](https://github.com/T4lk/noxx/releases/tag/tauri-final) release.
 
