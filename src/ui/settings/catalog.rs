@@ -186,6 +186,8 @@ pub const DEFS: &[Def] = &[
     Def { group: "Mini player", id: "mini-viz", title: "Visualizer", desc: "How the mini player shows the music moving.", keys: "bars wave dots off", ..D },
     Def { group: "Mini player", id: "mini-min", title: "Open when noxx is minimized", desc: "Opens while the main window is minimized or in the tray, and closes when it comes back.", keys: "minimised tray", ..D },
     Def { group: "Motion", id: "frame-rate", title: "Animation frame rate", desc: "How smoothly covers, visualizers and lyrics move. Match display follows your monitor. Works the same with Performance mode on or off.", keys: "fps 30 60 120 hz smooth animations", ..D },
+    Def { group: "Motion", id: "motion-speed", title: "Animation speed", desc: "How fast pages, menus and the Wrapped story move. Higher is faster.", keys: "animations fast slow 2x quick", ..D },
+    Def { group: "Motion", id: "shapes-move", title: "Moving shapes", desc: "Shape badges slowly turn and change shape.", keys: "cookie flower badge spin morph animations", ..D },
     Def { group: "Motion", id: "reduce", title: "Reduce motion", desc: "Replaces moving animations with simple fades.", keys: "animations accessibility", ..D },
     Def { group: "Performance", id: "perf", title: "Performance mode", desc: "Turns off the album glow, background and glass blur, the visualizers, the moving cover shapes and small hover transitions. It does not change the frame rate.", keys: "slow fast gpu lag battery", ..D },
     // ------------------------------------------------------------ Theme: colours, and everything behind the panels

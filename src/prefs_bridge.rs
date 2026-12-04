@@ -45,6 +45,10 @@ pub struct GpuiOnly {
     pub cover_keep: bool,
     /// The shape kept, None = the one showing.
     pub cover_shape: Option<u8>,
+    /// Animation speed (0 in old files: normal).
+    pub motion_speed: f32,
+    /// Shape badges hold still.
+    pub shapes_still: bool,
 }
 
 impl GpuiOnly {
@@ -55,6 +59,8 @@ impl GpuiOnly {
             bg_media_last: p.bg_media_last.clone(),
             cover_keep: !p.cover_morph,
             cover_shape: p.cover_shape,
+            motion_speed: p.motion_speed,
+            shapes_still: !p.shapes_move,
         }
     }
 }
@@ -571,6 +577,8 @@ pub fn to_gpui(c: &cp::Prefs, settings: &Settings, only: &GpuiOnly) -> Prefs {
         bg_media_last: only.bg_media_last.clone(),
         cover_morph: !only.cover_keep,
         cover_shape: only.cover_shape,
+        motion_speed: if only.motion_speed > 0.0 { only.motion_speed.clamp(0.25, 4.0) } else { 1.0 },
+        shapes_move: !only.shapes_still,
         likes_src: LikesFilter::from_key(&c.likes_src),
     }
 }

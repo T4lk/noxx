@@ -10,6 +10,7 @@ mod chrome;
 mod cover_sprite;
 mod covers;
 mod detail;
+pub mod expressive;
 mod discover;
 pub mod glow;
 mod home;
@@ -960,6 +961,7 @@ impl NoxxApp {
         )
             .hash(&mut h);
         p.reduce_motion.hash(&mut h);
+        ((p.motion_speed * 100.0) as u32, p.shapes_move).hash(&mut h);
         let key = h.finish();
         if key == self.look_key {
             return;
@@ -983,6 +985,8 @@ impl NoxxApp {
             overrides: &overrides,
         });
         motion::set_style(if p.reduce_motion { "off" } else { "smooth" });
+        motion::set_speed(p.motion_speed);
+        motion::set_shapes(p.shapes_move);
         let reduce = p.reduce_motion;
         cx.set_reduce_motion(reduce);
     }

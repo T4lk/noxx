@@ -1045,6 +1045,12 @@ pub struct Prefs {
     /// Shaped covers morph between shapes (Tauri always does; GPUI-only switch).
     #[serde(default = "yes")]
     pub cover_morph: bool,
+    /// Animation speed: 1 = normal, 2 = twice as fast (GPUI-only).
+    #[serde(default = "one")]
+    pub motion_speed: f32,
+    /// Shape badges slowly turn and morph (GPUI-only).
+    #[serde(default = "yes")]
+    pub shapes_move: bool,
     /// With morphing off: the shape kept (index into the shape list), or None to
     /// stay on whichever shape is showing (GPUI-only).
     #[serde(default)]
@@ -1179,6 +1185,8 @@ impl Default for Prefs {
             settings_tab: String::new(),
             bg_media_last: None,
             cover_morph: true,
+            motion_speed: 1.0,
+            shapes_move: true,
             cover_shape: None,
             likes_src: LikesFilter::All,
         }

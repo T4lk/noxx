@@ -83,6 +83,17 @@ impl NoxxApp {
         m.insert("np-next", self.sw("np-next", |p| p.np_show_next, |p, v| p.np_show_next = v, cx));
         m.insert("np-artist", self.sw("np-artist", |p| p.np_show_artist, |p, v| p.np_show_artist = v, cx));
         m.insert("np-credits", self.sw("np-credits", |p| p.np_show_credits, |p, v| p.np_show_credits = v, cx));
+        m.insert(
+            "motion-speed",
+            self.seg(
+                "motion-speed",
+                &[(Speed(50), "0.5×"), (Speed(100), "1×"), (Speed(150), "1.5×"), (Speed(200), "2×"), (Speed(300), "3×")],
+                |p| Speed((p.motion_speed * 100.0).round() as u32),
+                |p, v| p.motion_speed = v.0 as f32 / 100.0,
+                cx,
+            ),
+        );
+        m.insert("shapes-move", self.sw("shapes-move", |p| p.shapes_move, |p, v| p.shapes_move = v, cx));
         m.insert("perf", self.sw("perf", |p| p.perf_mode, |p, v| p.perf_mode = v, cx));
         m.insert(
             "frame-rate",
@@ -637,3 +648,7 @@ impl NoxxApp {
         m
     }
 }
+
+/// An animation speed choice, in percent (a seg value must be `Copy + PartialEq`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Speed(u32);

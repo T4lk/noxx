@@ -100,6 +100,31 @@ pub enum Style {
 
 thread_local! {
     static STYLE: std::cell::Cell<Style> = const { std::cell::Cell::new(Style::Smooth) };
+    static SPEED: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+    static SHAPES: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// The "Animation speed" setting: durations are divided by it.
+pub fn set_speed(speed: f32) {
+    SPEED.with(|s| s.set(speed.clamp(0.25, 4.0)));
+}
+
+pub fn speed() -> f32 {
+    SPEED.with(|s| s.get())
+}
+
+/// `ms` at the animation speed (at least 1).
+pub fn scaled(ms: u64) -> u64 {
+    ((ms as f32 / speed()).round() as u64).max(1)
+}
+
+/// Shape badges turn and morph ("Moving shapes"), unless motion is off.
+pub fn set_shapes(on: bool) {
+    SHAPES.with(|s| s.set(on));
+}
+
+pub fn shapes_move() -> bool {
+    SHAPES.with(|s| s.get()) && ui_motion()
 }
 
 pub fn set_style(key: &str) {
@@ -119,7 +144,7 @@ pub fn style() -> Style {
 
 /// A transition of `ms` (≤200) in the current animation style.
 pub fn anim(ms: u64) -> Animation {
-    let ms = ms.min(200);
+    let ms = scaled(ms.min(200));
     // Every element animation runs at the "Animation frame rate" setting, not the display's.
     let fps = 1.0 / frame().as_secs_f32().max(1.0 / 480.0);
     let a = match style() {
@@ -151,6 +176,7 @@ pub fn transition(ms: u64) -> base::Transition {
 pub fn transition_after(delay_ms: u64, ms: u64) -> base::Transition {
     let ms = ms.min(200);
     let delay_ms = delay_ms.min(200 - ms);
+    let (ms, delay_ms) = (scaled(ms), if delay_ms == 0 { 0 } else { scaled(delay_ms) });
     let t = |d: u64, ms: u64| {
         base::Transition::new(Duration::from_millis(ms)).delay(Duration::from_millis(d))
     };
@@ -322,7 +348,7 @@ pub fn ui_ms(ms: u64) -> u64 {
     if !ui_motion() {
         return 0;
     }
-    let ms = ms.min(200);
+    let ms = scaled(ms.min(200));
     if style() == Style::Subtle { ms * 3 / 4 } else { ms }
 }
 
