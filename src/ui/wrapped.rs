@@ -4,7 +4,7 @@
 //! one slide at a time, each over its own cover's blur and glow, moving on by itself.
 //! Icon badges are Material shapes (shapes.rs) that slowly turn and morph.
 
-use super::ambient::{Orb, OrbState, orb_canvas, orb_pad, orb_pixels, orbs, shade};
+use super::ambient::{Orb, OrbState, orb_canvas, orb_pixels, orbs, shade};
 use super::expressive::*;
 use super::widgets::{avatar, cover, empty_state, soft_shadow, tiny};
 use super::{Layout, ListSrc, NoxxApp, Route};
@@ -255,7 +255,10 @@ impl NoxxApp {
                 alpha: 0.35,
                 rgb: b,
             });
-            if let Some(img) = super::glow::render_image(orb_pad(orb_pixels(w + 2, h + 2, &o))) {
+            // No clear border (`orb_pad`): the canvas is ~48 texels across a card hundreds
+            // of px wide, so a one-texel fade became a 10-20 px dark band along the card's
+            // edges. The card clips the glow anyway.
+            if let Some(img) = super::glow::render_image(orb_pixels(w + 2, h + 2, &o)) {
                 if let Some((old, _)) = self.wrap.glows.insert(key, (img, now)) {
                     self.wrap.old.push(old);
                 }
@@ -265,8 +268,7 @@ impl NoxxApp {
         if live {
             motion::request_tick_in(every, window, cx);
         }
-        // Exactly over the host (its corners round with the host's): the canvas's clear
-        // outer texels fade the glow out at the edges. Pinned to the host's edges rather
+        // Exactly over the host (its corners round with the host's). Pinned to the host's edges rather
         // than sized from `host`, which is last frame's size: while the side bar or the
         // window resizes it lagged, and its corners and edge showed inside the card.
         Some(

@@ -808,6 +808,12 @@ pub fn blur_ambient(w: u32, h: u32, bgra: Vec<u8>) -> Option<(u32, u32, Vec<u8>)
     let img = image::RgbaImage::from_raw(w, h, bgra)?;
     let small = image::imageops::thumbnail(&img, 48, 48);
     let blurred = image::imageops::blur(&small, 5.0);
+    // The blur fades toward the image's edges (it treats outside as transparent); stretched
+    // over the whole My Wave card that edge became a dark band along its sides. Keep the
+    // even middle, like the Wrapped and detail backdrops do.
+    let (sw, sh) = blurred.dimensions();
+    let m = (sw.min(sh) / 5).min(10);
+    let blurred = image::imageops::crop_imm(&blurred, m, m, sw - 2 * m, sh - 2 * m).to_image();
     let (bw, bh) = blurred.dimensions();
     let mut out = blurred.into_raw();
     for p in out.chunks_exact_mut(4) {
