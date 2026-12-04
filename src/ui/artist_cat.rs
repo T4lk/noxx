@@ -1,9 +1,9 @@
 //! An artist's category pages (Tauri `dc-artist-cat`): every popular song, all
 //! uploads (more load as you scroll), albums, singles, playlists and related artists.
 
-use super::home::{card_w, per_row};
+use super::expressive::{CLOVER_4, CLOVER_8, COOKIE_9, COOKIE_12, FLOWER, PUFFY_SQUARE, SOFT_BURST, SUNNY, enter, shape_badge};
+use super::home::{card_w, per_row, rise};
 use super::tracks::RowOpts;
-use super::widgets::{Kind, page_title};
 use super::{ArtCat, Layout, ListSrc, NoxxApp, Route};
 use crate::app_state::Load;
 use crate::model::plural;
@@ -41,10 +41,20 @@ impl NoxxApp {
             None => return super::widgets::centered_spinner("artist-cat-spin"),
         };
         let back = self
-            .icon_btn("ac-back", IconName::ChevronLeft, 38.0, 20.0, false, cx)
+            .icon_btn("ac-back", IconName::ChevronLeft, 42.0, 20.0, false, cx)
+            .rounded(rx(21.0))
+            .bg(c(TEXT).opacity(0.08))
             .tooltip(super::widgets::tip("Back to artist"))
             .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)));
         let name = a.artist.name.clone();
+        let (glyph, glyph_shapes) = match cat {
+            ArtCat::Popular => (IconName::Flame, (SUNNY, SOFT_BURST)),
+            ArtCat::Tracks => (IconName::ListMusic, (COOKIE_9, CLOVER_8)),
+            ArtCat::Albums => (IconName::Disc3, (FLOWER, CLOVER_4)),
+            ArtCat::Singles => (IconName::Music, (PUFFY_SQUARE, COOKIE_12)),
+            ArtCat::Playlists => (IconName::ListMusic, (CLOVER_4, FLOWER)),
+            ArtCat::Related => (IconName::User, (CLOVER_8, COOKIE_9)),
+        };
         let (sub, tracks_src) = match cat {
             ArtCat::Popular => (
                 format!("{name} · {}", plural(a.popular.len(), "song", "songs")),
@@ -66,7 +76,7 @@ impl NoxxApp {
             if cat == ArtCat::Tracks && a.tracks_failed && a.tracks_next.is_some() {
                 let aid = id.to_string();
                 actions.push(
-                    self.button("ac-retry", None, Some("Load more".into()), Kind::Raised, 34.0, cx)
+                    self.pill("ac-retry", Some(IconName::RefreshCw), "Load more", false, 38.0, cx)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let aid = aid.clone();
                             this.state.update(cx, |s, cx| {
@@ -86,17 +96,39 @@ impl NoxxApp {
             .pt(px(24.0))
             .pb(px(12.0))
             .flex()
+            .flex_wrap()
             .items_center()
-            .gap(px(14.0))
-            .child(back)
-            .child(
+            .gap(px(16.0))
+            .child(enter(div().flex_none().child(back), "ac-back-in", 0))
+            .child(enter(
                 div()
                     .flex_1()
-                    .min_w_0()
-                    .child(page_title(cat.title()))
-                    .child(div().truncate().text_size(tx(13.5)).text_color(c(DIM)).child(sub)),
-            )
-            .child(div().flex().gap(px(8.0)).children(actions))
+                    .min_w(px(200.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(14.0))
+                    .child(shape_badge("ac-badge", glyph_shapes.0, glyph_shapes.1, 48.0, c(ACCENT), glyph, c(ON_ACCENT), 20.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().truncate().text_size(tx(13.5)).text_color(c(DIM)).child(sub))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(tx(34.0))
+                                    .line_height(tx(40.0))
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_color(c(TEXT))
+                                    .child(cat.title()),
+                            ),
+                    ),
+                "ac-head-in",
+                0,
+            ))
+            .child(enter(div().flex().gap(px(8.0)).children(actions), "ac-act-in", 1))
             .into_any_element();
 
         if let Some(src) = tracks_src {
@@ -127,7 +159,7 @@ impl NoxxApp {
         let body = if cards.is_empty() {
             super::widgets::empty_state(IconName::Music, "Nothing here yet", None)
         } else {
-            self.grid(cards, 18.0)
+            self.grid(rise("ac-grid", 2, cards), 18.0)
         };
         div()
             .size_full()
@@ -157,7 +189,7 @@ impl NoxxApp {
     /// The "Show all" link on the right of an artist page section.
     pub(super) fn show_all(&mut self, key: &'static str, id: &str, cat: ArtCat, cx: &mut Context<Self>) -> AnyElement {
         let id = id.to_string();
-        self.button(key, None, Some("Show all".into()), Kind::Quiet, 30.0, cx)
+        self.pill(key, None, "Show all", false, 34.0, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.go(Route::ArtistCat(id.clone(), cat), cx)))
             .into_any_element()
     }

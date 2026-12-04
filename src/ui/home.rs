@@ -1,18 +1,24 @@
-//! Home (home.js feed in the noxx minimal look): greeting, quick picks,
-//! the mixes first-run card or "Made for you", trending, jump back in,
+//! Home (home.js feed in the Expressive look): greeting with this week's gauges,
+//! quick picks, the mixes first-run tile or "Made for you", trending, jump back in,
 //! your artists. Also the shared page scaffolding and card helpers.
 
-use super::widgets::{Kind, avatar, collage, cover, page_title, scrollbar, section_title};
+use super::expressive::{
+    CLOVER_4, CLOVER_8, COOKIE_9, COOKIE_12, FLOWER, PUFFY_SQUARE, SOFT_BURST, SUNNY, TILE_R, count_up, enter, gauge, shape_badge, tile,
+};
+use super::widgets::{avatar, cover, image_source, placeholder, scrollbar};
 use super::{Layout, ListSrc, NoxxApp, Route};
 use crate::app_state::Load;
 use crate::assets::icon;
-use crate::model::{ArtistCard, MixCard, MixKind, PlaylistCard, PlaylistKind, TrackRow, greeting};
+use crate::model::{ArtistCard, MixCard, MixKind, PlaylistCard, PlaylistKind, TrackRow, WrapPeriod, greeting};
 use crate::theme::*;
 #[allow(unused_imports)]
 use crate::theme::{px, rx, tx};
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+
+/// Cover corners of cards.
+pub const CARD_R: f32 = 20.0;
 
 /// The Liked Songs art: a heart on the highest fill.
 pub fn liked_art(size: f32, radius: f32) -> AnyElement {
@@ -36,6 +42,87 @@ pub fn card_w(w: f32, n: usize, gap: f32) -> f32 {
 /// Cards per row for a minimum card width.
 pub fn per_row(w: f32, min: f32, gap: f32) -> usize {
     (((w + gap) / (min + gap)).floor() as usize).max(1)
+}
+
+/// A page's heading: a small kicker over the title in big light type.
+pub fn heading(kicker: impl Into<SharedString>, title: impl Into<SharedString>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(div().text_size(tx(14.0)).text_color(c(DIM)).child(kicker.into()))
+        .child(
+            div()
+                .text_size(tx(40.0))
+                .line_height(tx(46.0))
+                .font_weight(FontWeight::NORMAL)
+                .text_color(c(TEXT))
+                .child(title.into()),
+        )
+}
+
+/// Four covers as a 2x2 collage, each quarter rounding its own outer corner (a
+/// clipping parent would only cut a plain rectangle).
+pub fn quad_collage(covers: &[String], size: f32, radius: f32) -> AnyElement {
+    if covers.len() < 4 {
+        return cover(covers.first().map(|s| s.as_str()), size, radius);
+    }
+    let h = size / 2.0;
+    let q = |i: usize| -> AnyElement {
+        let r = rx(radius);
+        let corner = move |d: Img| match i {
+            0 => d.rounded_tl(r),
+            1 => d.rounded_tr(r),
+            2 => d.rounded_bl(r),
+            _ => d.rounded_br(r),
+        };
+        let pcorner = move |d: Div| match i {
+            0 => d.rounded_tl(r),
+            1 => d.rounded_tr(r),
+            2 => d.rounded_bl(r),
+            _ => d.rounded_br(r),
+        };
+        corner(img(image_source(&super::images::sized(&covers[i], h))).size(px(h)).flex_none().object_fit(ObjectFit::Cover))
+            .with_loading(move || pcorner(placeholder(h, 0.0)).into_any_element())
+            .with_fallback(move || pcorner(placeholder(h, 0.0)).into_any_element())
+            .into_any_element()
+    };
+    div()
+        .size(px(size))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .child(div().flex().child(q(0)).child(q(1)))
+        .child(div().flex().child(q(2)).child(q(3)))
+        .into_any_element()
+}
+
+/// Cards of a row rising in one after the other, from the `k0`-th step of the page.
+pub fn rise(id: &'static str, k0: usize, items: Vec<AnyElement>) -> Vec<AnyElement> {
+    items
+        .into_iter()
+        .enumerate()
+        .map(|(i, el)| enter(div().flex_none().child(el), (id, i as u64), k0 + i.min(8)))
+        .collect()
+}
+
+/// "3 h 12 min" / "45 min".
+fn fmt_listened(minutes: u64) -> String {
+    match (minutes / 60, minutes % 60) {
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
+    }
+}
+
+/// This week's numbers for the home gauges.
+struct WeekStats {
+    minutes: u64,
+    last_minutes: Option<u64>,
+    plays: u32,
+    skips: u32,
+    streak: u32,
+    genre: Option<(String, u32)>,
 }
 
 impl NoxxApp {
@@ -76,9 +163,47 @@ impl NoxxApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(section_title(title.to_string()))
+                    .child(super::widgets::section_title(title.to_string()))
                     .children(right),
             )
+            .child(body)
+            .into_any_element()
+    }
+
+    /// An Expressive section: a small turning shape badge and the title in light type
+    /// (rising in as the `k`-th step of the page), then the body.
+    #[allow(clippy::too_many_arguments)]
+    pub fn home_section(
+        &self,
+        id: &'static str,
+        k: usize,
+        glyph: IconName,
+        shapes: (usize, usize),
+        title: &str,
+        right: Option<AnyElement>,
+        body: AnyElement,
+    ) -> AnyElement {
+        let head = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(shape_badge((id, 0u64), shapes.0, shapes.1, 36.0, c(BRIGHT), glyph, c(TEXT), 16.0))
+                    .child(div().min_w_0().truncate().text_size(tx(21.0)).font_weight(FontWeight::MEDIUM).text_color(c(TEXT)).child(title.to_string())),
+            )
+            .children(right);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(16.0))
+            .child(enter(head, (id, 1u64), k))
             .child(body)
             .into_any_element()
     }
@@ -103,16 +228,18 @@ impl NoxxApp {
             .flex_none()
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(px(10.0))
             .cursor_pointer()
             .when(round, |d| d.items_center())
-            .hover(|s| s.opacity(0.88))
+            .hover(|s| s.opacity(0.85))
             .child(art)
             .child(
                 div()
                     .w_full()
+                    .px(px(2.0))
                     .flex()
                     .flex_col()
+                    .gap(px(1.0))
                     .when(round, |d| d.items_center())
                     .child(
                         div()
@@ -120,7 +247,7 @@ impl NoxxApp {
                             .truncate()
                             .when(round, |d| d.text_center())
                             .text_size(tx(15.0))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(c(TEXT))
                             .child(title),
                     )
@@ -148,7 +275,7 @@ impl NoxxApp {
         let tm = t.clone();
         self.card(
             format!("tc-{:?}-{ix}", std::mem::discriminant(&src)),
-            cover(t.artwork.as_deref(), w, 12.0),
+            cover(t.artwork.as_deref(), w, CARD_R),
             t.title.clone(),
             t.artist.clone(),
             w,
@@ -163,9 +290,9 @@ impl NoxxApp {
         let id = p.id.clone();
         let kind = p.kind;
         let art = if kind == PlaylistKind::Liked {
-            liked_art(w, 12.0)
+            liked_art(w, CARD_R)
         } else {
-            cover(p.artwork.as_deref(), w, 12.0)
+            cover(p.artwork.as_deref(), w, CARD_R)
         };
         self.card(
             format!("pc-{}", p.id),
@@ -198,39 +325,48 @@ impl NoxxApp {
             let num = m.title.rsplit(' ').next().and_then(|n| n.parse::<u32>().ok());
             (num.map(|_| "Daily Mix".to_string()).unwrap_or_else(|| m.title.clone()), num.map(|n| format!("{n:02}")))
         });
+        // Daily Mixes: a shade under the label so it reads on any cover.
+        let shade = daily.is_some().then(|| {
+            div().absolute().left_0().right_0().bottom_0().h(relative(0.55)).rounded_b(rx(CARD_R)).bg(linear_gradient(
+                180.0,
+                linear_color_stop(ca(0x00000000), 0.0),
+                linear_color_stop(ca(0x000000AA), 1.0),
+            ))
+        });
         let art = div()
             .relative()
             .size(px(w))
             .flex_none()
-            .child(collage(&m.covers, w, 12.0))
+            .child(quad_collage(&m.covers, w, CARD_R))
+            .children(shade)
             .children(band.map(|h| {
                 div()
                     .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
+                    .left(px(8.0))
+                    .right(px(8.0))
+                    .bottom(px(8.0))
                     .h(px(30.0))
-                    .rounded_b(rx(12.0))
+                    .rounded(rx(15.0))
                     .bg(hsla(h / 360.0, 0.55, 0.38, 0.92))
-                    .px(px(10.0))
+                    .px(px(12.0))
                     .flex()
                     .items_center()
                     .text_size(tx(12.5))
-                    .font_weight(FontWeight::BOLD)
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(c(0xFFFFFF))
                     .child(div().min_w_0().truncate().child(m.title.clone()))
             }))
             .children(daily.map(|(label, num)| {
                 div()
                     .absolute()
-                    .left(px(10.0))
-                    .right(px(10.0))
-                    .bottom(px(8.0))
+                    .left(px(14.0))
+                    .right(px(14.0))
+                    .bottom(px(10.0))
                     .flex()
                     .flex_col()
                     .text_color(c(0xFFFFFF))
-                    .child(div().truncate().text_size(tx(12.5)).font_weight(FontWeight::BOLD).child(label))
-                    .children(num.map(|n| div().text_size(tx(26.0)).line_height(tx(28.0)).font_weight(FontWeight::EXTRA_BOLD).child(n)))
+                    .child(div().truncate().text_size(tx(12.5)).font_weight(FontWeight::MEDIUM).child(label))
+                    .children(num.map(|n| div().text_size(tx(34.0)).line_height(tx(36.0)).font_weight(FontWeight::NORMAL).child(n)))
             }))
             .into_any_element();
         self.card(
@@ -285,127 +421,232 @@ impl NoxxApp {
             .into_any_element()
     }
 
-    pub(super) fn home_view(&mut self, lay: Layout, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// This week's listening (and last week's minutes), asked for once.
+    fn home_week(&mut self, cx: &mut Context<Self>) -> Option<WeekStats> {
+        let mut missing = Vec::new();
+        let st = self.state.read(cx);
+        let this = match st.wrapped.get(&(WrapPeriod::Week, 0)) {
+            Some(Load::Ready(w)) => Some(WeekStats {
+                minutes: w.minutes,
+                last_minutes: None,
+                plays: w.plays,
+                skips: w.skips,
+                streak: w.streak,
+                genre: w.genres.first().cloned(),
+            }),
+            Some(_) => None,
+            None => {
+                missing.push(0);
+                None
+            }
+        };
+        let last = match st.wrapped.get(&(WrapPeriod::Week, 1)) {
+            Some(Load::Ready(w)) => Some(w.minutes),
+            Some(_) => None,
+            None => {
+                missing.push(1);
+                None
+            }
+        };
+        if !missing.is_empty() {
+            self.state.update(cx, |s, cx| {
+                for back in missing {
+                    s.load_wrapped(WrapPeriod::Week, back, cx);
+                }
+            });
+        }
+        this.map(|w| WeekStats { last_minutes: last, ..w }).filter(|w| w.minutes > 0 || w.plays > 0)
+    }
+
+    /// The greeting, the date and this week's gauges.
+    fn home_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let now = chrono::Local::now();
+        use chrono::Timelike;
+        let week = self.home_week(cx);
+        let sub = match &week {
+            Some(w) => format!("{} of music this week", fmt_listened(w.minutes)),
+            None => "Pick something and press play".to_string(),
+        };
+        let greet = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(enter(div().text_size(tx(14.0)).text_color(c(DIM)).child(now.format("%A, %B %-d").to_string()), "home-h0", 0))
+            .child(enter(
+                div()
+                    .text_size(tx(42.0))
+                    .line_height(tx(48.0))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(c(TEXT))
+                    .child(greeting(now.hour())),
+                "home-h1",
+                0,
+            ))
+            .child(enter(div().text_size(tx(15.0)).text_color(c(DIM)).child(sub), "home-h2", 1));
+
+        let mut gauges = div().flex().flex_wrap().gap(px(12.0));
+        if let Some(w) = week {
+            let chip = |k: u64, frac: f32, glyph: IconName, value: AnyElement, label: String| {
+                enter(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .p(px(8.0))
+                        .pr(px(18.0))
+                        .rounded(rx(TILE_R))
+                        .bg(c(RAISED))
+                        .child(gauge(("home-gauge", k), frac, 44.0, 4.5, c(ACCENT), c(TEXT).opacity(0.12), Some((glyph, c(TEXT)))))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(value)
+                                .child(div().text_size(tx(12.0)).text_color(c(DIM)).child(label)),
+                        ),
+                    ("home-gauge-in", k),
+                    2 + k as usize,
+                )
+            };
+            let big = |s: String| div().text_size(tx(21.0)).line_height(tx(24.0)).text_color(c(TEXT)).child(s).into_any_element();
+            // Minutes: the ring fills toward last week's.
+            let (frac, label) = match w.last_minutes {
+                Some(l) if l > 0 => ((w.minutes as f32 / l as f32).min(1.0), format!("min · {} last wk", crate::model::fmt_thousands(l))),
+                _ => (1.0, "min this week".to_string()),
+            };
+            gauges = gauges.child(chip(0, frac, IconName::Clock, count_up("home-min", w.minutes, 21.0, FontWeight::NORMAL, c(TEXT)), label));
+            gauges = gauges.child(chip(
+                1,
+                w.streak as f32 / 7.0,
+                IconName::Flame,
+                big(crate::model::plural(w.streak as usize, "day", "days")),
+                "streak".into(),
+            ));
+            if let Some((name, pct)) = w.genre {
+                gauges = gauges.child(chip(2, pct as f32 / 100.0, IconName::AudioLines, big(format!("{pct}%")), name.to_lowercase()));
+            }
+            let through = w.plays as f32 / (w.plays + w.skips).max(1) as f32;
+            gauges = gauges.child(chip(3, through, IconName::Play, big(format!("{}%", (through * 100.0).round() as u32)), "played through".into()));
+        }
+        div()
+            .flex()
+            .flex_wrap()
+            .items_end()
+            .justify_between()
+            .gap(px(20.0))
+            .child(greet)
+            .child(gauges)
+            .into_any_element()
+    }
+
+    /// Quick picks: big rounded tiles with rounded covers.
+    fn home_quick(&mut self, picks: &[PlaylistCard], cw: f32, cx: &mut Context<Self>) -> AnyElement {
+        let cols = if cw < 560.0 { 2 } else { 3 };
+        let tw = card_w(cw, cols, 12.0);
+        let mut tiles = Vec::new();
+        for (i, p) in picks.iter().take(9).enumerate() {
+            let id = p.id.clone();
+            let kind = p.kind;
+            let art = if kind == PlaylistKind::Liked {
+                liked_art(56.0, 14.0)
+            } else {
+                cover(p.artwork.as_deref(), 56.0, 14.0)
+            };
+            let t = self
+                .surface(format!("qp-{i}"), c(RAISED), c(HOVER), c(HIGHEST), 20.0, cx)
+                .w(px(tw))
+                .h(px(72.0))
+                .p(px(8.0))
+                .flex()
+                .items_center()
+                .gap(px(14.0))
+                .cursor_pointer()
+                .child(art)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(tx(15.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(c(TEXT))
+                        .child(p.title.clone()),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let r = match (kind, id.as_str()) {
+                        (PlaylistKind::Mix, _) => Route::Mix(id.clone()),
+                        (_, "history") => Route::Library(super::LibTab::History),
+                        _ => Route::Playlist(id.clone()),
+                    };
+                    this.go(r, cx)
+                }));
+            tiles.push(enter(t, ("home-qp-in", i as u64), 2 + i));
+        }
+        self.grid(tiles, 12.0)
+    }
+
+    /// No mixes yet: what makes them, and a button to make them now.
+    fn home_mixes_tile(&mut self, building: bool, cx: &mut Context<Self>) -> AnyElement {
+        let action: AnyElement = if building {
+            super::widgets::spinner("mixes-spin", 22.0, c(DIM)).into_any_element()
+        } else {
+            self.pill("make-mixes", Some(IconName::RefreshCw), "Make mixes now", true, 42.0, cx)
+                .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.refresh_mixes(cx))))
+                .into_any_element()
+        };
+        let t = tile(
+            shape_badge("home-mixes-b", COOKIE_12, FLOWER, 48.0, c(ACCENT), IconName::Sparkles, c(ON_ACCENT), 20.0),
+            if building { "Making your mixes…" } else { "Your mixes show up after a few plays" },
+            "Daily Mixes, genre and era mixes, artist mixes and On Repeat".into(),
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(16.0))
+                .child(div().flex_1().min_w(px(240.0)).text_size(tx(14.0)).text_color(c(DIM)).child(
+                    "Like and play a few songs. noxx turns what you listen to into mixes made for you.",
+                ))
+                .child(action)
+                .into_any_element(),
+        )
+        .w_full();
+        enter(t, "home-mixes-in", 3)
+    }
+
+    pub(super) fn home_view(&mut self, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let header = self.home_header(cx);
         let st = self.state.read(cx);
         let home = match &st.home {
             Load::Ready(h) => h.clone(),
             other => {
                 let el = Self::loading_state(other).unwrap_or_else(|| div().into_any_element());
-                return self.page("home", vec![page_title(greet()).into_any_element(), el]);
+                return self.page("home", vec![header, el]);
             }
         };
         let jump = st.prefs.jump_back;
         let cw = lay.content_w();
-        let mut out: Vec<AnyElement> = vec![page_title(greet()).into_any_element()];
-        if let Some(banner) = self.wrapped_banner(lay.content_w(), _window, cx) {
-            out.push(banner);
+        let mut out: Vec<AnyElement> = vec![header];
+        if let Some(banner) = self.wrapped_banner(cw, window, cx) {
+            out.push(enter(div().w_full().child(banner), "home-banner-in", 2));
         }
-
-        // Quick picks: 3 columns of 54 px tiles.
-        let tw = card_w(cw, 3, 10.0);
-        let mut tiles = Vec::new();
-        for (i, p) in home.quick_picks.iter().take(9).enumerate() {
-            let id = p.id.clone();
-            let kind = p.kind;
-            let art = if kind == PlaylistKind::Liked {
-                liked_art(54.0, 0.0)
-            } else {
-                cover(p.artwork.as_deref(), 54.0, 0.0)
-            };
-            tiles.push(
-                self.surface(format!("qp-{i}"), c(RAISED), c(HOVER), c(HIGHEST), 10.0, cx)
-                    .w(px(tw))
-                    .h(px(54.0))
-                    .overflow_hidden()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.0))
-                    .cursor_pointer()
-                    .child(div().rounded_l(rx(10.0)).overflow_hidden().child(art))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(tx(15.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(p.title.clone()),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let r = match (kind, id.as_str()) {
-                            (PlaylistKind::Mix, _) => Route::Mix(id.clone()),
-                            (_, "history") => Route::Library(super::LibTab::History),
-                            _ => Route::Playlist(id.clone()),
-                        };
-                        this.go(r, cx)
-                    }))
-                    .into_any_element(),
-            );
+        if !home.quick_picks.is_empty() {
+            out.push(self.home_quick(&home.quick_picks, cw, cx));
         }
-        out.push(self.grid(tiles, 10.0));
-
         if home.mixes_pending {
-            let building = home.mixes_building;
-            let action: AnyElement = if building {
-                super::widgets::spinner("mixes-spin", 22.0, c(DIM)).into_any_element()
-            } else {
-                self.button("make-mixes", Some(IconName::RefreshCw), Some("Make mixes now".into()), Kind::Accent, 34.0, cx)
-                    .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.refresh_mixes(cx))))
-                    .into_any_element()
-            };
-            out.push(
-                div()
-                    .w_full()
-                    .p(px(20.0))
-                    .rounded(rx(16.0))
-                    .bg(c(RAISED))
-                    .flex()
-                    .items_center()
-                    .gap(px(18.0))
-                    .child(
-                        div()
-                            .size(px(44.0))
-                            .flex_none()
-                            .rounded_full()
-                            .bg(c(HIGHEST))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icon(IconName::Sparkles, 18.0, c(TEXT))),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(
-                                div().text_size(tx(17.0)).font_weight(FontWeight::BOLD).child(if building {
-                                    "Making your mixes…"
-                                } else {
-                                    "Your mixes show up after a few plays"
-                                }),
-                            )
-                            .child(div().text_size(tx(14.0)).text_color(c(DIM)).child(
-                                "Like and play a few songs. noxx turns what you listen to into Daily Mixes, genre and era mixes, artist mixes and On Repeat.",
-                            )),
-                    )
-                    .child(action)
-                    .into_any_element(),
-            );
+            out.push(self.home_mixes_tile(home.mixes_building, cx));
         }
 
         // home.js sections, in its default order.
-        let groups: [(&'static str, &'static str, &[MixKind]); 5] = [
-            ("Made for you", "mixes-daily", &[MixKind::Daily]),
-            ("On Repeat", "mixes-repeat", &[MixKind::Repeat]),
-            ("Your genre mixes", "mixes-genre", &[MixKind::Genre]),
-            ("Your era mixes", "mixes-era", &[MixKind::Era]),
-            ("Artist mixes", "mixes-artist", &[MixKind::Artist]),
+        let groups: [(&'static str, &'static str, &[MixKind], IconName, (usize, usize)); 5] = [
+            ("Made for you", "mixes-daily", &[MixKind::Daily], IconName::Sparkles, (COOKIE_12, FLOWER)),
+            ("On Repeat", "mixes-repeat", &[MixKind::Repeat], IconName::Repeat, (CLOVER_4, COOKIE_9)),
+            ("Your genre mixes", "mixes-genre", &[MixKind::Genre], IconName::AudioLines, (FLOWER, CLOVER_8)),
+            ("Your era mixes", "mixes-era", &[MixKind::Era], IconName::Calendar, (PUFFY_SQUARE, COOKIE_12)),
+            ("Artist mixes", "mixes-artist", &[MixKind::Artist], IconName::MicVocal, (SOFT_BURST, FLOWER)),
         ];
         let mw = card_w(cw, per_row(cw, 170.0, 16.0).clamp(3, 6), 16.0);
-        for (title, id, kinds) in groups {
+        for (title, id, kinds, glyph, shapes) in groups {
             let cards: Vec<AnyElement> = home
                 .made_for_you
                 .iter()
@@ -414,22 +655,25 @@ impl NoxxApp {
                 .map(|m| self.mix_card(m, mw, cx))
                 .collect();
             if !cards.is_empty() {
-                let body = self.hrow(id, cards, 16.0);
-                out.push(self.section(title, None, body));
+                let k = out.len().min(6);
+                let body = self.hrow(id, rise(id, k + 1, cards), 16.0);
+                out.push(self.home_section(id, k, glyph, shapes, title, None, body));
             }
         }
 
         if !home.sc_mixes.is_empty() {
             let cards: Vec<AnyElement> = home.sc_mixes.iter().take(12).map(|p| self.playlist_card(p, mw, cx)).collect();
-            let body = self.hrow("sc-mixes-row", cards, 16.0);
-            out.push(self.section("From SoundCloud", None, body));
+            let k = out.len().min(6);
+            let body = self.hrow("sc-mixes-row", rise("sc-mixes-row", k + 1, cards), 16.0);
+            out.push(self.home_section("sc-mixes-row", k, IconName::Cloud, (COOKIE_9, SUNNY), "From SoundCloud", None, body));
         }
 
         if !home.artists.is_empty() {
             let w = card_w(cw, per_row(cw, 120.0, 18.0), 18.0).min(150.0);
             let cards: Vec<AnyElement> = home.artists.iter().map(|a| self.artist_card(a, w, cx)).collect();
-            let body = self.hrow("artists-row", cards, 18.0);
-            out.push(self.section("Your artists", None, body));
+            let k = out.len().min(6);
+            let body = self.hrow("artists-row", rise("artists-row", k + 1, cards), 18.0);
+            out.push(self.home_section("artists-row", k, IconName::User, (CLOVER_8, COOKIE_9), "Your artists", None, body));
         }
 
         if !home.trending.is_empty() {
@@ -441,13 +685,14 @@ impl NoxxApp {
                 .enumerate()
                 .map(|(i, t)| self.track_card(t, i, ListSrc::Trending, w, cx))
                 .collect();
-            let body = self.hrow("trend-row", cards, 16.0);
             let title = if home.trending_title.is_empty() { "Trending now" } else { home.trending_title.as_str() };
-            out.push(self.section(title, None, body));
+            let k = out.len().min(6);
+            let body = self.hrow("trend-row", rise("trend-row", k + 1, cards), 16.0);
+            out.push(self.home_section("trend-row", k, IconName::Flame, (SUNNY, SOFT_BURST), title, None, body));
         }
 
         if jump && !home.jump_back.is_empty() {
-            let w = card_w(cw, 6, 14.0);
+            let w = card_w(cw, per_row(cw, 130.0, 14.0).clamp(3, 7), 14.0);
             let cards: Vec<AnyElement> = home
                 .jump_back
                 .iter()
@@ -455,20 +700,28 @@ impl NoxxApp {
                 .enumerate()
                 .map(|(i, t)| self.track_card(t, i, ListSrc::JumpBack, w, cx))
                 .collect();
-            let body = self.hrow("jump-row", cards, 14.0);
-            out.push(self.section("Jump back in", None, body));
+            let k = out.len().min(6);
+            let body = self.hrow("jump-row", rise("jump-row", k + 1, cards), 14.0);
+            out.push(self.home_section("jump-row", k, IconName::RotateCcw, (CLOVER_4, PUFFY_SQUARE), "Jump back in", None, body));
         }
         self.page("home", out)
     }
 }
 
-fn greet() -> &'static str {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    // Local hour without a time-zone crate: the offset comes from the
-    // backend later; until then UTC is a fine guess for the greeting.
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    greeting(((secs / 3600) % 24) as u32)
+#[cfg(test)]
+mod tests {
+    use super::{card_w, fmt_listened, per_row};
+
+    #[test]
+    fn listening_time_reads_naturally() {
+        assert_eq!(fmt_listened(45), "45 min");
+        assert_eq!(fmt_listened(120), "2 h");
+        assert_eq!(fmt_listened(192), "3 h 12 min");
+    }
+
+    #[test]
+    fn cards_fill_the_row() {
+        assert_eq!(per_row(1000.0, 170.0, 16.0), 5);
+        assert_eq!(card_w(1000.0, 5, 16.0), 187.0);
+    }
 }
