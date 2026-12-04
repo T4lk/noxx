@@ -21,7 +21,7 @@ const LIFETIME: Duration = Duration::from_secs(600);
 
 fn bookmarklet() -> String {
     format!(
-        "javascript:(()=>{{if(!/(^|\\.)soundcloud\\.com$/.test(location.hostname)){{alert('Open soundcloud.com first, then click this bookmark there.');return}}const c=n=>(document.cookie.match(new RegExp('(?:^|; )'+n+'=([^;]+)'))||[])[1]||'',t=c('oauth_token');if(!t){{alert('Sign in to SoundCloud first, then click this bookmark again.');return}}location.href='http://127.0.0.1:{PORT}/cb#'+new URLSearchParams({{t,dd:c('datadome'),ua:navigator.userAgent}})}})()"
+        "javascript:(()=>{{if(!/(^|\\.)soundcloud\\.com$/.test(location.hostname)){{alert('Open soundcloud.com first, then click this bookmark there.');return}}const c=n=>(document.cookie.match(new RegExp('(?:^|; )'+n+'=([^;]+)'))||[])[1]||'',t=c('oauth_token');if(!t){{alert('Sign in to SoundCloud first, then click this bookmark again.');return}}location.href='http://127.0.0.1:{PORT}/cb#'+new URLSearchParams({{t,r:c('oauth_refresh_token'),dd:c('datadome'),ua:navigator.userAgent}})}})()"
     )
 }
 
@@ -39,8 +39,9 @@ fn index_html() -> String {
     page(&format!(
         "<h1>Sign in to noxx with your browser</h1><ol>\
 <li><b>Drag this button to your bookmarks bar</b> (Ctrl+Shift+B shows the bar):<br><br><a class=btn href=\"{}\" onclick=\"alert('Drag me to your bookmarks bar first, then click the bookmark on soundcloud.com.');return false\">Send login to noxx</a></li>\
-<li><a class=\"btn ghost\" href=\"https://soundcloud.com/signin\" target=_blank rel=noopener>Open soundcloud.com</a> and sign in there as usual.</li>\
-<li>On soundcloud.com, click the <b>Send login to noxx</b> bookmark. noxx is signed in after that.</li></ol>\
+<li>Open a <b>private window</b> (Ctrl+Shift+N), go to <b>soundcloud.com/signin</b> and sign in there.</li>\
+<li>On soundcloud.com, click the <b>Send login to noxx</b> bookmark, then close the private window. noxx keeps that login and renews it by itself, so it stays signed in.</li></ol>\
+<p class=muted>Why private: noxx and the browser can't share one login's renewals. Signing in for noxx in a private window gives it a login of its own.</p>\
 <p class=muted>Your login only goes to noxx on this PC (127.0.0.1). This page stops working after 10 minutes or once you're signed in. You only need to drag the bookmark once.</p>",
         bookmarklet().replace('&', "&amp;").replace('"', "&quot;")
     ))
@@ -84,6 +85,12 @@ fn parse_login(body: &str) -> (String, crate::soundcloud::BrowserContext) {
     for (k, v) in url::form_urlencoded::parse(body.as_bytes()) {
         match k.as_ref() {
             "t" => token = clean_token(&v),
+            "r" => {
+                let r = clean_token(&v);
+                if r.len() <= 1024 && r.bytes().all(|b| b.is_ascii_graphic()) {
+                    ctx.refresh_token = r;
+                }
+            }
             // A cookie value: printable ASCII, no separators.
             "dd" if v.len() <= 1024 && v.bytes().all(|b| b.is_ascii_graphic() && b != b';' && b != b',') => ctx.datadome = v.into_owned(),
             "ua" if v.len() <= 512 && v.bytes().all(|b| (b' '..=b'~').contains(&b)) => ctx.user_agent = v.trim().to_string(),
@@ -191,7 +198,12 @@ pub fn run(app: AppHandle) -> Result<String, String> {
                 crate::logging::line(
                     &app.data_dir,
                     "info",
-                    &format!("browser sign-in: datadome cookie {}, user agent {}", if browser.datadome.is_empty() { "missing" } else { "present" }, if browser.user_agent.is_empty() { "missing" } else { "present" }),
+                    &format!(
+                        "browser sign-in: refresh token {}, datadome cookie {}, user agent {}",
+                        if browser.refresh_token.is_empty() { "missing" } else { "present" },
+                        if browser.datadome.is_empty() { "missing" } else { "present" },
+                        if browser.user_agent.is_empty() { "missing" } else { "present" }
+                    ),
                 );
                 let sc = app.sc.clone();
                 match app.rt.block_on(sc.login_with_browser_token(&token, browser)) {
@@ -243,6 +255,11 @@ mod tests {
         assert_eq!(tok, t);
         assert_eq!(ctx.datadome, "AbC~123_-xyz");
         assert_eq!(ctx.user_agent, "Mozilla/5.0 (Windows NT 10.0) Chrome/142.0");
+        assert_eq!(ctx.refresh_token, "");
+        // With the refresh token (current bookmark).
+        let (_, ctx) = super::parse_login(&format!("t={t}&r=AbCdEf12345&dd=x&ua=X"));
+        assert_eq!(ctx.refresh_token, "AbCdEf12345");
+        assert!(super::bookmarklet().contains("oauth_refresh_token"));
         // No cookie, or one that would break the header: left out.
         let (_, ctx) = super::parse_login(&format!("t={t}&dd=&ua=X"));
         assert_eq!(ctx.datadome, "");

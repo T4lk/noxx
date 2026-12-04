@@ -112,6 +112,11 @@ pub struct Session {
     /// The user agent of the browser that got that cookie: DataDome checks they match.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub user_agent: String,
+    /// The web player's long-lived `oauth_refresh_token` cookie. The `oauth_token` is a JWT
+    /// that lives about a day; this swaps it for a new one. Single use: every refresh hands
+    /// out the next one. "" for sign-ins that didn't pass it over.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub refresh_token: String,
 }
 
 /// What the browser sign-in hands over besides the token.
@@ -119,7 +124,13 @@ pub struct Session {
 pub struct BrowserContext {
     pub datadome: String,
     pub user_agent: String,
+    pub refresh_token: String,
 }
+
+/// Where the web player renews its access token.
+const TOKEN_URL: &str = "https://secure.soundcloud.com/oauth/token";
+/// Renew this long before the access token expires.
+const RENEW_MARGIN: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -167,6 +178,8 @@ pub struct SoundCloud {
     rejected_token: RwLock<String>,
     streams: StdMutex<HashMap<String, (Instant, StreamInfo)>>,
     on_expired: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// One token refresh at a time (the refresh token is single use).
+    renew_lock: Mutex<()>,
 }
 
 /// `{"app": "1733..."}` -> "1733..." (soundcloud.com/versions.json).
@@ -241,10 +254,12 @@ impl SoundCloud {
             rejected_token: RwLock::new(String::new()),
             streams: StdMutex::new(HashMap::new()),
             on_expired: OnceLock::new(),
+            renew_lock: Mutex::new(()),
         }
     }
 
-    /// Called once when the saved token gets rejected (so the UI can offer a reconnect).
+    /// Called when the sign-in changes on its own: the saved token got rejected (so the UI
+    /// can offer a reconnect) or was renewed.
     pub fn set_on_expired(&self, f: impl Fn() + Send + Sync + 'static) {
         let _ = self.on_expired.set(Box::new(f));
     }
@@ -443,6 +458,7 @@ impl SoundCloud {
             avatar: str_of(&me, "avatar_url").unwrap_or_default(),
             datadome: browser.datadome,
             user_agent: browser.user_agent,
+            refresh_token: browser.refresh_token,
         };
         write_json(&self.dir.join("soundcloud-session.json"), &session);
         *self.session.write().unwrap() = Some(session);
@@ -457,6 +473,96 @@ impl SoundCloud {
             s.datadome = v.to_string();
             write_json(&self.dir.join("soundcloud-session.json"), &*s);
         }
+    }
+
+    /// True when the saved session holds a refresh token.
+    pub fn can_renew(&self) -> bool {
+        self.session.read().unwrap().as_ref().is_some_and(|s| !s.refresh_token.is_empty())
+    }
+
+    /// Renews the access token when it expires within [`RENEW_MARGIN`] (or was rejected)
+    /// and a refresh token is saved.
+    pub async fn renew_if_due(&self) {
+        if self.can_renew() && self.needs_renewal(RENEW_MARGIN) {
+            if let Some(t) = self.saved_token() {
+                self.renew(&t).await;
+            }
+        }
+    }
+
+    /// Swaps the saved refresh token for a new access token, the way the web player does.
+    /// `stale` is the token the caller found dead or expiring: when the saved one already
+    /// differs, another caller renewed it meanwhile. True when there is a newer token.
+    pub async fn renew(&self, stale: &str) -> bool {
+        let _one = self.renew_lock.lock().await;
+        let (token, refresh) = match self.session.read().unwrap().as_ref() {
+            Some(s) if s.oauth_token != stale => return true,
+            Some(s) if !s.refresh_token.is_empty() => (s.oauth_token.clone(), s.refresh_token.clone()),
+            _ => return false,
+        };
+        let client_id = match jwt_client_id(&token) {
+            Some(c) => c,
+            None => match self.client_id(false).await {
+                Ok(c) => c,
+                Err(_) => return false,
+            },
+        };
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("client_id", &client_id)
+            .append_pair("grant_type", "refresh_token")
+            .append_pair("refresh_token", &refresh)
+            .finish();
+        let res = self
+            .http
+            .post(TOKEN_URL)
+            .header(ACCEPT, "application/json")
+            .header(reqwest::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(ORIGIN, WEB_BASE)
+            .header(REFERER, format!("{WEB_BASE}/"))
+            .body(body)
+            .send()
+            .await;
+        let res = match res {
+            Ok(r) => r,
+            Err(e) => {
+                crate::logging::line(&self.dir, "warn", &format!("soundcloud: token refresh failed: {e}"));
+                return false;
+            }
+        };
+        let status = res.status().as_u16();
+        if !res.status().is_success() {
+            crate::logging::line(&self.dir, "warn", &format!("soundcloud: token refresh refused ({status})"));
+            if matches!(status, 400 | 401 | 403) {
+                // A used or revoked refresh token never works again: stop trying it.
+                let mut g = self.session.write().unwrap();
+                if let Some(s) = g.as_mut().filter(|s| s.refresh_token == refresh) {
+                    s.refresh_token.clear();
+                    write_json(&self.dir.join("soundcloud-session.json"), &*s);
+                }
+            }
+            return false;
+        }
+        let Ok(v) = res.json::<Value>().await else { return false };
+        let Some(access) = v["access_token"].as_str().map(str::trim).filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_graphic())) else {
+            crate::logging::line(&self.dir, "warn", "soundcloud: token refresh answer had no access token");
+            return false;
+        };
+        {
+            let mut g = self.session.write().unwrap();
+            let Some(s) = g.as_mut() else { return false };
+            s.oauth_token = access.to_string();
+            // Single use: keep the rotated one (or the same one if none came back).
+            if let Some(r) = v["refresh_token"].as_str().map(str::trim).filter(|r| !r.is_empty()) {
+                s.refresh_token = r.to_string();
+            }
+            write_json(&self.dir.join("soundcloud-session.json"), &*s);
+        }
+        self.rejected_token.write().unwrap().clear();
+        crate::logging::line(&self.dir, "info", "soundcloud: session renewed");
+        if let Some(cb) = self.on_expired.get() {
+            cb();
+        }
+        true
     }
 
     pub fn logout(&self) {
@@ -510,6 +616,9 @@ impl SoundCloud {
 
     async fn request(&self, endpoint: &str, params: &[(&str, String)], with_login: bool) -> Result<Value> {
         let mut client_id = self.client_id(false).await?;
+        if with_login {
+            self.renew_if_due().await;
+        }
         let mut token = if with_login { self.token() } else { None };
         let mut refreshed = false;
         let mut dropped_token = false;
@@ -551,7 +660,12 @@ impl SoundCloud {
                 if let Some(t) = token.take() {
                     dropped_token = true;
                     if !self.token_still_valid(&t, &client_id).await {
-                        self.reject_token(&t);
+                        // A dead token: swap the refresh token for a new one before giving up.
+                        if self.renew(&t).await {
+                            token = self.token();
+                        } else {
+                            self.reject_token(&t);
+                        }
                     }
                     continue;
                 }
@@ -580,6 +694,7 @@ impl SoundCloud {
     /// reported as such ([`like_refusal`]); the login is never marked expired from here.
     pub async fn set_like(&self, track_id: &str, on: bool) -> Result<()> {
         let uid = self.user_id()?;
+        self.renew_if_due().await;
         let token = self.token().ok_or(ScError::NotLoggedIn)?;
         if track_id.is_empty() || !track_id.bytes().all(|b| b.is_ascii_digit()) {
             return Err(msg("Not a SoundCloud track"));
@@ -922,6 +1037,17 @@ impl SoundCloud {
 
 /// The `exp` claim (unix seconds) of a JWT, read without checking the signature.
 fn jwt_exp(token: &str) -> Option<u64> {
+    jwt_claims(token)?.get("exp")?.as_u64()
+}
+
+/// The `client_id` claim of a JWT: the web player refreshes with the client the token was
+/// issued to.
+fn jwt_client_id(token: &str) -> Option<String> {
+    jwt_claims(token)?.get("client_id")?.as_str().filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+/// A JWT's payload, read without checking the signature.
+fn jwt_claims(token: &str) -> Option<Value> {
     let payload = token.split('.').nth(1)?;
     let mut bytes = Vec::with_capacity(payload.len() * 3 / 4);
     let (mut acc, mut bits) = (0u32, 0u32);
@@ -943,7 +1069,7 @@ fn jwt_exp(token: &str) -> Option<u64> {
             acc &= (1 << bits) - 1;
         }
     }
-    serde_json::from_slice::<Value>(&bytes).ok()?.get("exp")?.as_u64()
+    serde_json::from_slice::<Value>(&bytes).ok()
 }
 
 pub(crate) fn id_of(v: &Value) -> Option<String> {
@@ -1239,6 +1365,40 @@ mod tests {
         assert!(me.is_ok() && !st.expired, "token not accepted: {:?}", me.err());
     }
 
+    #[test]
+    fn jwt_client_id_and_old_sessions() {
+        // {"client_id":"abc123","exp":1795623457}
+        let tok = "eyJhbGciOiJSUzI1NiJ9.eyJjbGllbnRfaWQiOiJhYmMxMjMiLCJleHAiOjE3OTU2MjM0NTd9.sig";
+        assert_eq!(jwt_client_id(tok).as_deref(), Some("abc123"));
+        assert_eq!(jwt_exp(tok), Some(1795623457));
+        assert_eq!(jwt_client_id("2-1234567-abcdef"), None);
+        // Sessions saved before refresh tokens still load, and don't write an empty one.
+        let s: Session = serde_json::from_str(r#"{"oauth_token":"t","user_id":"1","username":"u","avatar":""}"#).unwrap();
+        assert!(s.refresh_token.is_empty());
+        assert!(!serde_json::to_string(&s).unwrap().contains("refresh_token"));
+    }
+
+    #[tokio::test]
+    async fn renew_without_refresh_token_does_nothing() {
+        let dir = std::env::temp_dir().join(format!("noxx-renew-test-{}", std::process::id()));
+        let sc = SoundCloud::new(dir.clone());
+        assert!(!sc.renew("x").await);
+        *sc.session.write().unwrap() = Some(Session {
+            oauth_token: "old".into(),
+            user_id: "1".into(),
+            username: "u".into(),
+            avatar: String::new(),
+            datadome: String::new(),
+            user_agent: String::new(),
+            refresh_token: String::new(),
+        });
+        assert!(!sc.can_renew());
+        assert!(!sc.renew("old").await);
+        // Someone else already swapped the token: nothing to do, and it counts as renewed.
+        assert!(sc.renew("older").await);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A dead token must not break public requests; the session reads as expired.
     #[tokio::test]
     #[ignore]
@@ -1252,6 +1412,7 @@ mod tests {
             avatar: String::new(),
             datadome: String::new(),
             user_agent: String::new(),
+            refresh_token: String::new(),
         });
         let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let f = fired.clone();

@@ -141,8 +141,8 @@ impl Core {
         core.sc.set_on_expired(move || {
             if let Some(core) = weak.upgrade() {
                 core.events.emit(CoreEvent::ScStatus(core.sc.status()));
-                // Silent renewal needs the sign-in webview (not ported yet): the UI shows
-                // "session expired" and offers to sign in again.
+                // Rejected with no refresh token to renew it: the UI shows "session
+                // expired" and offers to sign in again. Renewed: back to signed in.
             }
         });
         {
