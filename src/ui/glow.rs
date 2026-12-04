@@ -142,7 +142,8 @@ pub struct Glow {
     /// The frost cut to each card (GPUI clips to rectangles only, so a rounded card
     /// gets its own rounded image): which frost/window it was cut for, and the pieces.
     frost_cut_key: Option<(i32, i32)>,
-    frost_cut: Vec<((usize, [i32; 4]), Arc<RenderImage>)>,
+    /// Frost pieces by (source, card index, card rect).
+    frost_cut: Vec<((usize, usize, [i32; 4]), Arc<RenderImage>)>,
 }
 
 /// Pixels baked on a worker (BGRA, ready for a RenderImage).
@@ -1162,7 +1163,12 @@ impl NoxxApp {
     /// so each card gets a pre-cut, rounded piece (GPUI clips to rectangles only); the
     /// mesh floats, so its frosted copy moves inside a clip at the card instead (its
     /// corners are a soft gradient, so the square clip does not show).
-    fn frost_layers(&mut self, lay: &Layout, rail_card: bool, b: &Backdrop, pose: (f32, f32, f32)) -> Vec<AnyElement> {
+    /// `resizing`: a side panel's edge is being dragged or its width eases. Cutting a
+    /// piece is a crop and a texture upload on this thread, and the cards change size
+    /// every frame then, so each card keeps its last piece (stretched to the new rect;
+    /// it is a blur, so that does not show) and gets a fresh cut once the resize ends.
+    /// Cutting every frame made dragging the side bar stutter.
+    fn frost_layers(&mut self, lay: &Layout, rail_card: bool, b: &Backdrop, pose: (f32, f32, f32), resizing: bool) -> Vec<AnyElement> {
         let mut out = Vec::new();
         let cards = card_rects(lay, rail_card);
         let key = (lay.vw.round() as i32, lay.vh.round() as i32);
@@ -1207,10 +1213,20 @@ impl NoxxApp {
             let id = Arc::as_ptr(&src) as usize;
             for (ci, [x, y, w, h]) in cards.iter().enumerate() {
                 let r = [x.round() as i32, y.round() as i32, w.round() as i32, h.round() as i32];
-                live.push((id, r));
-                let piece = match self.glow.frost_cut.iter().find(|(k, _)| *k == (id, r)) {
-                    Some((_, i)) => Some(i.clone()),
+                let exact = self.glow.frost_cut.iter().find(|(k, _)| *k == (id, ci, r)).cloned();
+                // Resizing: this card's previous piece, whatever its rect was.
+                let held = if exact.is_none() && resizing {
+                    self.glow.frost_cut.iter().rev().find(|(k, _)| k.0 == id && k.1 == ci).cloned()
+                } else {
+                    None
+                };
+                let piece = match exact.or(held) {
+                    Some((k, i)) => {
+                        live.push(k);
+                        Some(i)
+                    }
                     None => {
+                        live.push((id, ci, r));
                         let cut = if cover_fit {
                             frost_piece(&src, lay.vw, lay.vh, [*x, *y, *w, *h])
                         } else {
@@ -1222,7 +1238,7 @@ impl NoxxApp {
                         };
                         let i = cut.and_then(render_image);
                         if let Some(i) = &i {
-                            self.glow.frost_cut.push(((id, r), i.clone()));
+                            self.glow.frost_cut.push(((id, ci, r), i.clone()));
                         }
                         i
                     }
@@ -1350,7 +1366,8 @@ impl NoxxApp {
             out.push(full(img(bg).size_full().object_fit(ObjectFit::Cover).opacity(b.bg).into_any_element()));
         }
         if b.frost {
-            out.extend(self.frost_layers(&lay, rail_card, &b, pose));
+            let resizing = self.side_resizing();
+            out.extend(self.frost_layers(&lay, rail_card, &b, pose, resizing));
         }
         if b.dim > 0.0 {
             out.push(full(div().size_full().bg(ca(0x000000FF).opacity(b.dim)).into_any_element()));

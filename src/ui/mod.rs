@@ -1110,6 +1110,14 @@ impl NoxxApp {
         }
     }
 
+    /// A side panel's edge is being dragged or its width is still easing.
+    pub(super) fn side_resizing(&self) -> bool {
+        let now = Instant::now();
+        self.drag.as_ref().is_some_and(|d| matches!(d.key.as_ref(), "rail-span" | "right-span"))
+            || self.rail_tw.is_some_and(|t| t.at(now).1)
+            || self.right_tw.is_some_and(|t| t.at(now).1)
+    }
+
     /// Eases the side bar's width when it changes mode (icons / normal / Your Library,
     /// by the edge drag, a double-click, a setting or the window narrowing), like
     /// noxx-switcher's rail. A drag within Your Library follows the pointer at once.
