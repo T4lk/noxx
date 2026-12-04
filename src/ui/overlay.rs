@@ -1,7 +1,10 @@
 //! Context menus (with submenus), modals and toasts: hand-rolled overlay
-//! layers on the root, like noxx-switcher's overlay.rs.
+//! layers on the root, like noxx-switcher's overlay.rs, in the Expressive
+//! look: round menus of pill items that pop open, modals that grow in with
+//! a shape-badged title and pill buttons, and pill toasts that slide up.
 
 use super::actions::combo_label;
+use super::expressive::{CLOVER_4, COOKIE_9, COOKIE_12, FLOWER, SOFT_BURST, SUNNY, shape_badge};
 use super::widgets::{Kind, pop_shadow, tiny};
 use super::{Cmd, NoxxApp};
 use crate::app_state::ToastKind;
@@ -16,10 +19,14 @@ use gpui_kit::component::input::Input;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-const ITEM_H: f32 = 32.0;
-const SEP_H: f32 = 9.0;
-const HEAD_H: f32 = 26.0;
-const PAD: f32 = 5.0;
+const ITEM_H: f32 = 38.0;
+const SEP_H: f32 = 11.0;
+const HEAD_H: f32 = 30.0;
+const PAD: f32 = 8.0;
+/// Menus, their item pills, modals.
+const MENU_R: f32 = 20.0;
+const ITEM_R: f32 = 14.0;
+const MODAL_R: f32 = 28.0;
 
 pub enum Item {
     Act {
@@ -159,17 +166,17 @@ impl NoxxApp {
                         .h(px(SEP_H))
                         .flex()
                         .items_center()
-                        .px(px(6.0))
+                        .px(px(12.0))
                         .child(div().h(px(1.0)).w_full().bg(ca(SEP)))
                         .into_any_element(),
                 ),
                 Item::Head(t) => out.push(
                     div()
                         .h(px(HEAD_H))
-                        .px(px(10.0))
+                        .px(px(14.0))
                         .flex()
                         .items_end()
-                        .pb(px(5.0))
+                        .pb(px(6.0))
                         .child(tiny(t.clone()))
                         .into_any_element(),
                 ),
@@ -188,10 +195,10 @@ impl NoxxApp {
                         .menu_fill(&key, on)
                         .id(SharedString::from(key))
                         .h(px(ITEM_H))
-                        .px(px(10.0))
+                        .px(px(14.0))
                         .flex()
                         .items_center()
-                        .gap(px(10.0))
+                        .gap(px(12.0))
                         .cursor_pointer()
                         .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                             if *h && let Some(m) = &mut this.menu {
@@ -204,7 +211,7 @@ impl NoxxApp {
                         }))
                         .on_click(cx.listener(move |this, _, w, cx| this.run(cmd.clone(), w, cx)));
                     if let Some(g) = glyph {
-                        row = row.child(icon(*g, 15.0, if *danger { c(DANGER) } else { c(DIM) }));
+                        row = row.child(icon(*g, 16.0, if *danger { c(DANGER) } else if on { c(TEXT) } else { c(DIM) }));
                     }
                     row = row
                         .child(
@@ -212,12 +219,12 @@ impl NoxxApp {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(tx(13.0))
+                                .text_size(tx(13.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(fg)
                                 .child(label.clone()),
                         )
-                        .when(*check, |d| d.child(icon(IconName::Check, 14.0, c(TEXT))));
+                        .when(*check, |d| d.child(icon(IconName::Check, 15.0, c(ACCENT))));
                     out.push(row.into_any_element());
                 }
                 Item::Sub { label, icon: glyph, .. } => {
@@ -227,10 +234,10 @@ impl NoxxApp {
                         .menu_fill(&key, on)
                         .id(SharedString::from(key))
                         .h(px(ITEM_H))
-                        .px(px(10.0))
+                        .px(px(14.0))
                         .flex()
                         .items_center()
-                        .gap(px(10.0))
+                        .gap(px(12.0))
                         .cursor_pointer()
                         .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                             if *h && let Some(m) = &mut this.menu {
@@ -243,13 +250,13 @@ impl NoxxApp {
                             }
                         }));
                     if let Some(g) = glyph {
-                        row = row.child(icon(*g, 15.0, c(DIM)));
+                        row = row.child(icon(*g, 16.0, if on { c(TEXT) } else { c(DIM) }));
                     }
                     row = row
                         .child(
                             div()
                                 .flex_1()
-                                .text_size(tx(13.0))
+                                .text_size(tx(13.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(c(TEXT))
                                 .child(label.clone()),
@@ -262,15 +269,15 @@ impl NoxxApp {
         out
     }
 
-    /// A menu row's fill, cross-faded (highlight = noxx `--nx-hi`).
+    /// A menu row's pill fill, cross-faded.
     fn menu_fill(&mut self, key: &str, on: bool) -> Div {
         let layer = self
             .fades
-            .layer(key, if on { c(HIGHEST) } else { c(POP).opacity(0.0) }, 8.0);
-        div().relative().rounded(rx(8.0)).child(layer)
+            .layer(key, if on { c(BRIGHT) } else { c(POP).opacity(0.0) }, ITEM_R);
+        div().relative().rounded(rx(ITEM_R)).child(layer)
     }
 
-    fn menu_panel(&mut self, side: Side, at: Point<Pixels>, width: f32, max_h: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn menu_panel(&mut self, side: Side, at: Point<Pixels>, width: f32, max_h: f32, full_h: f32, cx: &mut Context<Self>) -> AnyElement {
         let Some(m) = self.menu.as_ref() else {
             return div().into_any_element();
         };
@@ -305,7 +312,7 @@ impl NoxxApp {
             .max_h(gpui_kit::px(max_h))
             .overflow_y_scroll()
             .p(px(PAD))
-            .rounded(rx(12.0))
+            .rounded(rx(MENU_R))
             .bg(c(POP))
             .shadow(pop_shadow())
             .flex()
@@ -314,8 +321,10 @@ impl NoxxApp {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .children(rows)
-            .with_animation(epoch, motion::anim(motion::MENU_MS), |d, t| {
-                d.opacity(t).mt(px(4.0 * (1.0 - t)))
+            // Pops open: unrolls from the top while it fades in and settles.
+            .with_animation(epoch, motion::anim(motion::MENU_MS + 60), move |d, t| {
+                let h = full_h.min(max_h);
+                d.opacity((t * 1.6).min(1.0)).max_h(gpui_kit::px(h * (0.55 + 0.45 * t))).mt(px(-6.0 * (1.0 - t)))
             })
             .into_any_element()
     }
@@ -346,9 +355,9 @@ impl NoxxApp {
         };
         let p = gpui_kit::px;
         let width = m.width;
-        let main = self.menu_panel(Side::Main, point(p(x), p(y)), width, max_h, cx);
-        let subp = sub.map(|(s, _)| {
-            self.menu_panel(Side::Sub(s), point(p(sub_x), p(sub_y.unwrap_or(y))), 220.0, max_h, cx)
+        let main = self.menu_panel(Side::Main, point(p(x), p(y)), width, max_h, h, cx);
+        let subp = sub.map(|(s, sh)| {
+            self.menu_panel(Side::Sub(s), point(p(sub_x), p(sub_y.unwrap_or(y))), 220.0, max_h, sh, cx)
         });
         Some(
             div()
@@ -523,64 +532,39 @@ impl NoxxApp {
             }
         };
         let shortcuts = matches!(m.kind, ModalKind::Shortcuts);
+        let danger = matches!(m.kind, ModalKind::DeletePlaylist(..) | ModalKind::SpotifySignOut);
+        let (glyph, a, b) = match &m.kind {
+            ModalKind::CreatePlaylist(_) => (IconName::ListPlus, COOKIE_9, FLOWER),
+            ModalKind::Shortcuts => (IconName::Keyboard, CLOVER_4, COOKIE_12),
+            ModalKind::SignIn => (IconName::Cloud, SUNNY, COOKIE_9),
+            ModalKind::RenamePlaylist(..) => (IconName::Pencil, FLOWER, CLOVER_4),
+            ModalKind::DeletePlaylist(..) => (IconName::Trash, SOFT_BURST, COOKIE_12),
+            ModalKind::SpotifySignIn => (IconName::LogIn, COOKIE_12, SUNNY),
+            ModalKind::SpotifySignOut => (IconName::LogOut, SOFT_BURST, FLOWER),
+            ModalKind::DiscordText(_) => (IconName::Pencil, CLOVER_4, FLOWER),
+        };
+        let focused = self.modal_input.read(cx).focus_handle(cx).is_focused(window);
         let mut panel = div()
             .id("modal")
-            .w(px(width))
             .max_h(px(f32::from(window.viewport_size().height) / scale() * 0.84))
             .bg(c(PANEL))
-            .rounded(rx(16.0))
-            .px(px(24.0))
-            .py(px(22.0))
-            .shadow(vec![
-                BoxShadow {
-                    color: ca(RING),
-                    offset: point(px(0.0), px(0.0)),
-                    blur_radius: px(0.0),
-                    spread_radius: px(1.0),
-                    inset: true,
-                },
-                BoxShadow {
-                    color: ca(0x000000B3),
-                    offset: point(px(0.0), px(24.0)),
-                    blur_radius: px(70.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                },
-            ])
+            .rounded(rx(MODAL_R))
+            .p(px(28.0))
+            .shadow(sheet_shadow())
             .flex()
             .flex_col()
-            .gap(px(10.0))
+            .gap(px(12.0))
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .text_size(tx(17.0))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(c(TEXT))
-                    .child(title.to_string()),
-            )
+            .child(sheet_head(("modal-badge", epoch), a, b, glyph, title, danger))
             .children(body.map(|b| {
                 div()
-                    .text_size(tx(13.5))
-                    .line_height(tx(20.0))
+                    .text_size(tx(14.0))
+                    .line_height(tx(21.0))
                     .text_color(c(DIM))
                     .child(b)
             }))
-            .when(input, |d| {
-                d.child(
-                    div()
-                        .key_context("NoxxInput")
-                        .mt(px(4.0))
-                        .h(px(38.0))
-                        .px(px(12.0))
-                        .rounded(rx(10.0))
-                        .bg(c(RAISED))
-                        .flex()
-                        .items_center()
-                        .text_size(tx(14.0))
-                        .child(Input::new(&self.modal_input).appearance(false)),
-                )
-            });
+            .when(input, |d| d.child(field(focused, div().flex_1().min_w_0().child(Input::new(&self.modal_input).appearance(false))).mt(px(6.0))));
         if shortcuts {
             panel = panel.child(self.shortcuts_table(cx));
         }
@@ -589,23 +573,19 @@ impl NoxxApp {
                 "modal-cancel",
                 None,
                 Some(if ok.is_some() { "Cancel" } else { "Close" }.into()),
-                Kind::Raised,
-                36.0,
+                Kind::OnRaised,
+                40.0,
                 cx,
             )
             .on_click(cx.listener(|this, _, w, cx| this.close_modal(w, cx)));
-        let mut buttons = div().mt(px(10.0)).flex().justify_end().gap(px(8.0)).child(cancel);
+        let mut buttons = div().mt(px(12.0)).flex().justify_end().gap(px(10.0)).child(cancel);
         if let Some(ok) = ok {
             buttons = buttons.child(
-                self.button("modal-ok", None, Some(ok.to_string().into()), Kind::Accent, 36.0, cx)
+                self.button("modal-ok", None, Some(ok.to_string().into()), if danger { Kind::Danger } else { Kind::Accent }, 40.0, cx)
                     .on_click(cx.listener(|this, _, w, cx| this.confirm_modal(w, cx))),
             );
         }
-        let panel = panel.child(buttons).with_animation(
-            ("modal-pop", epoch),
-            motion::anim(motion::MODAL_MS),
-            |d, t| d.opacity(t).mt(px(8.0 * (1.0 - t))),
-        );
+        let panel = grow_in(panel.child(buttons), ("modal-pop", epoch), width);
         Some(
             div()
                 .id("modal-scrim")
@@ -633,6 +613,8 @@ impl NoxxApp {
             .flex()
             .flex_col()
             .max_h(px(440.0))
+            .min_h_0()
+            .flex_shrink_1()
             .overflow_y_scroll()
             .child(
                 div()
@@ -661,17 +643,17 @@ impl NoxxApp {
                     if listening { c(ACCENT) } else { c(RAISED) },
                     if listening { c(ACCENT) } else { c(HOVER) },
                     c(HIGHEST),
-                    8.0,
+                    16.0,
                     cx,
                 )
                 .w(px(180.0))
-                .h(px(30.0))
-                .px(px(10.0))
+                .h(px(32.0))
+                .px(px(14.0))
                 .flex()
                 .items_center()
                 .cursor_pointer()
                 .text_size(tx(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(if listening { c(ON_ACCENT) } else { c(TEXT) })
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -682,9 +664,7 @@ impl NoxxApp {
                 div()
                     .flex()
                     .items_center()
-                    .py(px(4.0))
-                    .border_b_1()
-                    .border_color(ca(SEP))
+                    .py(px(3.0))
                     .child(
                         div()
                             .flex_1()
@@ -698,6 +678,8 @@ impl NoxxApp {
         div()
             .flex()
             .flex_col()
+            .min_h_0()
+            .flex_shrink_1()
             .gap(px(8.0))
             .child(
                 div()
@@ -720,22 +702,30 @@ impl NoxxApp {
             let err = t.kind == ToastKind::Error;
             let body = div()
                 .max_w(px(560.0))
-                .px(px(16.0))
-                .py(px(10.0))
-                .rounded(rx(12.0))
-                .bg(if err { c(0x3A2023) } else { c(HOVER) })
+                .min_h(px(44.0))
+                .pl(px(6.0))
+                .pr(px(20.0))
+                .py(px(6.0))
+                .rounded(rx(22.0))
+                .bg(if err { c(0x3A2023) } else { c(HIGHEST) })
                 .shadow(pop_shadow())
                 .flex()
                 .items_center()
-                .gap(px(10.0))
-                .child(icon(
-                    if err { IconName::TriangleAlert } else { IconName::Check },
-                    15.0,
-                    if err { c(DANGER) } else { c(TEXT) },
-                ))
+                .gap(px(12.0))
                 .child(
                     div()
-                        .text_size(tx(13.0))
+                        .size(px(32.0))
+                        .flex_none()
+                        .rounded_full()
+                        .bg(if err { c(DANGER) } else { c(ACCENT) })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(if err { IconName::TriangleAlert } else { IconName::Check }, 16.0, c(ON_ACCENT))),
+                )
+                .child(
+                    div()
+                        .text_size(tx(13.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(c(TEXT))
                         .child(t.text.clone()),
@@ -743,12 +733,13 @@ impl NoxxApp {
             let el = if t.leaving {
                 body.with_animation(("toast-out", t.id), motion::anim(motion::FADE_MS), |d, t| {
                     // An offset, not a margin: the other toasts keep their places.
-                    d.relative().opacity(1.0 - t).top(px(6.0 * t))
+                    d.relative().opacity(1.0 - t).top(px(14.0 * t))
                 })
                 .into_any_element()
             } else {
-                body.with_animation(("toast-in", t.id), motion::anim(motion::FADE_MS), |d, t| {
-                    d.relative().opacity(t).top(px(10.0 * (1.0 - t)))
+                // Slides up out of the player bar with a little overshoot.
+                body.with_animation(("toast-in", t.id), motion::anim(motion::MODAL_MS * 2).with_easing(motion::ease_spring), |d, t| {
+                    d.relative().opacity(t.min(1.0)).top(px(28.0 * (1.0 - t)))
                 })
                 .into_any_element()
             };
@@ -766,4 +757,69 @@ impl NoxxApp {
                 .into_any_element(),
         )
     }
+}
+
+// ------------------------------------------------------------ dialog pieces
+// (shared with the import dialog and the sound panel)
+
+/// Under a dialog: a hairline ring and a deep, soft drop.
+pub(super) fn sheet_shadow() -> Vec<BoxShadow> {
+    vec![
+        BoxShadow { color: ca(RING), offset: point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(1.0), inset: true },
+        BoxShadow { color: ca(0x000000B3), offset: point(px(0.0), px(24.0)), blur_radius: px(70.0), spread_radius: px(0.0), inset: false },
+    ]
+}
+
+/// A dialog's title next to its shape badge (accent, or danger for a destructive one).
+pub(super) fn sheet_head(id: impl Into<ElementId>, a: usize, b: usize, glyph: IconName, title: impl Into<SharedString>, danger: bool) -> Div {
+    let fill = if danger { c(DANGER) } else { c(ACCENT) };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(14.0))
+        .child(shape_badge(id, a, b, 48.0, fill, glyph, c(ON_ACCENT), 21.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(tx(21.0))
+                .line_height(tx(27.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(c(TEXT))
+                .child(title.into()),
+        )
+}
+
+/// A pill text field holding `input`: an accent ring while focused.
+pub(super) fn field(focused: bool, input: impl IntoElement) -> Div {
+    div()
+        .key_context("NoxxInput")
+        .h(px(44.0))
+        .px(px(18.0))
+        .rounded(rx(22.0))
+        .bg(if focused { c(HIGHEST) } else { c(RAISED) })
+        .shadow(vec![BoxShadow {
+            color: if focused { c(ACCENT).opacity(0.6) } else { ca(RING) },
+            offset: point(px(0.0), px(0.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(if focused { 1.5 } else { 1.0 }),
+            inset: true,
+        }])
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .text_size(tx(14.0))
+        .child(input)
+}
+
+/// A dialog growing in: from 94% of its `width` (GPUI cannot scale a div, so
+/// the width grows) while it fades in and settles.
+pub(super) fn grow_in<E>(el: E, id: impl Into<ElementId>, width: f32) -> AnyElement
+where
+    E: IntoElement + Styled + AnimationExt + 'static,
+{
+    el.with_animation(id, motion::anim(motion::MODAL_MS + 40), move |d, t| {
+        d.opacity((t * 1.4).min(1.0)).w(px(width * (0.94 + 0.06 * t))).mt(px(14.0 * (1.0 - t)))
+    })
+    .into_any_element()
 }

@@ -60,6 +60,7 @@ pub fn pop_shadow() -> Vec<BoxShadow> {
     ]
 }
 
+#[allow(dead_code)]
 pub fn ring() -> Vec<BoxShadow> {
     vec![BoxShadow {
         color: ca(RING),
@@ -67,6 +68,27 @@ pub fn ring() -> Vec<BoxShadow> {
         blur_radius: px(0.0),
         spread_radius: px(1.0),
         inset: true,
+    }]
+}
+
+/// Under a slider knob: a soft drop at rest, an accent halo while held.
+fn knob_shadow(held: bool) -> Vec<BoxShadow> {
+    vec![if held {
+        BoxShadow {
+            color: c(ACCENT).opacity(0.18),
+            offset: point(px(0.0), px(0.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(7.0),
+            inset: false,
+        }
+    } else {
+        BoxShadow {
+            color: ca(0x00000059),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(4.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }
     }]
 }
 
@@ -244,6 +266,12 @@ pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> A
     move |_, cx| cx.new(|_| Tip(text.clone())).into()
 }
 
+/// Segmented chips, switches and sliders (Material 3 Expressive sizes).
+const SEG_H: f32 = 32.0;
+const SW_W: f32 = 52.0;
+const SW_H: f32 = 32.0;
+const SLIDER_H: f32 = 24.0;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     /// Raised fill (noxx `.btn`).
@@ -258,7 +286,8 @@ pub enum Kind {
 }
 
 impl NoxxApp {
-    /// A button with an optional icon and label (the switcher's `button`).
+    /// A button with an optional icon and label: a fully round Material pill
+    /// (round when it has no label).
     pub fn button(
         &mut self,
         key: impl Into<SharedString>,
@@ -284,21 +313,22 @@ impl NoxxApp {
         };
         let icon_only = label.is_none();
         let mut b = self
-            .surface(key, rest, hover, press, if h >= 36.0 { 10.0 } else { 8.0 }, cx)
+            .surface(key, rest, hover, press, h / 2.0, cx)
             .h(px(h))
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
             .gap(px(7.0))
-            .text_size(tx(13.0))
-            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(tx(if h >= 36.0 { 14.0 } else { 13.0 }))
+            .font_weight(FontWeight::MEDIUM)
             .text_color(fg)
             .cursor_pointer();
         b = if icon_only {
             b.w(px(h))
         } else {
-            b.pl(px(if glyph.is_some() { 11.0 } else { 14.0 })).pr(px(14.0))
+            let pad = (h * 0.5).clamp(14.0, 20.0);
+            b.pl(px(if glyph.is_some() { pad - 3.0 } else { pad })).pr(px(pad))
         };
         if let Some(g) = glyph {
             b = b.child(icon(g, if h >= 36.0 { 16.0 } else { 15.0 }, fg));
@@ -309,7 +339,7 @@ impl NoxxApp {
         b
     }
 
-    /// A square icon button (playbar controls, row actions): no fill until
+    /// A round icon button (playbar controls, row actions): no fill until
     /// hovered, `on` = accent fill.
     pub fn icon_btn(
         &mut self,
@@ -334,7 +364,7 @@ impl NoxxApp {
         } else {
             c(DIM)
         };
-        self.surface(key, rest, hover, press, 8.0, cx)
+        self.surface(key, rest, hover, press, size / 2.0, cx)
             .size(px(size))
             .flex_none()
             .flex()
@@ -360,8 +390,8 @@ impl NoxxApp {
         probe(&cell).into_any_element()
     }
 
-    /// A segmented control (noxx `.th-seg`, the switcher's `segmented`): the
-    /// accent thumb slides to the picked option, hovers fade.
+    /// A segmented control as Material chips: a pill track whose filled pill
+    /// thumb slides to the picked option; the options are pills, hovers fade.
     pub fn segmented<T: Copy + PartialEq + 'static>(
         &mut self,
         key: &str,
@@ -371,15 +401,15 @@ impl NoxxApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let sel = options.iter().position(|(v, _)| *v == current).map(|i| format!("{key}-{i}"));
-        let (thumb, grp) = self.group_pill(&format!("seg:{key}"), sel.as_deref(), c(ACCENT), 7.0, motion::Path::Slide, motion::FADE_MS);
+        let (thumb, grp) = self.group_pill(&format!("seg:{key}"), sel.as_deref(), c(ACCENT), SEG_H / 2.0, motion::Path::Slide, motion::FADE_MS);
         let mut seg = div()
             .relative()
-            .p(px(3.0))
-            .rounded(rx(10.0))
+            .p(px(4.0))
+            .rounded(rx(SEG_H / 2.0 + 4.0))
             .bg(c(HIGHEST))
             .flex()
             .flex_none()
-            .gap(px(2.0))
+            .gap(px(4.0))
             .child(thumb);
         for (i, (val, label)) in options.iter().enumerate() {
             let on = *val == current;
@@ -393,19 +423,20 @@ impl NoxxApp {
                 self.surface(
                     k,
                     clear,
-                    if on { clear } else { c(HOVER) },
-                    if on { clear } else { c(RAISED) },
-                    7.0,
+                    if on { clear } else { c(BRIGHT) },
+                    if on { clear } else { c(BRIGHTER) },
+                    SEG_H / 2.0,
                     cx,
                 )
                 .child(probe)
-                .h(px(26.0))
-                .px(px(10.0))
+                .h(px(SEG_H))
+                .min_w(px(SEG_H))
+                .px(px(14.0))
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(tx(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(tx(13.0))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(if on {
                     c(ON_ACCENT)
                 } else if hovered {
@@ -424,17 +455,21 @@ impl NoxxApp {
         seg
     }
 
-    /// A noxx switch (38×22, the switcher's look): the knob slides 16 px and
-    /// its colour fades with the track's; nothing replays when it mounts.
+    /// A Material 3 switch (52×32): an outlined track with a small knob when
+    /// off; on, the track fills with the accent while the knob grows and
+    /// slides over. Knob, size and outline move together; nothing replays
+    /// when it mounts.
     pub fn toggle(&mut self, key: &str, on: bool) -> AnyElement {
         let track = self
             .fades
-            .layer(key, if on { c(ACCENT) } else { c(HIGHEST) }, 11.0);
+            .layer(key, if on { c(ACCENT) } else { c(HIGHEST) }, SW_H / 2.0);
         let knob = self.tweens.get(&format!("{key}-knob"));
-        let (off_c, on_c) = (c(MUTE), c(GROUND));
+        // Settings' switches report hover as `{key}-sw`: the off knob brightens.
+        let off_c = if self.is_hover(&format!("{key}-sw")) { c(TEXT) } else { c(DIM) };
+        let (on_c, ring) = (c(ON_ACCENT), c(MUTE));
         div()
-            .w(px(38.0))
-            .h(px(22.0))
+            .w(px(SW_W))
+            .h(px(SW_H))
             .flex_none()
             .relative()
             .child(track)
@@ -444,9 +479,21 @@ impl NoxxApp {
                     move |b, _, window, cx| {
                         let t = motion::drive(&knob, if on { 1.0 } else { 0.0 }, motion::FADE_MS, window, cx);
                         let k = crate::theme::scale();
-                        let d = gpui_kit::px(16.0 * k);
-                        let at = point(b.origin.x + gpui_kit::px((3.0 + 16.0 * t) * k), b.origin.y + gpui_kit::px(3.0 * k));
-                        window.paint_quad(fill(Bounds::new(at, size(d, d)), motion::mix(off_c, on_c, t)).corner_radii(d / 2.0));
+                        let p = gpui_kit::px;
+                        if t < 1.0 {
+                            // The off track's outline.
+                            window.paint_quad(
+                                fill(b, ring.opacity(0.0))
+                                    .border_widths(p(2.0 * k))
+                                    .border_color(ring.opacity(1.0 - t))
+                                    .corner_radii(rx(SW_H / 2.0)),
+                            );
+                        }
+                        let d = 16.0 + 8.0 * t;
+                        let mid = SW_H / 2.0 + (SW_W - SW_H) * t;
+                        let at = point(b.origin.x + p((mid - d / 2.0) * k), b.origin.y + p((SW_H - d) / 2.0 * k));
+                        let dd = p(d * k);
+                        window.paint_quad(fill(Bounds::new(at, size(dd, dd)), motion::mix(off_c, on_c, t)).corner_radii(dd / 2.0));
                     },
                 )
                 .absolute()
@@ -457,8 +504,8 @@ impl NoxxApp {
             .into_any_element()
     }
 
-    /// A horizontal slider (noxx `.nx-range`): 4 px track (6 on hover), fill
-    /// TEXT (accent while held), knob shown on hover. `set` runs live while
+    /// A horizontal slider: a thick pill track filled with the accent and a
+    /// round knob (bigger while hovered or held). `set` runs live while
     /// dragging; double-click resets to `reset`.
     #[allow(clippy::too_many_arguments)]
     pub fn slider(
@@ -505,8 +552,8 @@ impl NoxxApp {
         let set2 = set.clone();
         let live2 = live.clone();
         let commit2 = commit.clone();
-        let track_h = if hovered { 6.0 } else { 4.0 };
-        let fill_col = if held { c(ACCENT) } else { c(TEXT).opacity(0.82) };
+        let track_h = if hovered { 12.0 } else { 10.0 };
+        let fill_col = if held { c(ACCENT_HOVER) } else { c(ACCENT) };
         let (fill_l, fill_w) = if bipolar {
             (zero.min(frac), (frac - zero).abs())
         } else {
@@ -515,7 +562,7 @@ impl NoxxApp {
         let k_hover = k.clone();
         let mut el = div()
             .id(k.clone())
-            .h(px(20.0))
+            .h(px(SLIDER_H))
             .relative()
             .flex()
             .items_center()
@@ -592,37 +639,28 @@ impl NoxxApp {
             el = el.child(
                 div()
                     .absolute()
-                    .top(px(5.0))
+                    .top(px(SLIDER_H / 2.0 - 9.0))
                     .left(relative(zero))
-                    .ml(px(-1.0))
-                    .w(px(2.0))
-                    .h(px(10.0))
-                    .rounded(rx(1.0))
+                    .ml(px(-1.5))
+                    .w(px(3.0))
+                    .h(px(18.0))
+                    .rounded(rx(1.5))
                     .bg(c(MUTE)),
             );
         }
-        if hovered {
-            el = el.child(
-                div()
-                    .absolute()
-                    .top(px(3.0))
-                    .left(relative(frac))
-                    .ml(px(-7.0))
-                    .size(px(14.0))
-                    .rounded_full()
-                    .bg(if held { c(ACCENT) } else { c(TEXT) })
-                    .when(held, |d| {
-                        d.shadow(vec![BoxShadow {
-                            color: c(ACCENT).opacity(0.16),
-                            offset: point(px(0.0), px(0.0)),
-                            blur_radius: px(0.0),
-                            spread_radius: px(6.0),
-                            inset: false,
-                        }])
-                    }),
-            );
-        }
-        el.into_any_element()
+        let knob = if hovered { 20.0 } else { 16.0 };
+        el.child(
+            div()
+                .absolute()
+                .top(px((SLIDER_H - knob) / 2.0))
+                .left(relative(frac))
+                .ml(px(-knob / 2.0))
+                .size(px(knob))
+                .rounded_full()
+                .bg(fill_col)
+                .shadow(knob_shadow(held)),
+        )
+        .into_any_element()
     }
 
     /// A vertical fader (EQ bands): bipolar around 0.
@@ -684,10 +722,10 @@ impl NoxxApp {
             )
             .child(
                 div()
-                    .w(px(4.0))
+                    .w(px(10.0))
                     .h_full()
-                    .rounded(rx(2.0))
-                    .bg(c(TEXT).opacity(0.14))
+                    .rounded(rx(5.0))
+                    .bg(c(TEXT).opacity(0.12))
                     .relative()
                     .child(
                         div()
@@ -696,25 +734,25 @@ impl NoxxApp {
                             .w_full()
                             .top(relative(top))
                             .h(relative(h))
-                            .rounded(rx(2.0))
-                            .bg(if held { c(ACCENT) } else { c(TEXT).opacity(0.82) }),
+                            .rounded(rx(5.0))
+                            .bg(if held { c(ACCENT_HOVER) } else { c(ACCENT) }),
                     ),
             )
             .child(
                 div()
                     .absolute()
-                    .left(px(7.0))
+                    .left(px(4.0))
                     .top(relative(1.0 - frac))
-                    .mt(px(-7.0))
-                    .size(px(14.0))
+                    .mt(px(-10.0))
+                    .size(px(20.0))
                     .rounded_full()
-                    .bg(if held { c(ACCENT) } else { c(TEXT) })
-                    .shadow(ring()),
+                    .bg(if held { c(ACCENT_HOVER) } else { c(ACCENT) })
+                    .shadow(knob_shadow(held)),
             )
             .into_any_element()
     }
 
-    /// A dropdown: the current value, opening a menu of choices.
+    /// A dropdown pill: the current value, opening a menu of choices.
     pub fn dropdown(
         &mut self,
         key: &str,
@@ -727,11 +765,11 @@ impl NoxxApp {
         let cell2 = cell.clone();
         let cur = current.clone();
         let hovered = self.is_hover(key);
-        self.surface(key.to_string(), c(HIGHEST), c(BRIGHT), c(BRIGHTER), 9.0, cx)
-            .h(px(32.0))
+        self.surface(key.to_string(), c(HIGHEST), c(BRIGHT), c(BRIGHTER), 18.0, cx)
+            .h(px(36.0))
             .min_w(px(width))
-            .pl(px(12.0))
-            .pr(px(9.0))
+            .pl(px(16.0))
+            .pr(px(12.0))
             .flex()
             .flex_none()
             .items_center()

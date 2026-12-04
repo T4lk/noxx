@@ -146,18 +146,78 @@ impl NoxxApp {
             self.seg("th-mode", &[(ThemeMode::Light, "Light"), (ThemeMode::Dark, "Dark"), (ThemeMode::Auto, "Auto (album)")], |p| p.theme_mode, |p, v| p.theme_mode = v, cx),
         );
         {
-            let choices = crate::palette::STYLES
-                .iter()
-                .map(|s| {
-                    let key = s.0.to_string();
-                    (s.1.to_string(), Cmd::Prefs(Rc::new(move |p: &mut Prefs| p.palette_style = key.clone())))
-                })
-                .collect();
-            let cur = crate::palette::STYLES.iter().find(|s| s.0 == p.palette_style).map(|s| s.1).unwrap_or("Classic").to_string();
-            m.insert("th-style", Ctl::right(self.dropdown("th-style", cur, choices, 170.0, cx)));
+            // Palette styles as preview cards: each a little window in that
+            // style's colours for the current accent (shown with some colour
+            // even while Colour intensity is at black and white).
+            let light = p.theme_mode == ThemeMode::Light;
+            let mut cards = div().flex().flex_wrap().gap(px(10.0));
+            for (key, label, ..) in crate::palette::STYLES {
+                let on = p.palette_style == key;
+                let pal = crate::palette::palette(p.accent, light, p.intensity.max(60.0), p.brightness, key);
+                let raw = |hex: u32| Hsla::from(rgb(hex));
+                let dot = |hex: u32, s: f32| div().size(px(s)).flex_none().rounded_full().bg(raw(hex));
+                let k = format!("th-style-{key}");
+                let preview = div()
+                    .h(px(70.0))
+                    .rounded(rx(14.0))
+                    .bg(raw(pal.bg))
+                    .p(px(8.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .rounded(rx(10.0))
+                            .bg(raw(pal.container_high))
+                            .px(px(8.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .child(dot(pal.primary, 18.0))
+                            .child(dot(pal.secondary, 12.0))
+                            .child(dot(pal.tertiary, 12.0)),
+                    )
+                    .child(div().h(px(8.0)).w(relative(0.6)).rounded(rx(4.0)).bg(raw(pal.primary_container)));
+                cards = cards.child(
+                    self.surface(k, if on { c(HIGHEST) } else { c(HOVER) }, c(HIGHEST), c(BRIGHT), 20.0, cx)
+                        .w(px(138.0))
+                        .p(px(8.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .cursor_pointer()
+                        .when(on, |d| {
+                            d.shadow(vec![BoxShadow {
+                                color: c(ACCENT),
+                                offset: point(px(0.0), px(0.0)),
+                                blur_radius: px(0.0),
+                                spread_radius: px(2.0),
+                                inset: true,
+                            }])
+                        })
+                        .child(preview)
+                        .child(
+                            div()
+                                .px(px(4.0))
+                                .pb(px(2.0))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .text_size(tx(13.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(if on { c(TEXT) } else { c(DIM) })
+                                .child(label)
+                                .children(on.then(|| icon(IconName::CircleCheck, 15.0, c(ACCENT)))),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_prefs(cx, |p| p.palette_style = key.to_string()))),
+                );
+            }
+            let cur = crate::palette::STYLES.iter().find(|s| s.0 == p.palette_style).map(|s| s.1).unwrap_or("Classic");
+            m.insert("th-style", Ctl::under(cards).value(cur));
         }
         {
-            let mut sw = div().flex().flex_wrap().gap(px(10.0));
+            let mut sw = div().flex().flex_wrap().gap(px(12.0));
             let mut cur_name = String::from("Custom");
             for (name, hex) in crate::palette::SWATCHES {
                 let on = p.accent == hex;
@@ -167,18 +227,31 @@ impl NoxxApp {
                 sw = sw.child(
                     div()
                         .id(SharedString::from(format!("sw-{name}")))
-                        .size(px(30.0))
+                        .size(px(40.0))
                         .rounded_full()
                         .bg(c(hex))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .cursor_pointer()
                         .when(on, |d| {
-                            d.shadow(vec![BoxShadow {
-                                color: c(TEXT),
-                                offset: point(px(0.0), px(0.0)),
-                                blur_radius: px(0.0),
-                                spread_radius: px(2.0),
-                                inset: false,
-                            }])
+                            d.shadow(vec![
+                                BoxShadow {
+                                    color: c(RAISED),
+                                    offset: point(px(0.0), px(0.0)),
+                                    blur_radius: px(0.0),
+                                    spread_radius: px(3.0),
+                                    inset: false,
+                                },
+                                BoxShadow {
+                                    color: c(hex),
+                                    offset: point(px(0.0), px(0.0)),
+                                    blur_radius: px(0.0),
+                                    spread_radius: px(5.0),
+                                    inset: false,
+                                },
+                            ])
+                            .child(icon(IconName::Check, 18.0, Hsla::from(rgb(0x111114))))
                         })
                         .tooltip(tip(name))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -250,10 +323,10 @@ impl NoxxApp {
         let cur = if banner { p.banner_media.clone() } else { p.bg_media.clone() };
         let key = if banner { "media-banner" } else { "media-bg" };
         let pick = self
-            .button(format!("{key}-pick"), Some(IconName::Upload), Some(if banner { "Choose image" } else { "Choose another" }.into()), Kind::OnRaised, 32.0, cx)
+            .button(format!("{key}-pick"), Some(IconName::Upload), Some(if banner { "Choose image" } else { "Choose another" }.into()), Kind::OnRaised, 36.0, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.pick_media(banner, cx)));
         let clear = cur.is_some().then(|| {
-            self.button(format!("{key}-clear"), None, Some(if banner { "Reset to track art" } else { "Remove" }.into()), Kind::OnRaised, 32.0, cx)
+            self.button(format!("{key}-clear"), None, Some(if banner { "Reset to track art" } else { "Remove" }.into()), Kind::OnRaised, 36.0, cx)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.set_prefs(cx, |p| {
                         if banner {
@@ -373,11 +446,11 @@ impl NoxxApp {
         let open = self.settings_ui.lang_open;
         let hovered = self.is_hover("ly-lang");
         let button = self
-            .surface("ly-lang", c(HIGHEST), c(BRIGHT), c(BRIGHTER), 9.0, cx)
-            .h(px(32.0))
+            .surface("ly-lang", c(HIGHEST), c(BRIGHT), c(BRIGHTER), 18.0, cx)
+            .h(px(36.0))
             .min_w(px(200.0))
-            .pl(px(12.0))
-            .pr(px(9.0))
+            .pl(px(16.0))
+            .pr(px(12.0))
             .flex()
             .flex_none()
             .items_center()
@@ -424,7 +497,7 @@ impl NoxxApp {
             let key = format!("lang-{code}");
             let hovered = self.is_hover(&key);
             list = list.child(
-                self.surface(key, c(PANEL).opacity(0.0), c(HOVER), c(HIGHEST), 8.0, cx)
+                self.surface(key, c(PANEL).opacity(0.0), c(HOVER), c(HIGHEST), 16.0, cx)
                     .h(px(32.0))
                     .px(px(10.0))
                     .flex()
@@ -445,16 +518,16 @@ impl NoxxApp {
         }
         let field = div()
             .key_context("NoxxInput")
-            .h(px(34.0))
-            .px(px(10.0))
-            .rounded(rx(9.0))
+            .h(px(36.0))
+            .px(px(14.0))
+            .rounded(rx(18.0))
             .bg(c(HOVER))
             .flex()
             .items_center()
             .gap(px(8.0))
             .child(icon(IconName::Search, 14.0, c(MUTE)))
             .child(div().flex_1().min_w_0().text_size(tx(13.0)).child(Input::new(&input).appearance(false)));
-        ctl = ctl.extra(div().flex().flex_col().gap(px(6.0)).p(px(8.0)).rounded(rx(10.0)).bg(c(HIGHEST).opacity(0.5)).child(field).child(list));
+        ctl = ctl.extra(div().flex().flex_col().gap(px(6.0)).p(px(8.0)).rounded(rx(20.0)).bg(c(HIGHEST).opacity(0.5)).child(field).child(list));
         ctl
     }
 
@@ -533,10 +606,10 @@ impl NoxxApp {
                 );
             }
             let add = self
-                .button("music-folder", Some(IconName::Plus), Some("Add".into()), Kind::OnRaised, 32.0, cx)
+                .button("music-folder", Some(IconName::Plus), Some("Add".into()), Kind::OnRaised, 36.0, cx)
                 .on_click(cx.listener(|this, _, _, cx| this.pick_folder(crate::ui::library::FolderPref::Music, cx)));
             let rescan = self
-                .button("local-rescan", Some(IconName::RefreshCw), Some("Rescan".into()), Kind::OnRaised, 32.0, cx)
+                .button("local-rescan", Some(IconName::RefreshCw), Some("Rescan".into()), Kind::OnRaised, 36.0, cx)
                 .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.rescan_local(cx))));
             let desc = match folders_now.len() {
                 0 => "No folders yet. Add folders with your music to play them in noxx.".to_string(),
@@ -551,10 +624,10 @@ impl NoxxApp {
         }
         {
             let choose = self
-                .button("dl-folder-set", None, Some("Change".into()), Kind::OnRaised, 32.0, cx)
+                .button("dl-folder-set", None, Some("Change".into()), Kind::OnRaised, 36.0, cx)
                 .on_click(cx.listener(|this, _, _, cx| this.pick_folder(crate::ui::library::FolderPref::Downloads, cx)));
             let reset = dls.is_some().then(|| {
-                self.button("dl-folder-reset", None, Some("Reset".into()), Kind::OnRaised, 32.0, cx)
+                self.button("dl-folder-reset", None, Some("Reset".into()), Kind::OnRaised, 36.0, cx)
                     .tooltip(tip("Back to the default folder"))
                     .on_click(cx.listener(|this, _, _, cx| this.set_prefs(cx, |p| p.download_folder = None)))
             });
@@ -625,10 +698,10 @@ impl NoxxApp {
             };
             let on = st.prefs.updates_auto;
             let check = if installable {
-                self.button("upd-install", None, Some(if installing { "Updating…" } else { "Update now" }.into()), Kind::Accent, 32.0, cx)
+                self.button("upd-install", None, Some(if installing { "Updating…" } else { "Update now" }.into()), Kind::Accent, 36.0, cx)
                     .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.install_update(cx))))
             } else {
-                self.button("upd-now", None, Some("Check now".into()), Kind::OnRaised, 32.0, cx)
+                self.button("upd-now", None, Some("Check now".into()), Kind::OnRaised, 36.0, cx)
                     .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.check_update(cx))))
             };
             let act: Act = Rc::new(move |this, _, cx| this.set_prefs(cx, |p| p.updates_auto = !on));

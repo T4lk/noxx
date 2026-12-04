@@ -109,7 +109,32 @@ icon_assets!(
         VolumeX,
         WandSparkles,
         X,
-        Zap
+        Zap,
+        Activity,
+        AppWindow,
+        Blend,
+        CircleDot,
+        Contrast,
+        Droplet,
+        Eye,
+        Frame,
+        Globe,
+        Hand,
+        Monitor,
+        MousePointer,
+        PanelBottom,
+        PanelLeft,
+        Power,
+        Ruler,
+        Shapes,
+        SquareRoundCorner,
+        SunMoon,
+        SwatchBook,
+        Tv,
+        Type,
+        Wind,
+        Wrench,
+        ZoomIn
     ]
 );
 
