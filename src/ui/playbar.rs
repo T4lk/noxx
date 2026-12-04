@@ -65,7 +65,7 @@ fn pill_bounds(x0: f32, x1: f32, mid: f32, w: f32) -> Bounds<Pixels> {
 impl NoxxApp {
     /// A round icon button: no fill until hovered; `on` = accent fill (a toggled
     /// Material icon button). `size` across, the glyph `glyph_size`.
-    pub fn round_btn(&mut self, key: &str, glyph: IconName, size: f32, glyph_size: f32, on: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub fn pb_btn(&mut self, key: &str, glyph: IconName, size: f32, glyph_size: f32, on: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let hovered = self.is_hover(key);
         let (rest, hover, press, fg) = if on {
             (c(ACCENT), c(ACCENT_HOVER), c(ACCENT_PRESS), c(ON_ACCENT))
@@ -507,7 +507,7 @@ impl NoxxApp {
                 let tm = t.clone();
                 row = row
                     .child(
-                        self.round_btn("pb-like", IconName::Heart, 38.0, 18.0, false, cx)
+                        self.pb_btn("pb-like", IconName::Heart, 38.0, 18.0, false, cx)
                             .when(liked, |d| d.child(div().absolute().size_full().flex().items_center().justify_center().child(crate::assets::heart(true, 18.0, c(ACCENT)))))
                             .tooltip(tip(if liked { "Remove from likes (L)" } else { "Add to likes (L)" }))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -516,7 +516,7 @@ impl NoxxApp {
                             })),
                     )
                     .when(wide, |d| d.child(
-                        self.round_btn("pb-more", IconName::Ellipsis, 38.0, 18.0, false, cx)
+                        self.pb_btn("pb-more", IconName::Ellipsis, 38.0, 18.0, false, cx)
                             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                                 let p = ev.position();
                                 this.open_track_menu(&tm, None, point(p.x, p.y - gpui_kit::px(330.0)), cx)
@@ -551,7 +551,7 @@ impl NoxxApp {
         let viz = self.bar_viz(cx);
         let right_mode = self.right;
         let sound = self
-            .round_btn("pb-sound", IconName::SlidersHorizontal, 38.0, 18.0, false, cx)
+            .pb_btn("pb-sound", IconName::SlidersHorizontal, 38.0, 18.0, false, cx)
             .when(sound_changed || sleeping, |d| {
                 d.child(div().absolute().top(px(6.0)).right(px(6.0)).size(px(7.0)).rounded_full().bg(c(ACCENT)))
             })
@@ -559,7 +559,7 @@ impl NoxxApp {
             .tooltip(tip("Sound"))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_sound_panel(cx)));
         let lyrics = self
-            .round_btn("pb-lyrics", IconName::Music, 38.0, 18.0, right_mode == RightMode::Lyrics, cx)
+            .pb_btn("pb-lyrics", IconName::Music, 38.0, 18.0, right_mode == RightMode::Lyrics, cx)
             .tooltip(tip("Lyrics"))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if this.layout(window, cx).right_w == 0.0 {
@@ -571,11 +571,11 @@ impl NoxxApp {
             }));
         let mini_open = super::mini::is_open(cx);
         let mini = self
-            .round_btn("pb-mini", IconName::PictureInPicture2, 38.0, 18.0, mini_open, cx)
+            .pb_btn("pb-mini", IconName::PictureInPicture2, 38.0, 18.0, mini_open, cx)
             .tooltip(tip(if mini_open { "Close mini player" } else { "Mini player" }))
             .on_click(cx.listener(|this, _, _, cx| super::mini::toggle(&this.state, cx)));
         let queue = self
-            .round_btn("pb-queue", IconName::ListMusic, 38.0, 18.0, right_mode == RightMode::Queue, cx)
+            .pb_btn("pb-queue", IconName::ListMusic, 38.0, 18.0, right_mode == RightMode::Queue, cx)
             .tooltip(tip("Queue"))
             .on_click(cx.listener(|this, _, _, cx| this.set_right(RightMode::Queue, cx)));
         let vol_icon = if volume <= 0.0 {
@@ -588,7 +588,7 @@ impl NoxxApp {
             IconName::Volume2
         };
         let mute = self
-            .round_btn("pb-mute", vol_icon, 38.0, 18.0, false, cx)
+            .pb_btn("pb-mute", vol_icon, 38.0, 18.0, false, cx)
             .tooltip(tip("Mute (M)"))
             .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.toggle_mute(cx))));
         let vol = wide.then(|| self.volume_pill(volume, if roomy { 96.0 } else { 72.0 }, cx));
