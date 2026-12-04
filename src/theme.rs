@@ -48,8 +48,8 @@ pub const SEP: u32 = 0xECECF01C;
 /// Top bar (window chrome + search).
 pub const TOPBAR_H: f32 = 58.0;
 pub const CARD_R: f32 = 16.0;
-/// The playbar card (look-noxx 88 px at the web app's 0.9 zoom).
-pub const NOW_H: f32 = 80.0;
+/// The floating playbar tile (cover, transport over a pill seek bar, controls).
+pub const NOW_H: f32 = 92.0;
 /// The right panel (now playing / queue / lyrics).
 pub const RIGHT_W: f32 = 306.0;
 /// The right panel hides below this window width.
