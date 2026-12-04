@@ -61,13 +61,13 @@ Everything is on the [latest release](https://github.com/T4lk/noxx/releases/late
 
 **Windows** (10 or 11)
 
-- **Installer:** `noxx_0.3.0_x64-setup.exe` installs noxx and adds Start menu and desktop shortcuts.
-- **Portable:** `noxx_0.3.0_x64-portable.zip` needs no install. Unzip it anywhere (even a USB stick) and run `noxx.exe`. Your library, login and settings stay in the `data` folder next to it. To use the normal `%APPDATA%` location instead, delete the `portable` file.
+- **Installer:** `noxx_0.3.1_x64-setup.exe` installs noxx and adds Start menu and desktop shortcuts.
+- **Portable:** `noxx_0.3.1_x64-portable.zip` needs no install. Unzip it anywhere (even a USB stick) and run `noxx.exe`. Your library, login and settings stay in the `data` folder next to it. To use the normal `%APPDATA%` location instead, delete the `portable` file.
 
 **Linux**
 
-- **AppImage:** `noxx_0.3.0_amd64.AppImage` runs on most distros. Make it executable (`chmod +x`) and run it.
-- **Debian / Ubuntu:** `sudo apt install ./noxx_0.3.0_amd64.deb`.
+- **AppImage:** `noxx_0.3.1_amd64.AppImage` runs on most distros. Make it executable (`chmod +x`) and run it.
+- **Debian / Ubuntu:** `sudo apt install ./noxx_0.3.1_amd64.deb`.
 
 **Android:** no native build. The last Android app is on the archived [`tauri-final`](https://github.com/T4lk/noxx/releases/tag/tauri-final) release.
 
