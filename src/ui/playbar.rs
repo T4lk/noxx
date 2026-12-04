@@ -40,15 +40,15 @@ pub fn wave_points(x0: f32, xk: f32, cy: f32, half_h: f32, k: f32, phase: f32) -
 /// knob, then the rest of the track. The track thickens and the knob grows on hover.
 pub const SEEK_H: f32 = 28.0;
 /// Room at each end for the grown knob.
-const SEEK_PAD: f32 = 9.0;
+pub(super) const SEEK_PAD: f32 = 9.0;
 /// Track thickness at rest and its growth on hover / while held.
-const TRACK_W: f32 = 8.0;
-const TRACK_GROW: f32 = 2.0;
+pub(super) const TRACK_W: f32 = 8.0;
+pub(super) const TRACK_GROW: f32 = 2.0;
 /// Knob radius at rest and its growth on hover / while held.
-const KNOB_R: f32 = 7.0;
-const KNOB_GROW: f32 = 2.0;
+pub(super) const KNOB_R: f32 = 7.0;
+pub(super) const KNOB_GROW: f32 = 2.0;
 /// Clear space between the knob and the rest of the track.
-const KNOB_GAP: f32 = 3.0;
+pub(super) const KNOB_GAP: f32 = 3.0;
 
 /// Where the rest of the track starts after the played part ending at `x`: past the
 /// knob and its gap when there is a knob (`knob_r` > 0), else right at `x`.
@@ -57,7 +57,7 @@ pub fn rest_start(x: f32, knob_r: f32, gap: f32) -> f32 {
 }
 
 /// A horizontal pill from `x0` to `x1` (at least as long as it is thick), `w` thick.
-fn pill_bounds(x0: f32, x1: f32, mid: f32, w: f32) -> Bounds<Pixels> {
+pub(super) fn pill_bounds(x0: f32, x1: f32, mid: f32, w: f32) -> Bounds<Pixels> {
     let x1 = x1.max(x0 + w);
     Bounds::new(point(gpui_kit::px(x0), gpui_kit::px(mid - w / 2.0)), size(gpui_kit::px(x1 - x0), gpui_kit::px(w)))
 }
