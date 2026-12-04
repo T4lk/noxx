@@ -4,6 +4,8 @@
 //! Stop cancels the core job; the summary opens the new playlist. Closing the dialog while
 //! it runs keeps the import going and ends with a toast.
 
+use super::expressive::{CLOVER_8, COOKIE_12, FLOWER, SUNNY};
+use super::overlay::{field, grow_in, sheet_head, sheet_shadow};
 use super::widgets::{cover, spinner, tip, Kind};
 use super::{Cmd, NoxxApp, Route};
 use crate::assets::icon;
@@ -184,23 +186,18 @@ impl NoxxApp {
         let vh = f32::from(window.viewport_size().height) / scale();
         let panel = div()
             .id("import-dialog")
-            .w(px(560.0))
             .max_h(px(vh * 0.88))
             .bg(c(PANEL))
-            .rounded(rx(16.0))
-            .px(px(24.0))
-            .py(px(22.0))
-            .shadow(vec![
-                BoxShadow { color: ca(RING), offset: point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(1.0), inset: true },
-                BoxShadow { color: ca(0x000000B3), offset: point(px(0.0), px(24.0)), blur_radius: px(70.0), spread_radius: px(0.0), inset: false },
-            ])
+            .rounded(rx(28.0))
+            .p(px(28.0))
+            .shadow(sheet_shadow())
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(px(14.0))
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .children(content)
-            .with_animation(("import-pop", epoch), motion::anim(motion::MODAL_MS), |d, t| d.opacity(t).mt(px(8.0 * (1.0 - t))));
+            .children(content);
+        let panel = grow_in(panel, ("import-pop", epoch), 580.0);
         Some(
             div()
                 .id("import-scrim")
@@ -221,9 +218,9 @@ impl NoxxApp {
     }
 
     fn import_title(title: impl Into<SharedString>, sub: Option<String>) -> Vec<AnyElement> {
-        let mut v = vec![div().text_size(tx(17.0)).font_weight(FontWeight::BOLD).text_color(c(TEXT)).child(title.into()).into_any_element()];
+        let mut v = vec![sheet_head("imp-badge", COOKIE_12, FLOWER, IconName::Import, title, false).into_any_element()];
         if let Some(s) = sub {
-            v.push(div().text_size(tx(13.5)).line_height(tx(20.0)).text_color(c(DIM)).child(s).into_any_element());
+            v.push(div().text_size(tx(14.0)).line_height(tx(21.0)).text_color(c(DIM)).child(s).into_any_element());
         }
         v
     }
@@ -239,7 +236,7 @@ impl NoxxApp {
         );
 
         // ---- source chips
-        let mut chips = div().flex().flex_wrap().gap(px(6.0));
+        let mut chips = div().flex().flex_wrap().gap(px(8.0));
         let mut all: Vec<ImportSource> = ImportSource::LINKS.to_vec();
         if spotify_in {
             all.insert(1, ImportSource::SpotifyLikes);
@@ -248,7 +245,7 @@ impl NoxxApp {
             let on = picked == Some(s);
             let glyph = if s == ImportSource::SpotifyLikes { Some(IconName::Heart) } else { None };
             chips = chips.child(
-                self.button(format!("imp-src-{s:?}"), glyph, Some(s.label().into()), if on { Kind::Accent } else { Kind::OnRaised }, 30.0, cx)
+                self.button(format!("imp-src-{s:?}"), glyph, Some(s.label().into()), if on { Kind::Accent } else { Kind::OnRaised }, 34.0, cx)
                     .on_click(cx.listener(move |this, _, w, cx| this.pick_import_source(s, w, cx))),
             );
         }
@@ -257,24 +254,9 @@ impl NoxxApp {
         // ---- links
         let focused = self.import_input.read(cx).focus_handle(cx).is_focused(window);
         out.push(
-            div()
-                .key_context("NoxxInput")
-                .h(px(40.0))
-                .px(px(12.0))
-                .rounded(rx(10.0))
-                .bg(c(RAISED))
-                .shadow(vec![BoxShadow {
-                    color: if focused { c(ACCENT).opacity(0.5) } else { ca(RING) },
-                    offset: point(px(0.0), px(0.0)),
-                    blur_radius: px(0.0),
-                    spread_radius: px(1.0),
-                    inset: true,
-                }])
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(icon(IconName::Link, 15.0, c(MUTE)))
-                .child(div().flex_1().min_w_0().text_size(tx(14.0)).child(Input::new(&self.import_input).appearance(false)))
+            field(focused, div().flex_1().min_w_0().child(Input::new(&self.import_input).appearance(false)))
+                .child(icon(IconName::Link, 16.0, if focused { c(TEXT) } else { c(MUTE) }))
+                .flex_row_reverse()
                 .into_any_element(),
         );
         let (ok, bad) = parse_links(&self.import_dialog.text);
@@ -289,12 +271,14 @@ impl NoxxApp {
         };
         out.push(
             div()
+                .px(px(6.0))
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(8.0))
                 .text_size(tx(12.5))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(color)
-                .child(icon(glyph, 13.0, color))
+                .child(icon(glyph, 14.0, color))
                 .child(line)
                 .into_any_element(),
         );
@@ -309,24 +293,29 @@ impl NoxxApp {
         let dd = self.dropdown("imp-target", current, choices, 220.0, cx);
         out.push(
             div()
+                .p(px(12.0))
+                .pl(px(16.0))
+                .rounded(rx(24.0))
+                .bg(c(RAISED))
                 .flex()
                 .items_center()
                 .gap(px(12.0))
-                .child(div().flex_1().text_size(tx(13.5)).text_color(c(TEXT)).child("Import into"))
+                .child(icon(IconName::ListMusic, 18.0, c(ACCENT)))
+                .child(div().flex_1().text_size(tx(14.0)).font_weight(FontWeight::MEDIUM).text_color(c(TEXT)).child("Import into"))
                 .child(dd)
                 .into_any_element(),
         );
 
         // ---- buttons
         let cancel = self
-            .button("imp-cancel", None, Some("Cancel".into()), Kind::Raised, 36.0, cx)
+            .button("imp-cancel", None, Some("Cancel".into()), Kind::OnRaised, 40.0, cx)
             .on_click(cx.listener(|this, _, w, cx| this.close_import(w, cx)));
         let ready = !ok.is_empty();
         let go = self
-            .button("imp-go", Some(IconName::Import), Some("Import".into()), if ready { Kind::Accent } else { Kind::Raised }, 36.0, cx)
+            .button("imp-go", Some(IconName::Import), Some("Import".into()), if ready { Kind::Accent } else { Kind::OnRaised }, 40.0, cx)
             .when(!ready, |d| d.opacity(0.5))
             .on_click(cx.listener(|this, _, w, cx| this.submit_import(w, cx)));
-        out.push(div().mt(px(6.0)).flex().justify_end().gap(px(8.0)).child(cancel).child(go).into_any_element());
+        out.push(div().mt(px(8.0)).flex().justify_end().gap(px(10.0)).child(cancel).child(go).into_any_element());
         out
     }
 
@@ -346,21 +335,26 @@ impl NoxxApp {
             let at = (j.finished.len() + usize::from(j.running())).min(j.lists);
             sub = format!("{sub} · playlist {at} of {}", j.lists);
         }
+        let lead = if cover_src.is_some() {
+            cover(cover_src.as_deref(), 72.0, 18.0)
+        } else {
+            super::expressive::shape_badge("imp-prog-badge", SUNNY, CLOVER_8, 72.0, c(ACCENT), IconName::Import, c(ON_ACCENT), 30.0)
+        };
         out.push(
             div()
                 .flex()
                 .items_center()
-                .gap(px(14.0))
-                .child(cover(cover_src.as_deref(), 64.0, 10.0))
+                .gap(px(16.0))
+                .child(lead)
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .gap(px(3.0))
-                        .child(div().truncate().text_size(tx(17.0)).font_weight(FontWeight::BOLD).text_color(c(TEXT)).child(name))
-                        .child(div().text_size(tx(12.5)).text_color(c(DIM)).child(sub)),
+                        .gap(px(4.0))
+                        .child(div().truncate().text_size(tx(21.0)).line_height(tx(27.0)).font_weight(FontWeight::MEDIUM).text_color(c(TEXT)).child(name))
+                        .child(div().text_size(tx(13.0)).text_color(c(DIM)).child(sub)),
                 )
                 .into_any_element(),
         );
@@ -383,7 +377,7 @@ impl NoxxApp {
                 .items_center()
                 .gap(px(8.0))
                 .when(busy, |d| d.child(spinner("imp-spin", 15.0, c(DIM))))
-                .child(div().flex_1().text_size(tx(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(color).child(line))
+                .child(div().flex_1().text_size(tx(14.0)).font_weight(FontWeight::MEDIUM).text_color(color).child(line))
                 .when(matches!(j.phase, ImportPhase::Matching), |d| {
                     d.child(div().text_size(tx(12.5)).text_color(c(MUTE)).child(format!("{} of {total} searched", j.done)))
                 })
@@ -392,11 +386,10 @@ impl NoxxApp {
         let frac = j.fraction();
         out.push(
             div()
-                .h(px(6.0))
-                .rounded_full()
+                .h(px(10.0))
+                .rounded(rx(5.0))
                 .bg(c(HIGHEST))
-                .overflow_hidden()
-                .child(div().h_full().w(relative(frac)).rounded_full().bg(if matches!(j.phase, ImportPhase::Failed(_)) { c(DANGER) } else { c(ACCENT) }))
+                .child(div().h_full().w(relative(frac)).min_w(px(10.0)).rounded(rx(5.0)).bg(if matches!(j.phase, ImportPhase::Failed(_)) { c(DANGER) } else { c(ACCENT) }))
                 .into_any_element(),
         );
         if let Some(p) = j.preview.as_ref().filter(|p| !p.note.is_empty()) {
@@ -450,27 +443,27 @@ impl NoxxApp {
         }
 
         // ---- buttons
-        let mut buttons = div().mt(px(4.0)).flex().justify_end().gap(px(8.0));
+        let mut buttons = div().mt(px(6.0)).flex().justify_end().gap(px(10.0));
         if busy {
             let hide = self
-                .button("imp-hide", None, Some("Hide".into()), Kind::Raised, 36.0, cx)
+                .button("imp-hide", None, Some("Hide".into()), Kind::OnRaised, 40.0, cx)
                 .tooltip(tip("The import keeps going"))
                 .on_click(cx.listener(|this, _, w, cx| this.close_import(w, cx)));
             let stop = self
-                .button("imp-stop", Some(IconName::Square), Some("Stop".into()), Kind::Danger, 36.0, cx)
+                .button("imp-stop", Some(IconName::Square), Some("Stop".into()), Kind::Danger, 40.0, cx)
                 .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.cancel_import(cx))));
             buttons = buttons.child(hide).child(stop);
         } else {
             let more = self
-                .button("imp-more", Some(IconName::Plus), Some("Import more".into()), Kind::Raised, 36.0, cx)
+                .button("imp-more", Some(IconName::Plus), Some("Import more".into()), Kind::OnRaised, 40.0, cx)
                 .on_click(cx.listener(|this, _, w, cx| this.new_import(w, cx)));
             let close = self
-                .button("imp-close", None, Some("Close".into()), Kind::Raised, 36.0, cx)
+                .button("imp-close", None, Some("Close".into()), Kind::OnRaised, 40.0, cx)
                 .on_click(cx.listener(|this, _, w, cx| this.close_import(w, cx)));
             buttons = buttons.child(more).child(close);
             if let Some(id) = j.first_playlist() {
                 buttons = buttons.child(
-                    self.button("imp-open", Some(IconName::ListMusic), Some("Open playlist".into()), Kind::Accent, 36.0, cx)
+                    self.button("imp-open", Some(IconName::ListMusic), Some("Open playlist".into()), Kind::Accent, 40.0, cx)
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.close_import(w, cx);
                             this.go(Route::Playlist(id.clone()), cx);
@@ -500,8 +493,9 @@ impl NoxxApp {
         let h = (n as f32 * ROW_H).min(LIST_H);
         div()
             .h(px(h))
-            .rounded(rx(12.0))
+            .rounded(rx(20.0))
             .bg(c(RAISED))
+            .py(px(4.0))
             .overflow_hidden()
             .child(
                 uniform_list(
@@ -541,13 +535,11 @@ impl NoxxApp {
         let who = if t.artist.is_empty() { String::new() } else { t.artist.clone() };
         let mut row = div()
             .h(px(ROW_H))
-            .px(px(12.0))
+            .px(px(14.0))
             .flex()
             .items_center()
-            .gap(px(10.0))
-            .border_b_1()
-            .border_color(ca(SEP))
-            .child(icon(glyph, 16.0, color))
+            .gap(px(12.0))
+            .child(div().size(px(30.0)).flex_none().rounded_full().bg(color.opacity(0.14)).flex().items_center().justify_center().child(icon(glyph, 16.0, color)))
             .child(
                 div()
                     .flex_1()

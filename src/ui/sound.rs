@@ -7,6 +7,7 @@
 //! Presets blend over 400 ms (`AppState::blend_sound`) when "Smooth preset transitions" is
 //! on. Moving an Audio slider clears the active preset, like fx.js `edited()`.
 
+use super::expressive::{CLOVER_4, CLOVER_8, COOKIE_9, COOKIE_12, FLOWER, SUNNY, TILE_R, shape_badge};
 use super::settings::{Ctl, Ctls};
 use super::widgets::{Kind, probe, tiny};
 use super::{Cmd, Layout, NoxxApp};
@@ -260,16 +261,16 @@ impl NoxxApp {
 
     // ------------------------------------------------------------ pieces
 
-    /// A card (fx.js `.fx-card`): raised, radius 12, rows inside.
+    /// A tile (fx.js `.fx-card` in the Expressive look): raised, radius 24, rows inside.
     fn fx_card(&self, rows: Vec<AnyElement>) -> AnyElement {
         div()
-            .rounded(rx(12.0))
+            .rounded(rx(TILE_R))
             .bg(c(RAISED))
-            .px(px(16.0))
-            .py(px(14.0))
+            .px(px(20.0))
+            .py(px(18.0))
             .flex()
             .flex_col()
-            .gap(px(14.0))
+            .gap(px(16.0))
             .children(rows)
             .into_any_element()
     }
@@ -287,7 +288,7 @@ impl NoxxApp {
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
-                    .child(div().text_size(tx(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(c(TEXT)).child(title.to_string()))
+                    .child(div().text_size(tx(15.0)).font_weight(FontWeight::MEDIUM).text_color(c(TEXT)).child(title.to_string()))
                     .children(hint.map(|h| div().text_size(tx(12.5)).line_height(tx(17.0)).text_color(c(DIM)).child(h.to_string()))),
             )
             .child(control)
@@ -330,18 +331,24 @@ impl NoxxApp {
         div()
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(px(8.0))
             .child(
                 div()
                     .flex()
                     .justify_between()
                     .items_center()
-                    .child(div().text_size(tx(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(c(TEXT)).child(title.to_string()))
+                    .child(div().text_size(tx(14.0)).font_weight(FontWeight::MEDIUM).text_color(c(TEXT)).child(title.to_string()))
                     .child(
                         div()
+                            .h(px(26.0))
+                            .px(px(12.0))
+                            .rounded(rx(13.0))
+                            .bg(if changed { c(ACCENT) } else { c(HIGHEST) })
+                            .flex()
+                            .items_center()
                             .text_size(tx(12.5))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(if changed { c(TEXT) } else { c(DIM) })
+                            .text_color(if changed { c(ON_ACCENT) } else { c(DIM) })
                             .child(fmt(value)),
                     ),
             )
@@ -376,9 +383,9 @@ impl NoxxApp {
     fn sec_enhancer(&mut self, pre: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let s = self.state.read(cx).prefs.sound.clone();
         let badge = div()
-            .px(px(6.0))
+            .px(px(8.0))
             .py(px(1.0))
-            .rounded(rx(5.0))
+            .rounded(rx(8.0))
             .bg(c(HIGHEST))
             .text_size(tx(10.0))
             .font_weight(FontWeight::BOLD)
@@ -400,7 +407,7 @@ impl NoxxApp {
                             .flex()
                             .items_center()
                             .gap(px(8.0))
-                            .child(div().text_size(tx(14.0)).font_weight(FontWeight::SEMIBOLD).child("High Quality"))
+                            .child(div().text_size(tx(15.0)).font_weight(FontWeight::MEDIUM).child("High Quality"))
                             .child(badge),
                     )
                     .child(div().text_size(tx(12.5)).text_color(c(DIM)).child("Glue compression, shelves and soft saturation")),
@@ -487,7 +494,7 @@ impl NoxxApp {
             self.fx_slider(format!("{pre}-high"), "High", s.tone[2], (-12.0, 12.0, 1.0), 0.0, db1, true, |s, v| s.tone[2] = v, cx),
         ];
         let reset = self
-            .button(format!("{pre}-bands-reset"), Some(IconName::RotateCcw), Some("Reset".into()), Kind::OnRaised, 30.0, cx)
+            .button(format!("{pre}-bands-reset"), Some(IconName::RotateCcw), Some("Reset".into()), Kind::OnRaised, 34.0, cx)
             .on_click(cx.listener(|this, _, _, cx| this.edit_audio(cx, |s| s.bands = [0.0; 10])));
         let head = Self::fx_line("10-band equalizer", Some("Drag a band. Double-click resets it."), reset.into_any_element());
         let eq = self.eq_panel(pre, &s, width, cx);
@@ -506,7 +513,7 @@ impl NoxxApp {
             .detach();
         }
         let off = self
-            .button(format!("{pre}-sleep-off"), None, Some("Turn off".into()), Kind::OnRaised, 30.0, cx)
+            .button(format!("{pre}-sleep-off"), None, Some("Turn off".into()), Kind::OnRaised, 36.0, cx)
             .on_click(cx.listener(|this, _, w, cx| this.run(Cmd::Sleep(None), w, cx)));
         let hero = div()
             .flex()
@@ -520,8 +527,8 @@ impl NoxxApp {
                     .child(tiny("Sleep timer"))
                     .child(
                         div()
-                            .text_size(tx(22.0))
-                            .font_weight(FontWeight::BOLD)
+                            .text_size(tx(26.0))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(if sleep.is_some() { c(TEXT) } else { c(DIM) })
                             .child(label),
                     ),
@@ -541,15 +548,15 @@ impl NoxxApp {
             let k = format!("{pre}-sleep-{i}");
             let fg = if on { c(ON_ACCENT) } else { c(TEXT) };
             chips = chips.child(
-                self.surface(k, if on { c(ACCENT) } else { c(HOVER) }, if on { c(ACCENT_HOVER) } else { c(HIGHEST) }, if on { c(ACCENT_PRESS) } else { c(BRIGHT) }, 10.0, cx)
-                    .w(px(86.0))
-                    .h(px(58.0))
+                self.surface(k, if on { c(ACCENT) } else { c(HIGHEST) }, if on { c(ACCENT_HOVER) } else { c(BRIGHT) }, if on { c(ACCENT_PRESS) } else { c(BRIGHTER) }, 22.0, cx)
+                    .w(px(88.0))
+                    .h(px(72.0))
                     .flex()
                     .flex_col()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .child(div().text_size(tx(17.0)).font_weight(FontWeight::BOLD).text_color(fg).child(big))
+                    .child(div().text_size(tx(20.0)).font_weight(FontWeight::MEDIUM).text_color(fg).child(big))
                     .child(div().text_size(tx(11.5)).text_color(if on { fg } else { c(DIM) }).child(small))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if let Cmd::Sleep(Some(m)) = &cmd {
@@ -574,7 +581,7 @@ impl NoxxApp {
         };
         let naming = self.sound_panel.naming.clone();
         let save = self
-            .button(format!("{pre}-save"), Some(IconName::Plus), Some("Save current".into()), Kind::OnRaised, 30.0, cx)
+            .button(format!("{pre}-save"), Some(IconName::Plus), Some("Save current".into()), Kind::OnRaised, 36.0, cx)
             .on_click(cx.listener(|this, _, w, cx| {
                 if !this.sound_panel.open {
                     this.open_sound_panel(Some(SoundTab::Presets), cx);
@@ -590,10 +597,10 @@ impl NoxxApp {
         // The name field: only in the panel (the Settings copy opens the panel to name one).
         if let Some(n) = naming.filter(|_| pre == "sp") {
             let ok = self
-                .button(format!("{pre}-name-ok"), None, Some(if n == Naming::Save { "Save" } else { "Rename" }.into()), Kind::Accent, 32.0, cx)
+                .button(format!("{pre}-name-ok"), None, Some(if n == Naming::Save { "Save" } else { "Rename" }.into()), Kind::Accent, 36.0, cx)
                 .on_click(cx.listener(|this, _, w, cx| this.finish_naming(w, cx)));
             let cancel = self
-                .button(format!("{pre}-name-x"), None, Some("Cancel".into()), Kind::OnRaised, 32.0, cx)
+                .button(format!("{pre}-name-x"), None, Some("Cancel".into()), Kind::OnRaised, 36.0, cx)
                 .on_click(cx.listener(|this, _, w, cx| {
                     this.sound_panel.naming = None;
                     w.focus(&this.focus, cx);
@@ -608,9 +615,9 @@ impl NoxxApp {
                         div()
                             .key_context("NoxxInput")
                             .flex_1()
-                            .h(px(34.0))
-                            .px(px(12.0))
-                            .rounded(rx(10.0))
+                            .h(px(36.0))
+                            .px(px(16.0))
+                            .rounded(rx(18.0))
                             .bg(c(FIELD))
                             .shadow(vec![BoxShadow {
                                 color: if focused { c(ACCENT).opacity(0.5) } else { ca(RING) },
@@ -634,7 +641,7 @@ impl NoxxApp {
         for (key, label) in SoundPrefs::PRESETS {
             let on = s.preset == key;
             chips = chips.child(
-                self.button(format!("{pre}-preset-{key}"), None, Some(label.into()), if on { Kind::Accent } else { Kind::OnRaised }, 32.0, cx)
+                self.button(format!("{pre}-preset-{key}"), None, Some(label.into()), if on { Kind::Accent } else { Kind::OnRaised }, 36.0, cx)
                     .on_click(cx.listener(move |this, _, _, cx| this.apply_builtin(key, cx))),
             );
         }
@@ -645,8 +652,8 @@ impl NoxxApp {
             let fg = if on { c(ON_ACCENT) } else { c(TEXT) };
             let small = |this: &mut Self, key: String, glyph: IconName, cx: &mut Context<Self>| {
                 let hovered = this.is_hover(&key);
-                this.surface(key, c(PANEL).opacity(0.0), if on { c(ACCENT_PRESS) } else { c(BRIGHT) }, c(BRIGHTER), 6.0, cx)
-                    .size(px(22.0))
+                this.surface(key, c(PANEL).opacity(0.0), if on { c(ACCENT_PRESS) } else { c(BRIGHT) }, c(BRIGHTER), 13.0, cx)
+                    .size(px(26.0))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -671,15 +678,15 @@ impl NoxxApp {
                     this.delete_preset(&id3, cx);
                 }));
             chips = chips.child(
-                self.surface(k, if on { c(ACCENT) } else { c(HOVER) }, if on { c(ACCENT_HOVER) } else { c(HIGHEST) }, if on { c(ACCENT_PRESS) } else { c(BRIGHT) }, 8.0, cx)
-                    .h(px(32.0))
-                    .pl(px(14.0))
+                self.surface(k, if on { c(ACCENT) } else { c(HOVER) }, if on { c(ACCENT_HOVER) } else { c(HIGHEST) }, if on { c(ACCENT_PRESS) } else { c(BRIGHT) }, 18.0, cx)
+                    .h(px(36.0))
+                    .pl(px(16.0))
                     .pr(px(5.0))
                     .flex()
                     .items_center()
                     .gap(px(4.0))
                     .cursor_pointer()
-                    .child(div().mr(px(4.0)).text_size(tx(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(fg).child(p.name.clone()))
+                    .child(div().mr(px(4.0)).text_size(tx(13.5)).font_weight(FontWeight::MEDIUM).text_color(fg).child(p.name.clone()))
                     .child(rename)
                     .child(del)
                     .on_click(cx.listener(move |this, _, _, cx| this.apply_custom(&id1, cx))),
@@ -807,29 +814,27 @@ impl NoxxApp {
 
         // ---- rail: six tabs with one sliding pill
         let sel = format!("sr-{}", TABS.iter().position(|t| t.0 == tab).unwrap_or(1));
-        let (pill_el, grp) = self.group_pill("sound-rail", Some(&sel), c(HIGHEST), 10.0, motion::Path::Slide, motion::FADE_MS);
+        let (pill_el, grp) = self.group_pill("sound-rail", Some(&sel), c(ACCENT), 22.0, motion::Path::Slide, motion::FADE_MS);
         let mut rail = div()
             .relative()
             .flex()
             .flex_col()
-            .gap(px(2.0))
-            .p(px(8.0))
+            .gap(px(4.0))
+            .p(px(10.0))
             .flex_none()
-            .w(px(if narrow { 56.0 } else { 172.0 }))
-            .border_r_1()
-            .border_color(ca(SEP))
+            .w(px(if narrow { 64.0 } else { 188.0 }))
             .child(pill_el);
         for (i, (t, label, _, glyph)) in TABS.into_iter().enumerate() {
             let key = format!("sr-{i}");
             let on = t == tab;
             let hovered = self.is_hover(&key);
-            let fg = if on || hovered { c(TEXT) } else { c(DIM) };
+            let fg = if on { c(ON_ACCENT) } else if hovered { c(TEXT) } else { c(DIM) };
             let probe_el = self.pill_probe(&grp, &key);
             let clear = c(PANEL).opacity(0.0);
             let mut b = self
-                .surface(key, clear, if on { clear } else { c(HOVER) }, c(HIGHEST), 10.0, cx)
+                .surface(key, clear, if on { clear } else { c(HOVER) }, if on { clear } else { c(HIGHEST) }, 22.0, cx)
                 .child(probe_el)
-                .h(px(38.0))
+                .h(px(44.0))
                 .flex()
                 .items_center()
                 .gap(px(11.0))
@@ -837,12 +842,12 @@ impl NoxxApp {
                 .child(icon(glyph, 17.0, fg))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_sound_tab(t, cx)));
             b = if narrow {
-                b.w(px(40.0)).justify_center().tooltip(super::widgets::tip(label))
+                b.w(px(44.0)).justify_center().tooltip(super::widgets::tip(label))
             } else {
-                b.px(px(11.0)).child(
+                b.px(px(16.0)).child(
                     div()
                         .text_size(tx(13.5))
-                        .font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(fg)
                         .child(label),
                 )
@@ -851,18 +856,22 @@ impl NoxxApp {
         }
 
         // ---- header, body, footer
-        let (_, title, sub, _) = TABS.iter().copied().find(|t| t.0 == tab).unwrap_or(TABS[1]);
+        let (_, title, sub, glyph) = TABS.iter().copied().find(|t| t.0 == tab).unwrap_or(TABS[1]);
         let close = self
-            .icon_btn("sp-close", IconName::X, 30.0, 16.0, false, cx)
+            .icon_btn("sp-close", IconName::X, 36.0, 17.0, false, cx)
             .tooltip(super::widgets::tip("Close (Esc)"))
             .on_click(cx.listener(|this, _, _, cx| this.close_sound_panel(cx)));
+        const SHAPES: [(usize, usize); 6] = [(COOKIE_12, SUNNY), (COOKIE_9, FLOWER), (CLOVER_8, COOKIE_9), (FLOWER, CLOVER_4), (SUNNY, CLOVER_8), (CLOVER_4, COOKIE_12)];
+        let (sa, sb) = SHAPES[TABS.iter().position(|t| t.0 == tab).unwrap_or(1)];
         let header = div()
             .flex()
-            .items_start()
-            .gap(px(12.0))
-            .px(px(20.0))
-            .pt(px(16.0))
-            .pb(px(10.0))
+            .items_center()
+            .gap(px(14.0))
+            .pl(px(20.0))
+            .pr(px(14.0))
+            .pt(px(18.0))
+            .pb(px(12.0))
+            .child(shape_badge(("sp-badge", tab as u64), sa, sb, 46.0, c(ACCENT), glyph, c(ON_ACCENT), 20.0))
             .child(
                 div()
                     .flex_1()
@@ -870,11 +879,11 @@ impl NoxxApp {
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
-                    .child(div().text_size(tx(17.0)).font_weight(FontWeight::BOLD).text_color(c(TEXT)).child(title))
+                    .child(div().text_size(tx(20.0)).font_weight(FontWeight::MEDIUM).text_color(c(TEXT)).child(title))
                     .child(div().text_size(tx(12.5)).text_color(c(DIM)).child(sub)),
             )
             .child(close);
-        let content_w = w / k - if narrow { 56.0 } else { 172.0 } - 40.0 - 32.0 - 40.0;
+        let content_w = w / k - if narrow { 64.0 } else { 188.0 } - 40.0 - 40.0 - 40.0;
         let focused = self.preset_input.read(cx).focus_handle(cx).is_focused(window);
         let sections = self.sound_section(tab, "sp", content_w.max(240.0), focused, cx);
         let body = div()
@@ -896,24 +905,27 @@ impl NoxxApp {
         let summary = self.state.read(cx).prefs.sound.summary();
         let modified = summary != "Default sound";
         let reset = self
-            .button("sp-reset", Some(IconName::RotateCcw), Some("Reset audio settings".into()), Kind::Raised, 30.0, cx)
+            .button("sp-reset", Some(IconName::RotateCcw), Some("Reset audio settings".into()), Kind::OnRaised, 36.0, cx)
             .on_click(cx.listener(|this, _, _, cx| this.set_prefs(cx, |p| p.sound.reset_all())));
         let footer = div()
+            .m(px(12.0))
+            .mt(px(0.0))
             .flex()
             .items_center()
             .gap(px(12.0))
-            .px(px(20.0))
-            .py(px(10.0))
-            .border_t_1()
-            .border_color(ca(SEP))
+            .pl(px(18.0))
+            .pr(px(6.0))
+            .py(px(6.0))
+            .rounded(rx(24.0))
+            .bg(c(RAISED))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
-                    .child(div().size(px(7.0)).rounded_full().bg(if modified { c(ACCENT) } else { c(HIGHEST) }))
+                    .gap(px(10.0))
+                    .child(div().size(px(8.0)).rounded_full().bg(if modified { c(ACCENT) } else { c(BRIGHT) }))
                     .child(
                         div()
                             .truncate()
@@ -933,7 +945,7 @@ impl NoxxApp {
             .left(p(left))
             .w(p(w))
             .h(p(h))
-            .rounded(rx(16.0))
+            .rounded(rx(28.0))
             .bg(crate::theme::solid(PANEL))
             .shadow(vec![
                 BoxShadow { color: ca(RING), offset: point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(1.0), inset: true },
@@ -954,7 +966,7 @@ impl NoxxApp {
                 .into_any_element()
         } else {
             panel
-                .with_animation(("sp-in", epoch), motion::anim(motion::MENU_MS), move |d, t| d.opacity(t).top(p(top + 10.0 * k * (1.0 - t))))
+                .with_animation(("sp-in", epoch), motion::anim(motion::MODAL_MS + 40), move |d, t| d.opacity((t * 1.4).min(1.0)).top(p(top + 18.0 * k * (1.0 - t))))
                 .into_any_element()
         };
         Some(
@@ -1119,7 +1131,7 @@ impl NoxxApp {
             let eq = self.eq_panel("st", &s, (lay.content_w() - 260.0).max(320.0), cx);
             let flat = s.bands.iter().all(|b| *b == 0.0);
             let reset = (!flat).then(|| {
-                self.button("st-bands-reset", Some(IconName::RotateCcw), Some("Reset bands".into()), Kind::OnRaised, 30.0, cx)
+                self.button("st-bands-reset", Some(IconName::RotateCcw), Some("Reset bands".into()), Kind::OnRaised, 36.0, cx)
                     .on_click(cx.listener(|this, _, _, cx| this.edit_audio(cx, |s| s.bands = [0.0; 10])))
             });
             m.insert("eq", Ctl::under(div().flex().flex_col().gap(px(8.0)).child(eq).children(reset.map(|r| div().flex().justify_end().child(r)))));
@@ -1147,7 +1159,7 @@ impl NoxxApp {
             let mut chips = div().flex().flex_wrap().gap(px(8.0));
             for (i, (label, cmd, on)) in opts.into_iter().enumerate() {
                 chips = chips.child(
-                    self.button(format!("sleep-{i}"), None, Some(label.into()), if on { Kind::Accent } else { Kind::OnRaised }, 32.0, cx)
+                    self.button(format!("sleep-{i}"), None, Some(label.into()), if on { Kind::Accent } else { Kind::OnRaised }, 36.0, cx)
                         .on_click(cx.listener(move |this, _, w, cx| {
                             if let Cmd::Sleep(Some(n)) = &cmd {
                                 let n = *n;
@@ -1166,7 +1178,7 @@ impl NoxxApp {
             for (key, label) in SoundPrefs::PRESETS {
                 let on = s.preset == key;
                 chips = chips.child(
-                    self.button(format!("preset-{key}"), None, Some(label.into()), if on { Kind::Accent } else { Kind::OnRaised }, 32.0, cx)
+                    self.button(format!("preset-{key}"), None, Some(label.into()), if on { Kind::Accent } else { Kind::OnRaised }, 36.0, cx)
                         .on_click(cx.listener(move |this, _, _, cx| this.apply_builtin(key, cx))),
                 );
             }
@@ -1175,7 +1187,7 @@ impl NoxxApp {
         {
             // Naming happens in the panel's name field: Save and Rename open it.
             let save = self
-                .button("st-preset-save", Some(IconName::Plus), Some("Save current".into()), Kind::OnRaised, 32.0, cx)
+                .button("st-preset-save", Some(IconName::Plus), Some("Save current".into()), Kind::OnRaised, 36.0, cx)
                 .on_click(cx.listener(|this, _, w, cx| {
                     this.open_sound_panel(Some(SoundTab::Presets), cx);
                     this.start_naming(Naming::Save, w, cx)
@@ -1228,7 +1240,7 @@ impl NoxxApp {
             m.insert("custom-presets", ctl);
         }
         let reset = self
-            .button("sound-reset", Some(IconName::RotateCcw), Some("Reset".into()), Kind::OnRaised, 32.0, cx)
+            .button("sound-reset", Some(IconName::RotateCcw), Some("Reset".into()), Kind::OnRaised, 36.0, cx)
             .on_click(cx.listener(|this, _, _, cx| this.set_prefs(cx, |p| p.sound.reset_all())));
         m.insert("sound-reset", Ctl::right(reset));
 
