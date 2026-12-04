@@ -3,6 +3,7 @@
 //! centres the active line and pauses after a manual scroll, click to seek,
 //! offset nudges, and the full-screen "TV" karaoke overlay.
 
+use super::expressive::{COOKIE_9, COOKIE_12, FLOWER, SOFT_BURST, TILE_R, enter, shape_badge};
 use super::widgets::{cover, spinner};
 use super::{Cmd, Layout, NoxxApp};
 use crate::app_state::Load;
@@ -41,8 +42,9 @@ impl LyricsSize {
     }
 }
 
-/// The active line grows to `scale(1.04)` (lyrics.css `.lyric-line.active`).
-const ACTIVE_SCALE: f32 = 1.04;
+/// The active line grows to `scale(1.1)` (lyrics.css `.lyric-line.active` had 1.04;
+/// the Expressive look makes the current line stand out more).
+const ACTIVE_SCALE: f32 = 1.1;
 
 /// One frame of the line transitions: the active line before and after the last
 /// change and the eased progress between them.
@@ -94,24 +96,24 @@ impl NoxxApp {
     pub fn lyrics_panel(&mut self, size: LyricsSize, dt: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let st = self.state.read(cx);
         let Some(t) = st.player.current.clone() else {
-            return note("Play something to see its lyrics");
+            return note(size, IconName::Music, "Play something to see its lyrics");
         };
         let lyr = st.lyrics.get(&t.key).cloned();
         let lyr = match lyr {
             None => {
                 self.state.update(cx, |s, cx| s.ensure_lyrics(&t, cx));
-                return loading();
+                return loading(size);
             }
-            Some(Load::Loading) => return loading(),
-            Some(Load::Failed(e)) if e.starts_with("No lyrics") => return note(&e),
-            Some(Load::Failed(e)) => return note(&format!("Couldn't load lyrics: {e}")),
+            Some(Load::Loading) => return loading(size),
+            Some(Load::Failed(e)) if e.starts_with("No lyrics") => return note(size, IconName::MicVocal, &e),
+            Some(Load::Failed(e)) => return note(size, IconName::TriangleAlert, &format!("Couldn't load lyrics: {e}")),
             Some(Load::Ready(l)) => l,
         };
         if lyr.instrumental {
-            return note("Instrumental");
+            return note(size, IconName::AudioLines, "Instrumental");
         }
         if !lyr.found() {
-            return note("No lyrics for this song");
+            return note(size, IconName::MicVocal, "No lyrics for this song");
         }
         // lyrics.js translation: one translated line under each line.
         let tr: Option<Vec<String>> = if self.state.read(cx).translation_on(&t.key) {
@@ -136,7 +138,7 @@ impl NoxxApp {
                             .py(px(2.0))
                             .when(center, |d| d.text_center())
                             .text_size(tx(plain_font * 0.83))
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(FontWeight::NORMAL)
                             .text_color(c(DIM))
                             .child(l.clone())
                             .children(translation_line(tr.as_deref(), i, plain_font * 0.66))
@@ -240,11 +242,15 @@ impl NoxxApp {
             motion::request_tick_in(Duration::from_millis(50), window, cx);
         }
         let _ = dt;
-        let pad = match size {
+        // Room above the first line and below the last, at most 40% of the view so
+        // the first line starts in sight in a short view.
+        let pad: f32 = match size {
             LyricsSize::Panel => 120.0,
             LyricsSize::Page => 160.0,
             LyricsSize::Tv => 260.0,
         };
+        let view_h = f32::from(h.bounds().size.height);
+        let pad = if view_h > 0.0 { pad.min(view_h * 0.4) } else { pad };
         div()
             .id("lyrics")
             .size_full()
@@ -276,9 +282,10 @@ impl NoxxApp {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let tv = size == LyricsSize::Tv;
-        // Full screen is white on the dark backdrop (lyrics.css:165-168).
+        // Full screen is white on the dark backdrop (lyrics.css:165-168). Lines are
+        // set light; the current one stands out by brightness and size.
         let ink = if tv { c(0xFFFFFF) } else { c(TEXT) };
-        let weight = if tv { FontWeight::BOLD } else { FontWeight::SEMIBOLD };
+        let weight = if tv { FontWeight::MEDIUM } else { FontWeight::NORMAL };
         let line_h = if tv { 1.5 } else { 1.45 };
         let active = anim.active;
         let now = Instant::now();
@@ -289,9 +296,9 @@ impl NoxxApp {
             let scale = anim.scale(i);
             let seek_to = (l.t_ms as i64 - offset).max(0) as u64;
             let mut line = self
-                .surface(format!("ly-{i}"), ink.opacity(0.0), ink.opacity(0.05), ink.opacity(0.08), 12.0, cx)
+                .surface(format!("ly-{i}"), ink.opacity(0.0), ink.opacity(0.05), ink.opacity(0.08), 18.0, cx)
                 .w_full()
-                .px(px(12.0))
+                .px(px(14.0))
                 .py(px(8.0))
                 .when(tv, |d| d.my(px(6.0)))
                 .cursor_pointer()
@@ -381,6 +388,8 @@ impl NoxxApp {
                 // at `scale` times the size and width on top of it, centred vertically and
                 // anchored left (full screen: centred), so it wraps the same way and grows
                 // about the same origin as Tauri's `transform-origin`.
+                // The text column is 1/ACTIVE_SCALE of the line wide (below), so the
+                // grown copy still fits inside it.
                 let ghost = text_at(font, ink.opacity(0.0), true);
                 let shown = div()
                     .absolute()
@@ -395,6 +404,11 @@ impl NoxxApp {
                     .child(text_at(font * scale, base_color, false));
                 div().relative().child(ghost).child(shown).into_any_element()
             };
+            let body = div()
+                .w_full()
+                .flex()
+                .when(tv, |d| d.justify_center())
+                .child(div().w(relative(1.0 / ACTIVE_SCALE)).flex_none().child(body));
             line = line.child(body).children(translation_line(tr, i, font * 0.66));
             out.push(line.into_any_element());
         }
@@ -403,6 +417,33 @@ impl NoxxApp {
 
     /// The lyrics header: Word/Line, offset nudge (this song), full screen.
     pub fn lyrics_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.ly_controls(false, cx)
+    }
+
+    /// A round lyrics button: tonal (or clear) at rest, the accent when `on`.
+    /// `ink` is the glyph and wash colour (white over the full-screen backdrop).
+    fn ly_btn(&mut self, key: &str, glyph: IconName, size: f32, on: bool, tonal: bool, ink: Hsla, cx: &mut Context<Self>) -> Stateful<Div> {
+        let hovered = self.is_hover(key);
+        let (rest, hover, press, fg) = if on {
+            (c(ACCENT), c(ACCENT_HOVER), c(ACCENT_PRESS), c(ON_ACCENT))
+        } else {
+            let rest = ink.opacity(if tonal { 0.08 } else { 0.0 });
+            (rest, ink.opacity(0.14), ink.opacity(0.2), if hovered { ink } else { ink.opacity(0.62) })
+        };
+        self.surface(key.to_string(), rest, hover, press, size / 2.0, cx)
+            .size(px(size))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .child(icon(glyph, (size * 0.46).round(), fg))
+    }
+
+    /// The lyrics controls as round buttons and pill chips: the panel/page bar
+    /// (with the source and full screen), or the full-screen view's floating
+    /// pill (`tv`, white, with a close button).
+    fn ly_controls(&mut self, tv: bool, cx: &mut Context<Self>) -> AnyElement {
         let st = self.state.read(cx);
         let sweep = st.prefs.lyrics_sweep;
         let tr_avail = st.prefs.lyrics_translate;
@@ -419,67 +460,105 @@ impl NoxxApp {
                     None => kind.to_string(),
                 }
             });
+        let ink = if tv { c(0xFFFFFF) } else { c(TEXT) };
+        let pre = if tv { "tv-ly" } else { "ly" };
+        let btn = if tv { 36.0 } else { 30.0 };
+        let mode_key = format!("{pre}-mode");
         let mode = self
-            .surface("ly-mode", c(TEXT).opacity(0.08), c(HOVER), c(HIGHEST), 13.0, cx)
-            .h(px(26.0))
-            .px(px(10.0))
+            .surface(mode_key, ink.opacity(0.1), ink.opacity(0.16), ink.opacity(0.22), btn / 2.0, cx)
+            .h(px(btn))
+            .flex_none()
+            .pl(px(10.0))
+            .pr(px(12.0))
             .flex()
             .items_center()
+            .gap(px(6.0))
             .cursor_pointer()
-            .text_size(tx(11.5))
-            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(tx(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(ink)
+            .child(icon(if sweep { IconName::AudioLines } else { IconName::ListMusic }, 14.0, ink))
             .child(if sweep { "Word" } else { "Line" })
+            .tooltip(super::widgets::tip("Highlight word by word or whole lines"))
             .on_click(cx.listener(|this, _, w, cx| {
                 this.run(Cmd::Prefs(std::rc::Rc::new(|p| p.lyrics_sweep = !p.lyrics_sweep)), w, cx)
             }));
+        let small = btn - 4.0;
         let minus = self
-            .icon_btn("ly-earlier", IconName::Minus, 26.0, 13.0, false, cx)
+            .ly_btn(&format!("{pre}-earlier"), IconName::Minus, small, false, false, ink, cx)
             .tooltip(super::widgets::tip("Lines later (−0.25 s)"))
             .on_click(cx.listener(|this, _, w, cx| this.run(Cmd::EditLyricsOffset(-250), w, cx)));
         let plus = self
-            .icon_btn("ly-later", IconName::Plus, 26.0, 13.0, false, cx)
+            .ly_btn(&format!("{pre}-later"), IconName::Plus, small, false, false, ink, cx)
             .tooltip(super::widgets::tip("Lines sooner (+0.25 s)"))
             .on_click(cx.listener(|this, _, w, cx| this.run(Cmd::EditLyricsOffset(250), w, cx)));
+        // The nudge as one pill: − offset +.
+        let offset = div()
+            .h(px(btn))
+            .flex_none()
+            .px(px(2.0))
+            .rounded(rx(btn / 2.0))
+            .bg(ink.opacity(0.08))
+            .flex()
+            .items_center()
+            .child(minus)
+            .child(
+                div()
+                    .w(px(48.0))
+                    .flex()
+                    .justify_center()
+                    .text_size(tx(12.0))
+                    .text_color(if song_off != 0 { c(ACCENT) } else { ink.opacity(0.62) })
+                    .child(fmt_offset(song_off)),
+            )
+            .child(plus);
         let reset = (song_off != 0).then(|| {
-            self.icon_btn("ly-reset", IconName::RotateCcw, 26.0, 13.0, false, cx)
+            self.ly_btn(&format!("{pre}-reset"), IconName::RotateCcw, btn, false, true, ink, cx)
                 .tooltip(super::widgets::tip("Reset this song's timing"))
                 .on_click(cx.listener(move |this, _, w, cx| this.run(Cmd::EditLyricsOffset(-song_off), w, cx)))
         });
         let translate = (tr_avail && key.is_some()).then(|| {
             let k = key.clone().unwrap_or_default();
             let on = self.state.read(cx).translation_on(&k);
-            self.icon_btn("ly-tr", IconName::Languages, 26.0, 13.0, on, cx)
+            self.ly_btn(&format!("{pre}-tr"), IconName::Languages, btn, on, true, ink, cx)
                 .tooltip(super::widgets::tip(if on { "Hide translation" } else { "Translate lyrics" }))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let k = k.clone();
                     this.state.update(cx, |s, cx| s.toggle_translation(&k, cx))
                 }))
         });
+        if tv {
+            let close = self
+                .ly_btn("tv-close", IconName::X, 40.0, false, true, ink, cx)
+                .tooltip(super::widgets::tip("Leave full screen (Esc)"))
+                .on_click(cx.listener(|this, _, window, cx| this.set_tv(false, window, cx)));
+            return div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .p(px(6.0))
+                .rounded(rx(26.0))
+                .bg(c(0x000000).opacity(0.35))
+                .border_1()
+                .border_color(ink.opacity(0.12))
+                .child(mode)
+                .child(offset)
+                .children(reset)
+                .children(translate)
+                .child(close)
+                .into_any_element();
+        }
         let full = self
-            .icon_btn("ly-tv", IconName::Expand, 26.0, 13.0, false, cx)
+            .ly_btn("ly-tv", IconName::Expand, btn, false, true, ink, cx)
             .tooltip(super::widgets::tip("Full screen (F)"))
             .on_click(cx.listener(|this, _, window, cx| this.set_tv(true, window, cx)));
         div()
             .flex()
             .items_center()
-            .gap(px(4.0))
-            .px(px(6.0))
-            .py(px(3.0))
-            .rounded(rx(16.0))
-            .bg(c(GROUND).opacity(0.25))
+            .gap(px(6.0))
             .child(mode)
-            .child(div().flex_1().min_w_0().truncate().text_size(tx(10.5)).text_color(c(MUTE)).pl(px(6.0)).children(status))
-            .child(minus)
-            .child(
-                div()
-                    .w(px(50.0))
-                    .flex()
-                    .justify_center()
-                    .text_size(tx(11.0))
-                    .text_color(if song_off != 0 { c(ACCENT) } else { c(DIM) })
-                    .child(fmt_offset(song_off)),
-            )
-            .child(plus)
+            .child(div().flex_1().min_w_0().truncate().text_size(tx(11.5)).text_color(c(MUTE)).px(px(4.0)).children(status))
+            .child(offset)
             .children(reset)
             .children(translate)
             .child(full)
@@ -494,6 +573,13 @@ impl NoxxApp {
         let st = self.state.read(cx);
         let cur = st.player.current.clone();
         let epoch = self.view_gen;
+        let sid = cur.as_ref().map(|t| {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut h = DefaultHasher::new();
+            t.key.hash(&mut h);
+            h.finish()
+        });
+        let sid = sid.unwrap_or(0);
         // lyrics.css:133 `.tvk-bg`: the cover blurred 40 px, brightness .55, saturate 1.1,
         // scaled 1.2 (baked at the window's shape in glow.rs; the filter is in the pixels).
         let backdrop = self.glow.tv.clone().map(|b| {
@@ -507,53 +593,69 @@ impl NoxxApp {
         });
         let side_w = (lay.vw * 0.28).clamp(200.0, 420.0);
         let narrow = lay.vw < 900.0;
+        let art = if narrow { 120.0 } else { side_w };
+        let art_r = if narrow { TILE_R } else { TILE_R + 12.0 };
+        let white = c(0xFFFFFF);
         let side = div()
             .w(px(if narrow { lay.vw - 80.0 } else { side_w }))
             .flex_none()
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(14.0))
-            .child(
+            .gap(px(18.0))
+            .child(enter(
                 div()
-                    .rounded(rx(28.0))
+                    .rounded(rx(art_r))
                     .shadow(super::widgets::soft_shadow())
-                    .child(cover(cur.as_ref().and_then(|t| t.artwork.as_deref()), if narrow { 120.0 } else { side_w }, 28.0)),
-            )
+                    .child(cover(cur.as_ref().and_then(|t| t.artwork.as_deref()), art, art_r)),
+                ("tv-in-cover", sid),
+                0,
+            ))
             .children(cur.as_ref().map(|t| {
                 // The artist opens its page (and leaves full screen).
                 let at = t.clone();
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .child(div().w_full().truncate().text_center().text_size(tx(28.0)).font_weight(FontWeight::BOLD).text_color(c(0xFFFFFF)).child(t.title.clone()))
-                    .child(
-                        div()
-                            .id("tv-artist")
-                            .max_w_full()
-                            .truncate()
-                            .text_size(tx(17.0))
-                            .text_color(c(0xFFFFFF).opacity(0.75))
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(c(0xFFFFFF)).underline())
-                            .child(t.artist.clone())
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                this.set_tv(false, w, cx);
-                                this.run(Cmd::GoArtist(at.clone()), w, cx)
-                            })),
-                    )
+                enter(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .truncate()
+                                .text_center()
+                                .text_size(tx(34.0))
+                                .line_height(tx(42.0))
+                                .font_weight(FontWeight::NORMAL)
+                                .text_color(white)
+                                .child(t.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .id("tv-artist")
+                                .max_w_full()
+                                .truncate()
+                                .text_size(tx(18.0))
+                                .text_color(white.opacity(0.7))
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(white).underline())
+                                .child(t.artist.clone())
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    this.set_tv(false, w, cx);
+                                    this.run(Cmd::GoArtist(at.clone()), w, cx)
+                                })),
+                        ),
+                    ("tv-in-song", sid),
+                    1,
+                )
             }))
-            .child(self.transport("tv", 60.0, cx));
+            .child(self.transport("tv", 64.0, cx));
         let lyrics = self.lyrics_panel(LyricsSize::Tv, dt, window, cx);
-        let close = self
-            .icon_btn("tv-close", IconName::X, 44.0, 20.0, false, cx)
-            .rounded_full()
-            .bg(c(0xFFFFFF).opacity(0.15))
-            .on_click(cx.listener(|this, _, window, cx| this.set_tv(false, window, cx)));
+        let bar = self.ly_controls(true, cx);
         let viz = self.karaoke_viz(lay.vw, lay.vh, window, cx);
-        let mut row = div().size_full().px(px(60.0)).py(px(40.0)).flex().gap(px(60.0)).items_center();
+        let mut row = div().size_full().px(px(60.0)).pt(px(84.0)).pb(px(40.0)).flex().gap(px(60.0)).items_center();
         row = if narrow { row.flex_col() } else { row };
         Some(
             div()
@@ -580,7 +682,7 @@ impl NoxxApp {
                 )
                 .child(row.child(side).child(div().flex_1().min_w_0().h_full().max_w(px(900.0)).child(lyrics)))
                 .children(viz)
-                .child(div().absolute().top(px(28.0)).right(px(28.0)).child(close))
+                .child(div().absolute().top(px(24.0)).right(px(24.0)).child(bar))
                 .with_animation(("tv-in", epoch), motion::anim(200), |d, t| d.opacity(t))
                 .into_any_element(),
         )
@@ -623,35 +725,61 @@ fn translation_line(tr: Option<&[String]>, i: usize, size: f32) -> Option<AnyEle
     })
 }
 
-fn note(text: &str) -> AnyElement {
-    div()
-        .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(tx(14.0))
-        .text_color(c(DIM))
-        .child(text.to_string())
-        .into_any_element()
-}
-
-fn loading() -> AnyElement {
+/// An empty, error or waiting state: a turning shape badge and a light line.
+fn ly_state(size: LyricsSize, glyph: IconName, text: &str, busy: bool) -> AnyElement {
+    let tv = size == LyricsSize::Tv;
+    let ink = if tv { c(0xFFFFFF) } else { c(TEXT) };
+    let (badge, font) = match size {
+        LyricsSize::Panel => (56.0, 15.0),
+        LyricsSize::Page => (76.0, 18.0),
+        LyricsSize::Tv => (96.0, 22.0),
+    };
+    let (a, b) = if busy { (COOKIE_9, SOFT_BURST) } else { (COOKIE_12, FLOWER) };
     div()
         .size_full()
         .flex()
         .flex_col()
         .items_center()
         .justify_center()
-        .gap(px(10.0))
-        .child(spinner("ly-spin", 22.0, c(DIM)))
-        .child(div().text_size(tx(13.0)).text_color(c(DIM)).child("Loading lyrics…"))
+        .gap(px(16.0))
+        .px(px(20.0))
+        .child(
+            div()
+                .relative()
+                .child(shape_badge("ly-state-badge", a, b, badge, ink.opacity(0.08), glyph, ink.opacity(if busy { 0.0 } else { 0.6 }), badge * 0.38))
+                .when(busy, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(spinner("ly-spin", badge * 0.36, ink.opacity(0.6))),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .max_w(px(360.0))
+                .text_center()
+                .text_size(tx(font))
+                .line_height(tx(font * 1.35))
+                .font_weight(FontWeight::LIGHT)
+                .text_color(ink.opacity(0.7))
+                .child(text.to_string()),
+        )
         .into_any_element()
 }
 
-#[allow(dead_code)]
-fn _icon_used() -> IconName {
-    let _ = icon;
-    IconName::MicVocal
+fn note(size: LyricsSize, glyph: IconName, text: &str) -> AnyElement {
+    ly_state(size, glyph, text, false)
+}
+
+fn loading(size: LyricsSize) -> AnyElement {
+    ly_state(size, IconName::LoaderCircle, "Loading lyrics…", true)
 }
 
 #[cfg(test)]
