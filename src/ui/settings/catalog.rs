@@ -278,6 +278,7 @@ pub const DEFS: &[Def] = &[
     Def { tab: Storage, group: "Folders", id: "music", title: "Music folders", desc: "", keys: "my files local folders rescan", ..D },
     Def { tab: Storage, group: "Folders", id: "dl-folder", title: "Download folder", desc: "", keys: "downloads", ..D },
     Def { tab: Storage, group: "Folders", id: "offline", title: "Offline library", desc: "", keys: "downloads downloaded", ..D },
+    Def { tab: Storage, group: "Folders", id: "logs", title: "Logs", desc: "noxx's log and crash reports. Send these with a bug report.", keys: "crash log logs debug bug report", ..D },
     Def { tab: Storage, group: "Tools", id: "tools", title: "yt-dlp", desc: "", keys: "required tools ytdlp youtube download", ..D },
     // ------------------------------------------------------------ Advanced: the app on your PC
     Def { tab: Advanced, group: "System", id: "tray", title: "Minimize to tray on close", desc: "Closing the window keeps noxx playing in the tray.", keys: "minimise", ..D },

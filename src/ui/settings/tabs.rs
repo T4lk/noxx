@@ -636,6 +636,24 @@ impl NoxxApp {
                 Ctl::right(div().flex().gap(px(6.0)).children(reset).child(choose)).desc(dls.unwrap_or_else(|| "The default Music folder".into())),
             );
         }
+        m.insert(
+            "logs",
+            self.btn(
+                "logs",
+                "Open folder",
+                |this, _, cx| match crate::crashlog::logs_dir() {
+                    Some(d) => {
+                        let _ = std::fs::create_dir_all(&d);
+                        if let Err(e) = crate::system::dialogs::open_path(&d) {
+                            log::warn!("open logs folder: {e}");
+                            this.info("Couldn't open the logs folder", cx);
+                        }
+                    }
+                    None => this.info("noxx has no data folder", cx),
+                },
+                cx,
+            ),
+        );
         m
     }
 

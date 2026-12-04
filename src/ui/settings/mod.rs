@@ -180,6 +180,7 @@ fn row_icon(d: &Def) -> IconName {
         "media-keys" | "keys" => I::Keyboard,
         "multi" => I::Copy,
         "diag" => I::Activity,
+        "logs" => I::FileText,
         "dl-folder" | "offline" => I::Download,
         "normalize" | "gain" => I::Volume2,
         "pitch" => I::Music2,

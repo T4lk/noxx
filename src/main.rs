@@ -5,6 +5,7 @@
 mod app_state;
 mod assets;
 mod core_backend;
+mod crashlog;
 mod demo;
 mod http;
 mod imports;
@@ -36,7 +37,7 @@ const MIN_W: f32 = 900.0;
 const MIN_H: f32 = 600.0;
 
 fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    crashlog::init();
 
     // A second launch hands its arguments to the running noxx and exits.
     let argv: Vec<String> = std::env::args().collect();
