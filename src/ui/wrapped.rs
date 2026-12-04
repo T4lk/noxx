@@ -819,7 +819,8 @@ impl NoxxApp {
 
     /// Home in Wrapped season (December, and early January for the year before): a
     /// banner over the blurred cover of the year's #1 song that opens the story.
-    pub(super) fn wrapped_banner(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn wrapped_banner(&mut self, cw: f32, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let roomy = cw >= 900.0;
         use chrono::Datelike;
         let today = chrono::Local::now().date_naive();
         let back = match (today.month(), today.day()) {
@@ -878,21 +879,33 @@ impl NoxxApp {
                         .gap(px(16.0))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
                                 .items_center()
                                 .gap(px(18.0))
                                 .child(shape_badge("wrap-banner-b", COOKIE_12, SUNNY, 60.0, accent, IconName::Sparkles, on_acc, 24.0))
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
                                         .flex()
                                         .flex_col()
                                         .gap(px(2.0))
                                         .child(div().text_size(tx(12.5)).text_color(accent).child("noxx Wrapped"))
-                                        .child(div().text_size(tx(22.0)).text_color(c(TEXT)).child(format!("Your {year} in music")))
-                                        .child(div().text_size(tx(13.5)).text_color(c(DIM)).child(sub)),
+                                        .child(div().truncate().text_size(tx(22.0)).text_color(c(TEXT)).child(format!("Your {year} in music")))
+                                        .child(div().truncate().text_size(tx(13.5)).text_color(c(DIM)).child(sub)),
                                 ),
                         )
-                        .child(div().flex().items_center().gap(px(22.0)).child(fan(&covers, 64.0, ("wrap-banner-fan", year as u64))).child(go)),
+                        .child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap(px(22.0))
+                                .when(roomy, |d| d.child(fan(&covers, 64.0, ("wrap-banner-fan", year as u64))))
+                                .child(go),
+                        ),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.open_wrapped_story(back, cx)))
                 .into_any_element(),

@@ -297,7 +297,7 @@ impl NoxxApp {
         let jump = st.prefs.jump_back;
         let cw = lay.content_w();
         let mut out: Vec<AnyElement> = vec![page_title(greet()).into_any_element()];
-        if let Some(banner) = self.wrapped_banner(_window, cx) {
+        if let Some(banner) = self.wrapped_banner(lay.content_w(), _window, cx) {
             out.push(banner);
         }
 
