@@ -265,15 +265,16 @@ impl NoxxApp {
         if live {
             motion::request_tick_in(every, window, cx);
         }
-        let (tw, th) = (hw / w as f32, hh / h as f32);
+        // Exactly over the host (its corners round with the host's): the canvas's clear
+        // outer texels fade the glow out at the edges.
         Some(
             div()
                 .absolute()
-                .top(px(-th))
-                .left(px(-tw))
-                .w(px(hw + 2.0 * tw))
-                .h(px(hh + 2.0 * th))
-                .child(img(img_).size_full().object_fit(ObjectFit::Fill).opacity(if light { 0.7 } else { 0.9 }).rounded(rx(radius + tw.min(th))))
+                .top_0()
+                .left_0()
+                .w(px(hw))
+                .h(px(hh))
+                .child(img(img_).size_full().object_fit(ObjectFit::Fill).opacity(if light { 0.7 } else { 0.9 }).rounded(rx(radius)))
                 .into_any_element(),
         )
     }
@@ -282,14 +283,26 @@ impl NoxxApp {
     /// `radius`: the host's corners (GPUI clips children to a plain rectangle).
     fn wrap_backdrop(art: Option<&Arc<Art>>, alpha: f32, base: Hsla, id: (&'static str, u64), radius: f32) -> Option<AnyElement> {
         let blur = art?.blur.clone()?;
+        // The image is stretched (a cropped one is drawn past the host, its corners outside
+        // it) and the fade runs on a plain layer above it: an animated image loses its
+        // rounded corners.
         Some(
             div()
                 .absolute()
                 .top_0()
                 .left_0()
                 .size_full()
-                .rounded(rx(radius))
-                .child(img(blur).size_full().rounded(rx(radius)).object_fit(ObjectFit::Cover).with_animation(id, motion::anim(200), move |d, t| d.opacity(alpha * t)))
+                .child(img(blur).absolute().top_0().left_0().size_full().rounded(rx(radius)).object_fit(ObjectFit::Fill).opacity(alpha))
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .rounded(rx(radius))
+                        .bg(base)
+                        .with_animation(id, motion::anim(200), |d, t| d.opacity(1.0 - t)),
+                )
                 .child(div().absolute().top_0().left_0().size_full().rounded(rx(radius)).bg(linear_gradient(
                     180.0,
                     linear_color_stop(base.opacity(0.2), 0.0),
