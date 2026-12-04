@@ -72,9 +72,9 @@ impl NoxxApp {
         });
     }
 
-    /// A row's hover action button (Tauri `.tr-actions` button): its fill fades.
+    /// A row's hover action: a round button whose tonal fill fades in.
     fn row_act(&mut self, cx: &mut Context<Self>, key: String, glyph: IconName, on: bool) -> Stateful<Div> {
-        self.surface(key, c(HOVER).opacity(0.0), c(HOVER), c(HIGHEST), 8.0, cx)
+        self.surface(key, c(TEXT).opacity(0.0), c(TEXT).opacity(0.1), c(TEXT).opacity(0.16), 16.0, cx)
             .size(px(32.0))
             .flex_none()
             .flex()
@@ -88,8 +88,9 @@ impl NoxxApp {
             })
     }
 
-    /// One track row (61 px): index, cover, title/artist, hover actions,
-    /// small heart, duration.
+    /// One track row (`row_h()`, a 16-radius hover pill): index, cover, title/artist,
+    /// round hover actions, small heart, duration. The song playing sits on a tonal
+    /// accent pill.
     pub fn track_row(
         &mut self,
         t: &TrackRow,
@@ -164,15 +165,21 @@ impl NoxxApp {
                     },
                 )),
             );
-        let rest = if playing { c(RAISED) } else { c(PANEL).opacity(0.0) };
-        self.surface(id, rest, c(RAISED), c(HIGHEST), 10.0, cx)
+        let (rest, hover, press) = if playing {
+            (c(ACCENT).opacity(0.14), c(ACCENT).opacity(0.2), c(ACCENT).opacity(0.26))
+        } else {
+            (c(TEXT).opacity(0.0), c(TEXT).opacity(0.07), c(TEXT).opacity(0.12))
+        };
+        let (art, art_r) = row_avatar();
+        self.surface(id, rest, hover, press, 16.0, cx)
             .group(group)
-            .h(px(TRACK_ROW_H))
+            .h(px(row_h()))
             .w_full()
-            .px(px(14.0))
+            .pl(px(8.0))
+            .pr(px(12.0))
             .flex()
             .items_center()
-            .gap(px(14.0))
+            .gap(px(12.0))
             .cursor_pointer()
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 let _ = ev;
@@ -184,8 +191,8 @@ impl NoxxApp {
                     this.open_row_menu(&t_menu, &src4, ev.position, cx);
                 }),
             )
-            .child(div().w(px(26.0)).flex_none().flex().justify_center().child(index))
-            .child(cover(t.artwork.as_deref(), 40.0, 8.0))
+            .child(div().w(px(28.0)).flex_none().flex().justify_center().child(index))
+            .child(cover(t.artwork.as_deref(), art, art_r))
             .child(
                 div()
                     .flex_1()
@@ -197,8 +204,8 @@ impl NoxxApp {
                         div()
                             .truncate()
                             .text_size(tx(15.0))
-                            .font_weight(if playing { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                            .text_color(c(TEXT))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if playing { c(ACCENT) } else { c(TEXT) })
                             .child(t.title.clone()),
                     )
                     .child(
@@ -281,7 +288,7 @@ impl NoxxApp {
                 )
                 .track_scroll(&self.list_scroll)
                 .size_full()
-                .px(px(14.0))
+                .px(px(20.0))
                 .pb(px(16.0)),
             )
             .child(
@@ -308,12 +315,12 @@ fn like_badges(sources: &[crate::model::LikeSource]) -> AnyElement {
         .gap(px(4.0))
         .children(sources.iter().map(|s| {
             div()
-                .h(px(18.0))
-                .px(px(6.0))
+                .h(px(20.0))
+                .px(px(8.0))
                 .flex()
                 .items_center()
-                .rounded(rx(5.0))
-                .bg(c(TEXT).opacity(0.07))
+                .rounded(rx(10.0))
+                .bg(c(TEXT).opacity(0.08))
                 .text_size(tx(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(c(DIM))
