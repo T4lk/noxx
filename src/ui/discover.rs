@@ -1,8 +1,9 @@
 //! Discover (discover.js): the My Wave card with its coverflow, For you,
 //! Stations, Your artists and Song radio.
 
-use super::home::{card_w, per_row};
-use super::widgets::{Kind, cover, page_title, tip};
+use super::expressive::{CLOVER_8, COOKIE_9, COOKIE_12, FLOWER, SOFT_BURST, SUNNY, TILE_R, enter, shape_badge, tile};
+use super::home::{card_w, heading, per_row, rise};
+use super::widgets::{cover, tip};
 use super::{Cmd, Layout, NoxxApp};
 use crate::app_state::Load;
 use crate::assets::icon;
@@ -51,99 +52,110 @@ pub fn wave_look(d: f32) -> (f32, f32, f32) {
 impl NoxxApp {
     pub(super) fn discover_view(&mut self, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let st = self.state.read(cx);
+        let title = || enter(heading("Fresh picks, stations and radio", "Discover"), "dc-head", 0);
         let feed = match &st.discover {
             Load::Ready(d) => d.clone(),
             other => {
                 let el = Self::loading_state(other).unwrap_or_else(|| div().into_any_element());
-                return self.page("discover", vec![page_title("Discover").into_any_element(), el]);
+                return self.page("discover", vec![title(), el]);
             }
         };
         let signed_in = st.account.signed_in;
         let wave_on = st.prefs.my_wave;
         let current = st.player.current.clone();
         let cw = lay.content_w();
-        let mut out: Vec<AnyElement> = vec![page_title("Discover").into_any_element()];
+        let mut out: Vec<AnyElement> = vec![title()];
 
         if wave_on {
-            out.push(self.wave_card(&feed.wave, &feed.wave_basis, cw, lay.body_h, window, cx));
+            let wave = self.wave_card(&feed.wave, &feed.wave_basis, cw, lay.body_h, window, cx);
+            out.push(enter(div().w_full().child(wave), "dc-wave-in", 1));
         }
 
         let w = card_w(cw, per_row(cw, 150.0, 18.0), 18.0).min(190.0);
         if !signed_in {
             let btn = self
-                .button("dc-connect", Some(IconName::Cloud), Some("Connect SoundCloud".into()), Kind::Accent, 34.0, cx)
+                .pill("dc-connect", Some(IconName::Cloud), "Connect SoundCloud", true, 42.0, cx)
                 .on_click(cx.listener(|this, _, w, cx| this.open_modal(super::ModalKind::SignIn, w, cx)));
-            out.push(self.section(
+            let t = tile(
+                shape_badge("dc-foryou-b", COOKIE_9, SUNNY, 48.0, c(ACCENT), IconName::Sparkles, c(ON_ACCENT), 20.0),
                 "For you",
-                None,
+                "Mixes and stations SoundCloud makes for you".into(),
                 div()
-                    .p(px(20.0))
-                    .rounded(rx(16.0))
-                    .bg(c(RAISED))
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap(px(18.0))
+                    .justify_between()
+                    .gap(px(16.0))
                     .child(
                         div()
                             .flex_1()
+                            .min_w(px(220.0))
                             .text_size(tx(14.0))
                             .text_color(c(DIM))
                             .child("Connect SoundCloud to see the mixes and stations it makes for you."),
                     )
                     .child(btn)
                     .into_any_element(),
-            ));
+            );
+            out.push(enter(t, "dc-foryou-in", 2));
         } else if !feed.for_you.is_empty() {
             let cards: Vec<AnyElement> = feed.for_you.iter().map(|p| self.playlist_card(p, w, cx)).collect();
-            let body = self.hrow("dc-foryou", cards, 18.0);
-            out.push(self.section("For you", None, body));
+            let body = self.hrow("dc-foryou", rise("dc-foryou", 3, cards), 18.0);
+            out.push(self.home_section("dc-foryou", 2, IconName::Sparkles, (COOKIE_9, SUNNY), "For you", None, body));
         }
         if !feed.stations.is_empty() {
             let cards: Vec<AnyElement> = feed.stations.iter().map(|m| self.mix_card(m, w, cx)).collect();
-            let body = self.hrow("dc-stations", cards, 18.0);
-            out.push(self.section("Stations", None, body));
+            let body = self.hrow("dc-stations", rise("dc-stations", 4, cards), 18.0);
+            out.push(self.home_section("dc-stations", 3, IconName::Radio, (FLOWER, CLOVER_8), "Stations", None, body));
         }
         if !feed.artists.is_empty() {
             let cards: Vec<AnyElement> = feed.artists.iter().map(|a| self.artist_card(a, 132.0, cx)).collect();
-            let body = self.hrow("dc-artists", cards, 18.0);
-            out.push(self.section("Your artists", None, body));
+            let body = self.hrow("dc-artists", rise("dc-artists", 5, cards), 18.0);
+            out.push(self.home_section("dc-artists", 4, IconName::User, (CLOVER_8, COOKIE_9), "Your artists", None, body));
         }
 
         // Song radio from what is playing.
-        let radio_body = match current {
+        let (sub, body): (String, AnyElement) = match current {
             Some(t) => {
                 let t2 = t.clone();
                 let btn = self
-                    .button("dc-radio", Some(IconName::Radio), Some("Start radio".into()), Kind::Accent, 34.0, cx)
+                    .pill("dc-radio", Some(IconName::Radio), "Start radio", true, 42.0, cx)
                     .on_click(cx.listener(move |this, _, w, cx| this.run(Cmd::StartRadio(t2.clone()), w, cx)));
-                div()
-                    .p(px(16.0))
-                    .rounded(rx(16.0))
-                    .bg(c(RAISED))
-                    .flex()
-                    .items_center()
-                    .gap(px(16.0))
-                    .child(cover(t.artwork.as_deref(), 56.0, 10.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().truncate().text_size(tx(15.0)).font_weight(FontWeight::SEMIBOLD).child(format!("{} radio", t.title)))
-                            .child(div().truncate().text_size(tx(13.0)).text_color(c(DIM)).child("Songs like the one playing now, and it keeps going.")),
-                    )
-                    .child(btn)
-                    .into_any_element()
+                (
+                    "Songs like the one playing now, and it keeps going".into(),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(16.0))
+                        .child(cover(t.artwork.as_deref(), 64.0, 16.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().truncate().text_size(tx(13.0)).text_color(c(DIM)).child("From what's playing"))
+                                .child(div().truncate().text_size(tx(18.0)).text_color(c(TEXT)).child(format!("{} radio", t.title)))
+                                .child(div().truncate().text_size(tx(13.5)).text_color(c(DIM)).child(t.artist.clone())),
+                        )
+                        .child(btn)
+                        .into_any_element(),
+                )
             }
-            None => div()
-                .p(px(18.0))
-                .rounded(rx(16.0))
-                .bg(c(RAISED))
-                .text_size(tx(14.0))
-                .text_color(c(DIM))
-                .child("Play a song, then start a radio from it here or from any song's ⋯ menu.")
-                .into_any_element(),
+            None => (
+                "Endless songs like any one you pick".into(),
+                div()
+                    .text_size(tx(14.0))
+                    .text_color(c(DIM))
+                    .child("Play a song, then start a radio from it here or from any song's ⋯ menu.")
+                    .into_any_element(),
+            ),
         };
-        out.push(self.section("Song radio", None, radio_body));
+        let radio = tile(
+            shape_badge("dc-radio-b", SOFT_BURST, COOKIE_12, 48.0, c(ACCENT), IconName::Radio, c(ON_ACCENT), 20.0),
+            "Song radio",
+            sub,
+            body,
+        );
+        out.push(enter(radio, "dc-radio-in", 5));
         self.page("discover", out)
     }
 
@@ -157,14 +169,16 @@ impl NoxxApp {
         let _ = body_h;
         let card = wave_card_size(f32::from(window.viewport_size().height));
         let refresh = self
-            .icon_btn("wave-refresh", IconName::RefreshCw, 34.0, 16.0, false, cx)
+            .icon_btn("wave-refresh", IconName::RefreshCw, 42.0, 18.0, false, cx)
+            .rounded(rx(21.0))
+            .bg(c(TEXT).opacity(0.08))
             .tooltip(tip("New songs"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.wave_focus = 0;
                 this.state.update(cx, |s, cx| s.refresh_wave(cx))
             }));
         let play = self
-            .button("wave-play", Some(IconName::Play), Some("Play wave".into()), Kind::Accent, 34.0, cx)
+            .pill("wave-play", Some(IconName::Play), "Play wave", true, 42.0, cx)
             .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.play_wave(cx))));
 
         // Coverflow: the focused card full size, two either side smaller.
@@ -319,12 +333,15 @@ impl NoxxApp {
                 .flex()
                 .flex_col()
                 .items_center()
+                .min_w_0()
                 .gap(px(2.0))
-                .child(div().text_size(tx(16.0)).font_weight(FontWeight::BOLD).child(t.title.clone()))
-                .child(div().text_size(tx(13.0)).text_color(c(DIM)).child(t.artist.clone()))
+                .child(div().max_w_full().truncate().text_size(tx(20.0)).text_color(c(TEXT)).child(t.title.clone()))
+                .child(div().max_w_full().truncate().text_size(tx(13.5)).text_color(c(DIM)).child(t.artist.clone()))
         });
         let arrows = |this: &mut Self, key: &str, glyph: IconName, delta: i32, cx: &mut Context<Self>| {
-            this.icon_btn(key.to_string(), glyph, 32.0, 16.0, false, cx)
+            this.icon_btn(key.to_string(), glyph, 40.0, 18.0, false, cx)
+                .rounded(rx(20.0))
+                .bg(c(TEXT).opacity(0.08))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let f = this.wave_focus as i32 + delta;
                     this.wave_drag = 0.0;
@@ -340,24 +357,23 @@ impl NoxxApp {
         let seq = self.fx.ambient_seq;
         // The previous cover stays underneath while the new one fades in, so a
         // slide crossfades instead of dipping to dark.
+        // Both lie exactly over the card, stretched and rounded like it: the card clips to a
+        // plain rectangle, so a bigger or cropped image would show past its corners.
         let prev = self.fx.ambient_prev.clone().filter(|_| ambient_on).map(|amb| {
             div()
                 .absolute()
-                .top(px(-40.0))
-                .left(px(-40.0))
-                .right(px(-40.0))
-                .bottom(px(-40.0))
-                .opacity(0.35)
-                .child(img(amb).size_full().object_fit(ObjectFit::Cover))
+                .top_0()
+                .left_0()
+                .size_full()
+                .child(img(amb).size_full().rounded(rx(TILE_R)).object_fit(ObjectFit::Fill).opacity(0.35))
         });
         let ambient = self.wave_ambient(amb_src.as_deref(), window, cx).filter(|_| ambient_on).map(|amb| {
             div()
                 .absolute()
-                .top(px(-40.0))
-                .left(px(-40.0))
-                .right(px(-40.0))
-                .bottom(px(-40.0))
-                .child(img(amb).size_full().object_fit(ObjectFit::Cover))
+                .top_0()
+                .left_0()
+                .size_full()
+                .child(img(amb).size_full().rounded(rx(TILE_R)).object_fit(ObjectFit::Fill))
                 .with_animation(("wave-amb", seq), motion::anim(motion::FADE_MS + 40), |d, t| d.opacity(0.35 * t))
         });
         div()
@@ -365,7 +381,7 @@ impl NoxxApp {
             .relative()
             .overflow_hidden()
             .p(px(20.0))
-            .rounded(rx(16.0))
+            .rounded(rx(TILE_R))
             .bg(c(RAISED))
             .flex()
             .flex_col()
@@ -376,22 +392,14 @@ impl NoxxApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .size(px(40.0))
-                            .rounded_full()
-                            .bg(c(HIGHEST))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icon(IconName::AudioLines, 18.0, c(TEXT))),
-                    )
+                    .gap(px(14.0))
+                    .child(shape_badge("wave-badge", COOKIE_12, SUNNY, 52.0, c(ACCENT), IconName::AudioLines, c(ON_ACCENT), 22.0))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(div().text_size(tx(18.0)).font_weight(FontWeight::BOLD).child("My Wave"))
+                            .child(div().text_size(tx(13.0)).text_color(c(DIM)).child("Never-ending, made for you"))
+                            .child(div().text_size(tx(28.0)).line_height(tx(32.0)).text_color(c(TEXT)).child("My Wave"))
                             .child(div().truncate().text_size(tx(13.0)).text_color(c(DIM)).child(basis.to_string())),
                     )
                     .child(refresh)
