@@ -150,6 +150,42 @@ pub fn cursor_in(window: &gpui_kit::Window) -> Option<gpui_kit::Point<gpui_kit::
 
 pub use win32::{hide_hwnd, is_minimized, is_visible, minimize, restore, show_and_focus};
 
+/// The mouse pointer on the screen, in physical pixels (Windows; `None` elsewhere).
+#[cfg(windows)]
+pub fn cursor_screen() -> Option<(i32, i32)> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let mut p = POINT { x: 0, y: 0 };
+    (unsafe { GetCursorPos(&mut p) } != 0).then_some((p.x, p.y))
+}
+#[cfg(not(windows))]
+pub fn cursor_screen() -> Option<(i32, i32)> {
+    None
+}
+
+/// A window's outer rectangle `(x, y, w, h)` in physical screen pixels (Windows only).
+#[cfg(windows)]
+pub fn window_rect(h: isize) -> Option<(i32, i32, i32, i32)> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    (unsafe { GetWindowRect(super::win::hwnd(h), &mut r) } != 0).then_some((r.left, r.top, r.right - r.left, r.bottom - r.top))
+}
+#[cfg(not(windows))]
+pub fn window_rect(_h: isize) -> Option<(i32, i32, i32, i32)> {
+    None
+}
+
+/// Moves and sizes a window to `(x, y, w, h)` physical pixels without activating it. Re-enters
+/// GPUI's window handlers: call it outside any update (from a spawned task).
+#[cfg(windows)]
+pub fn set_window_rect(h: isize, (x, y, w, hh): (i32, i32, i32, i32)) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SetWindowPos};
+    unsafe { SetWindowPos(super::win::hwnd(h), std::ptr::null_mut(), x, y, w, hh, SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE) };
+}
+#[cfg(not(windows))]
+pub fn set_window_rect(_h: isize, _r: (i32, i32, i32, i32)) {}
+
 /// How many "lines" GPUI reports for one wheel notch: Windows scales each notch by the
 /// user's lines-per-notch (vertical) or chars-per-notch (horizontal) setting, 3 by default.
 /// `None` when a notch scrolls a whole page.
@@ -356,13 +392,21 @@ pub fn state_file() -> Option<PathBuf> {
 
 /// The saved geometry of `label`, if present and sane.
 pub fn load_geometry(file: &Path, label: &str) -> Option<WindowGeometry> {
-    let all: BTreeMap<String, serde_json::Value> = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
-    let g: WindowGeometry = serde_json::from_value(all.get(label)?.clone()).ok()?;
-    g.sane().then_some(g)
+    read_geometry(file, label).filter(WindowGeometry::sane)
 }
+
+/// The saved geometry of `label` as stored, for small windows with their own size check.
+pub fn read_geometry(file: &Path, label: &str) -> Option<WindowGeometry> {
+    let all: BTreeMap<String, serde_json::Value> = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    serde_json::from_value(all.get(label)?.clone()).ok()
+}
+
+/// Two windows (main, mini player) save into one file from their own threads.
+static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Stores `label`'s geometry, keeping the other windows' entries.
 pub fn save_geometry(file: &Path, label: &str, g: &WindowGeometry) -> std::io::Result<()> {
+    let _guard = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut all: BTreeMap<String, serde_json::Value> =
         std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let mut g = *g;
