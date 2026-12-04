@@ -342,15 +342,17 @@ impl CoverFx {
 }
 
 /// Player-bar cover geometry (app.js:2471 `COVER_PX`, `COVER_CANVAS`, `RING_GAP`,
-/// `RING_W`): a 70 px shape on a 120 px canvas centred on the 72 px slot (style.css:338-348).
-pub const COVER_PX: f32 = 70.0;
+/// `RING_W`): a shape on a 120 px canvas centred on the 72 px slot (style.css:338-348).
+/// Tauri's 70 px shape put the progress ring ~7 px above the 92 px bar, over the side
+/// bar's bottom edge; at 62 px the ring stays inside the bar, hovered too.
+pub const COVER_PX: f32 = 62.0;
 pub const COVER_CANVAS: f32 = 120.0;
 pub const COVER_SLOT: f32 = 72.0;
 const RING_GAP: f32 = 5.0;
 const RING_W: f32 = 2.4;
-/// Hover: the shape grows by 16 % and lifts 4 px (app.js:2523-2525).
-const HOVER_GROW: f32 = 0.16;
-const HOVER_LIFT: f32 = 4.0;
+/// Hover: the shape grows by 8 % and lifts 2 px (Tauri: 16 % and 4 px, which left the bar).
+const HOVER_GROW: f32 = 0.08;
+const HOVER_LIFT: f32 = 2.0;
 /// Drop shadow `#00000048`, blur 10 → 18 and offset 4 → 8 on hover (app.js:2547-2550).
 const SHADOW_ALPHA: f32 = 0x48 as f32 / 255.0;
 /// Right-panel shaped cover: `width: min(100%, 264px)` (nowplaying.css:38).

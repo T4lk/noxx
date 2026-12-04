@@ -118,16 +118,15 @@ impl NoxxApp {
             .child(icon(glyph, glyph_size, fg))
     }
 
-    /// The outlined "noxx" chip at the top left (end-4's distro chip): the mark and the
-    /// name in a 2 px outlined pill; over the icon rail just the mark in a ring.
+    /// The "noxx" chip at the top left (end-4's distro chip): the mark and the name on
+    /// a soft tonal pill; over the icon rail just the mark on a tonal circle.
     fn brand_chip(&self, icons: bool) -> AnyElement {
         let h = 36.0;
         let chip = div()
             .flex_none()
             .h(px(h))
             .rounded(rx(h / 2.0))
-            .border(px(2.0))
-            .border_color(c(TEXT).opacity(0.85))
+            .bg(c(TEXT).opacity(0.08))
             .flex()
             .items_center()
             .justify_center()
@@ -525,16 +524,18 @@ impl NoxxApp {
             col = col.child(self.rail_item(&grp, k, key, label, glyph, route, active == key, icons, cx));
         }
         let rail_cell = self.cell("rail-box");
-        let rail = div()
-            .w(px(lay.rail_w))
+        // The contents lay out at the width the rail is heading to; the card around them
+        // eases to it (noxx-switcher's rail), so growing uncovers the labels and
+        // shrinking slides over them instead of squashing anything.
+        let to = if self.rail_to > 0.0 { self.rail_to } else { lay.rail_w };
+        let inner = div()
+            .w(px(to))
             .flex_none()
             .h_full()
             .relative()
             .flex()
             .flex_col()
-            // Full: the side bar is a glass card like the others (look-noxx.css
-            // `:not(.nx-min) body.docked .rail`); Minimal: it sits on the ground.
-            .when(full, |d| d.bg(c(PANEL)).rounded(rx(TILE_R)).px(px(8.0)).pb(px(8.0)))
+            .when(full, |d| d.px(px(8.0)).pb(px(8.0)))
             .child(probe(&rail_cell))
             .child(pill)
             .child(col);
@@ -577,11 +578,11 @@ impl NoxxApp {
                     }),
                 )
         });
-        let mut rail = rail.children(edge);
+        let mut inner = inner;
         if self.state.read(cx).prefs.rail == RailMode::Wide && !icons {
-            rail = rail.child(self.rail_library(cx));
+            inner = inner.child(self.rail_library(cx));
         } else {
-            rail = rail.child(div().flex_1());
+            inner = inner.child(div().flex_1());
         }
         let settings = div().flex().flex_col().when(icons, |d| d.items_center()).pt(px(6.0)).child(self.rail_item(
             &grp,
@@ -594,7 +595,22 @@ impl NoxxApp {
             icons,
             cx,
         ));
-        rail.child(settings).into_any_element()
+        let inner = inner.child(settings);
+        // Full: the side bar is a glass card like the others (look-noxx.css
+        // `:not(.nx-min) body.docked .rail`); Minimal: it sits on the ground.
+        let card = div()
+            .size_full()
+            .overflow_hidden()
+            .when(full, |d| d.bg(c(PANEL)).rounded(rx(TILE_R)))
+            .child(inner);
+        div()
+            .w(px(lay.rail_w))
+            .flex_none()
+            .h_full()
+            .relative()
+            .child(card)
+            .children(edge)
+            .into_any_element()
     }
 
     /// Double-click on the side bar edge: Your Library <-> the normal rail (Tauri
@@ -705,6 +721,8 @@ impl NoxxApp {
         }
         b = b.child(icon(glyph, 20.0, fg));
         if !icons {
+            // The label fades in as the rail opens up (out at once when it closes: the
+            // icon rail has none).
             b = b.child(
                 div()
                     .flex_1()
@@ -713,7 +731,12 @@ impl NoxxApp {
                     .text_size(tx(14.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(fg)
-                    .child(label),
+                    .child(label)
+                    .with_animation(
+                        SharedString::from(format!("rail-lbl-{key}-{}", self.rail_gen)),
+                        motion::anim(motion::RAIL_MS),
+                        |d, t| d.opacity(((t - 0.35) / 0.65).clamp(0.0, 1.0)),
+                    ),
             );
         }
         b.with_animation(("rail-in", k as u64), stagger(k, 0), |d, t| d.opacity(t)).into_any_element()

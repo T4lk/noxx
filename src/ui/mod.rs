@@ -197,6 +197,14 @@ pub struct NoxxApp {
     pills: motion::Pills,
     /// Switch knobs and other scalar transitions.
     tweens: motion::Tweens,
+    /// The side bar's width easing between its modes (noxx-switcher's rail motion).
+    rail_tw: Option<motion::Tween>,
+    /// Icon mode and rail mode last frame: a change animates the width.
+    rail_prev: Option<(bool, RailMode)>,
+    /// The width the side bar is heading to (its contents lay out at it).
+    rail_to: f32,
+    /// Bumped on a rail mode change (the labels fade back in).
+    rail_gen: u64,
     /// Bumped when the right panel swaps content (lyrics / up next / queue).
     right_gen: u64,
     /// Bumped on a settings tab switch (the pane fades, the page does not).
@@ -338,6 +346,10 @@ impl NoxxApp {
             fades: Fades::default(),
             pills: Default::default(),
             tweens: Default::default(),
+            rail_tw: None,
+            rail_prev: None,
+            rail_to: 0.0,
+            rail_gen: 0,
             right_gen: 0,
             settings_gen: 0,
             next_fold: None,
@@ -1089,6 +1101,37 @@ impl NoxxApp {
             body_h: vh - TOPBAR_H - NOW_H - 12.0 - 10.0,
         }
     }
+
+    /// Eases the side bar's width when it changes mode (icons / normal / Your Library,
+    /// by the edge drag, a double-click, a setting or the window narrowing), like
+    /// noxx-switcher's rail. A drag within Your Library follows the pointer at once.
+    /// The main panel gives or takes the difference, so nothing jumps.
+    fn rail_motion(&mut self, mut lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> Layout {
+        let now = Instant::now();
+        let target = lay.rail_w;
+        let mode = (lay.icons, self.state.read(cx).prefs.rail);
+        let changed = self.rail_prev.is_some_and(|p| p != mode);
+        self.rail_prev = Some(mode);
+        self.rail_to = target;
+        let tw = self.rail_tw.get_or_insert_with(|| motion::Tween::settled(target));
+        if changed {
+            tw.retarget(target, motion::ui_ms(motion::RAIL_MS), now);
+            self.rail_gen = self.rail_gen.wrapping_add(1);
+        } else if tw.target() != target {
+            if tw.at(now).1 {
+                tw.retarget(target, motion::ui_ms(motion::RAIL_MS), now);
+            } else {
+                *tw = motion::Tween::settled(target);
+            }
+        }
+        let (w, moving) = tw.at(now);
+        if moving {
+            motion::request_tick(window, cx);
+        }
+        lay.main_w = (lay.main_w + target - w).max(300.0);
+        lay.rail_w = w;
+        lay
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1133,6 +1176,7 @@ impl Render for NoxxApp {
         }
         self.ambient_begin(window);
         let lay = self.layout(window, cx);
+        let lay = self.rail_motion(lay, window, cx);
 
         let main: AnyElement = match self.route.clone() {
             Route::Home => self.home_view(lay, window, cx),

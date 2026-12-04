@@ -266,14 +266,16 @@ impl NoxxApp {
             motion::request_tick_in(every, window, cx);
         }
         // Exactly over the host (its corners round with the host's): the canvas's clear
-        // outer texels fade the glow out at the edges.
+        // outer texels fade the glow out at the edges. Pinned to the host's edges rather
+        // than sized from `host`, which is last frame's size: while the side bar or the
+        // window resizes it lagged, and its corners and edge showed inside the card.
         Some(
             div()
                 .absolute()
                 .top_0()
                 .left_0()
-                .w(px(hw))
-                .h(px(hh))
+                .right_0()
+                .bottom_0()
                 .child(img(img_).size_full().object_fit(ObjectFit::Fill).opacity(if light { 0.7 } else { 0.9 }).rounded(rx(radius)))
                 .into_any_element(),
         )
@@ -291,7 +293,8 @@ impl NoxxApp {
                 .absolute()
                 .top_0()
                 .left_0()
-                .size_full()
+                .right_0()
+                .bottom_0()
                 .child(img(blur).absolute().top_0().left_0().size_full().rounded(rx(radius)).object_fit(ObjectFit::Fill).opacity(alpha))
                 .child(
                     div()
@@ -637,8 +640,6 @@ impl NoxxApp {
             .pr(px(18.0))
             .rounded(rx(28.0))
             .bg(c(TEXT).opacity(0.08))
-            .border_1()
-            .border_color(ca(SEP))
             .child(shape_badge(("wrap-type-b", pkey), SOFT_BURST, FLOWER, 40.0, accent, type_icon(key), on_acc, 18.0))
             .child(
                 div()

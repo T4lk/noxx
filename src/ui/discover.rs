@@ -358,13 +358,16 @@ impl NoxxApp {
         // The previous cover stays underneath while the new one fades in, so a
         // slide crossfades instead of dipping to dark.
         // Both lie exactly over the card, stretched and rounded like it: the card clips to a
-        // plain rectangle, so a bigger or cropped image would show past its corners.
+        // plain rectangle, so a bigger or cropped image would show past its corners. Pinned
+        // to all four edges: `size_full` here is the card's padded inside, 40 px short, so
+        // the glow stopped short of the right and bottom edges in a flat, unrounded line.
         let prev = self.fx.ambient_prev.clone().filter(|_| ambient_on).map(|amb| {
             div()
                 .absolute()
                 .top_0()
                 .left_0()
-                .size_full()
+                .right_0()
+                .bottom_0()
                 .child(img(amb).size_full().rounded(rx(TILE_R)).object_fit(ObjectFit::Fill).opacity(0.35))
         });
         let ambient = self.wave_ambient(amb_src.as_deref(), window, cx).filter(|_| ambient_on).map(|amb| {
@@ -372,7 +375,8 @@ impl NoxxApp {
                 .absolute()
                 .top_0()
                 .left_0()
-                .size_full()
+                .right_0()
+                .bottom_0()
                 .child(img(amb).size_full().rounded(rx(TILE_R)).object_fit(ObjectFit::Fill))
                 .with_animation(("wave-amb", seq), motion::anim(motion::FADE_MS + 40), |d, t| d.opacity(0.35 * t))
         });
