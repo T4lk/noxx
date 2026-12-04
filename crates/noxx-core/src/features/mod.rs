@@ -16,6 +16,7 @@ pub mod localfiles;
 pub mod lyrics;
 pub mod mixes;
 pub mod updater;
+pub mod wrapped;
 pub mod youtube;
 
 pub type Out = Result<Value, String>;
@@ -33,6 +34,7 @@ pub async fn dispatch(app: &AppHandle, name: &str, args: Value) -> Out {
         "lyrics" => lyrics::handle(app, cmd, args).await,
         "mixes" => mixes::handle(app, cmd, args).await,
         "updater" => updater::handle(app, cmd, args).await,
+        "wrapped" => wrapped::handle(app, cmd, args).await,
         "youtube" => youtube::handle(app, cmd, args).await,
         _ => Err(format!("unknown feature: {module}")),
     }
@@ -44,6 +46,7 @@ pub fn setup(app: &AppHandle, background: bool) {
     crate::logging::line(&app.data_dir, "info", &format!("noxx {} started", crate::logging::VERSION));
     audiocache::setup(app);
     history::setup(app);
+    wrapped::setup(app);
     youtube::setup(app, background);
     if background {
         discord::setup(app);

@@ -292,6 +292,7 @@ impl NoxxApp {
                     }
                     items.extend([
                         Item::act("Your likes", Some(IconName::Heart), Cmd::Go(Route::Library(LibTab::Likes))),
+                        Item::act("Your Wrapped", Some(IconName::Sparkles), Cmd::Go(Route::Wrapped)),
                         Item::act(
                             "Integrations",
                             Some(IconName::Plug),

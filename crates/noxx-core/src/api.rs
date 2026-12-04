@@ -58,6 +58,9 @@ impl Core {
     pub fn history(&self) -> HistoryApi {
         HistoryApi(self.arc())
     }
+    pub fn wrapped(&self) -> WrappedApi {
+        WrappedApi(self.arc())
+    }
     pub fn lyrics(&self) -> LyricsApi {
         LyricsApi(self.arc())
     }
@@ -505,6 +508,30 @@ impl HistoryApi {
     }
     pub async fn counts(&self) -> Result<HashMap<String, usize>> {
         self.0.call_as("history.counts", Value::Null).await
+    }
+}
+
+// ====================================================================== wrapped
+
+pub use crate::features::wrapped::{Bucket as WrappedBucket, Period as WrappedPeriod, Wrapped};
+
+pub struct WrappedApi(Arc<Core>);
+
+impl WrappedApi {
+    /// A play started (goes into the listening log).
+    pub async fn start(&self, track: &Track) -> Result<()> {
+        self.0.call("wrapped.start", json!({ "track": track })).await.map(|_| ())
+    }
+    /// `ms` of the song `id` heard.
+    pub async fn listen(&self, id: &str, ms: u64) -> Result<()> {
+        self.0.call("wrapped.listen", json!({ "id": id, "ms": ms })).await.map(|_| ())
+    }
+    /// The `back`-th period before the current one (0 = this week / month / year).
+    pub async fn summary(&self, period: WrappedPeriod, back: u32) -> Result<Wrapped> {
+        self.0.call_as("wrapped.summary", json!({ "period": period, "back": back })).await
+    }
+    pub async fn clear(&self) -> Result<()> {
+        self.0.call("wrapped.clear", Value::Null).await.map(|_| ())
     }
 }
 

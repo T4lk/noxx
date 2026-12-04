@@ -1260,6 +1260,99 @@ pub fn plural(n: usize, one: &str, many: &str) -> String {
     }
 }
 
+// ------------------------------------------------------------ Wrapped
+
+/// The stretch of listening Wrapped sums up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum WrapPeriod {
+    Week,
+    Month,
+    #[default]
+    Year,
+    All,
+}
+
+/// One Wrapped: a week, month, year or all time of listening.
+#[derive(Clone, Debug, Default)]
+pub struct Wrapped {
+    pub period: WrapPeriod,
+    /// "This week", "March 2026", "2025", "All time".
+    pub title: String,
+    /// First and last day ("YYYY-MM-DD").
+    pub from: String,
+    pub to: String,
+    pub minutes: u64,
+    pub plays: u32,
+    pub skips: u32,
+    pub songs: u32,
+    pub artists: u32,
+    /// Most played first.
+    pub top_songs: Vec<TrackRow>,
+    /// Plays and minutes of each of `top_songs`.
+    pub top_counts: Vec<(u32, u64)>,
+    pub top_artists: Vec<WrapArtist>,
+    /// Name and percent of the minutes.
+    pub genres: Vec<(String, u32)>,
+    pub sources: Vec<(String, u32)>,
+    /// Minutes per day (week, month), month (year) or year (all time).
+    pub timeline: Vec<(String, u64)>,
+    /// Minutes per local hour.
+    pub hours: Vec<u64>,
+    /// Minutes per weekday, Monday first.
+    pub weekdays: Vec<u64>,
+    /// The biggest day ("YYYY-MM-DD") and its minutes.
+    pub top_day: Option<(String, u64)>,
+    pub streak: u32,
+    pub first_song: Option<TrackRow>,
+    /// The song played most in one day: plays, date.
+    pub on_repeat: Option<(TrackRow, u32, String)>,
+    /// Key, name and blurb.
+    pub personality: (String, String, String),
+    pub estimated: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct WrapArtist {
+    pub name: String,
+    pub artist_id: Option<String>,
+    pub artwork: Option<String>,
+    pub minutes: u64,
+    pub plays: u32,
+    pub top_song: String,
+}
+
+/// "2026-03-14" as "March 14" ("March 14, 2025" with `year`).
+pub fn fmt_date(iso: &str, year: bool) -> String {
+    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let mut it = iso.split('-').map(|p| p.parse::<u32>().unwrap_or(0));
+    let (y, m, d) = (it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0));
+    let Some(name) = MONTHS.get((m as usize).wrapping_sub(1)) else { return iso.to_string() };
+    if year { format!("{name} {d}, {y}") } else { format!("{name} {d}") }
+}
+
+/// The hour as people say it: "midnight", "9 am", "noon", "11 pm".
+pub fn fmt_hour(h: usize) -> String {
+    match h {
+        0 => "midnight".into(),
+        12 => "noon".into(),
+        1..12 => format!("{h} am"),
+        _ => format!("{} pm", h - 12),
+    }
+}
+
+/// "12,345".
+pub fn fmt_thousands(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 /// The home greeting by hour (night < 5, morning < 12, afternoon < 18, evening).
 pub fn greeting(hour: u32) -> &'static str {
     match hour {
@@ -1339,6 +1432,15 @@ mod tests {
         assert_eq!(fmt_count(1_234_567), "1.2M");
         assert_eq!(fmt_count(34_500), "34K");
         assert_eq!(fmt_count(812), "812");
+    }
+
+    #[test]
+    fn wrapped_formats() {
+        assert_eq!(fmt_date("2026-03-04", false), "March 4");
+        assert_eq!(fmt_date("2025-12-31", true), "December 31, 2025");
+        assert_eq!(fmt_date("bad", false), "bad");
+        assert_eq!((fmt_hour(0), fmt_hour(9), fmt_hour(12), fmt_hour(23)), ("midnight".into(), "9 am".into(), "noon".into(), "11 pm".into()));
+        assert_eq!((fmt_thousands(7), fmt_thousands(1234), fmt_thousands(1234567)), ("7".into(), "1,234".into(), "1,234,567".into()));
     }
 
     #[test]

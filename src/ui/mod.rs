@@ -29,6 +29,7 @@ pub mod settings;
 mod sound;
 mod tracks;
 pub mod widgets;
+mod wrapped;
 
 use crate::app_state::{AppEvent, AppState, Load, PageKey, ToastKind};
 use crate::assets::INTER_FAMILY;
@@ -87,6 +88,8 @@ pub enum Route {
     ArtistCat(String, ArtCat),
     NowPlaying,
     Settings(SettingsTab),
+    /// noxx Wrapped (the period is picked on the page).
+    Wrapped,
 }
 
 /// The categories an artist page can open in full.
@@ -123,6 +126,8 @@ pub enum ListSrc {
     /// Every upload of an artist (loads more as you scroll).
     ArtistTracks(String),
     JumpBack,
+    /// The top songs of a Wrapped.
+    Wrapped(WrapPeriod, u32),
 }
 
 /// A held slider (settings, volume, seek, EQ).
@@ -246,6 +251,8 @@ pub struct NoxxApp {
     /// Mouse wheel on My Wave: notches not yet turned into a card step (high-resolution
     /// wheels send fractions of a notch).
     pub(crate) wave_wheel_acc: f32,
+    /// The Wrapped page: period, story (wrapped.rs).
+    pub(crate) wrap: wrapped::WrapUi,
     /// Shaped covers, visualizers and their frame clock (covers.rs).
     fx: covers::CoverFx,
     /// Glow orbs, the karaoke visualizer and lyric line motion (ambient.rs).
@@ -366,6 +373,7 @@ impl NoxxApp {
             rebinding: None,
             last_frame: Instant::now(),
             fx: covers::CoverFx::default(),
+            wrap: Default::default(),
             amb: ambient::Ambient::default(),
             settings_tab: SettingsTab::Interface,
             settings_ui: Default::default(),
@@ -446,6 +454,15 @@ impl NoxxApp {
                 "album" => self.go(Route::Album(arg.to_string()), cx),
                 "artist" => self.go(Route::Artist(arg.to_string()), cx),
                 "np" => self.go(Route::NowPlaying, cx),
+                // `wrapped:week`, `wrapped:year/story`, `wrapped:all/story3`.
+                "wrapped" => {
+                    let (period, story) = arg.split_once('/').unwrap_or((arg, ""));
+                    self.wrap.period = wrapped::period_of(period);
+                    self.go(Route::Wrapped, cx);
+                    if let Some(n) = story.strip_prefix("story") {
+                        self.wrap.story = Some(n.parse().unwrap_or(0));
+                    }
+                }
                 "lyrics" => self.set_right(RightMode::Lyrics, cx),
                 "queue" => self.set_right(RightMode::Queue, cx),
                 "tv" => self.set_tv(true, window, cx),
@@ -527,6 +544,7 @@ impl NoxxApp {
             Route::Mix(id) => s.ensure_page(&PageKey::Mix(id.clone()), cx),
             Route::Artist(id) | Route::ArtistCat(id, _) => s.ensure_artist(id, cx),
             Route::Library(LibTab::Likes) | Route::Playlist(_) => s.likes_opened(cx),
+            Route::Wrapped => s.load_wrapped(self.wrap.period, self.wrap.back, cx),
             _ => {}
         });
         cx.notify();
@@ -983,6 +1001,8 @@ impl NoxxApp {
             window.focus(&self.focus, cx);
         } else if self.sound_panel.open && !self.sound_panel.closing {
             self.close_sound_panel(cx);
+        } else if self.wrap.story.is_some() {
+            self.wrap.story = None;
         } else if self.tv {
             self.set_tv(false, window, cx);
         } else if self.search.read(cx).focus_handle(cx).is_focused(window) {
@@ -1122,6 +1142,7 @@ impl Render for NoxxApp {
             Route::ArtistCat(id, cat) => self.artist_cat_view(&id, cat, lay, cx),
             Route::NowPlaying => self.nowplaying_view(lay, dt, window, cx),
             Route::Settings(tab) => self.settings_view(tab, lay, window, cx),
+            Route::Wrapped => self.wrapped_view(lay, window, cx),
         };
         let epoch = self.view_gen;
         let main = div()

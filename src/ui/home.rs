@@ -297,6 +297,9 @@ impl NoxxApp {
         let jump = st.prefs.jump_back;
         let cw = lay.content_w();
         let mut out: Vec<AnyElement> = vec![page_title(greet()).into_any_element()];
+        if let Some(banner) = self.wrapped_banner(_window, cx) {
+            out.push(banner);
+        }
 
         // Quick picks: 3 columns of 54 px tiles.
         let tw = card_w(cw, 3, 10.0);

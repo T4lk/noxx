@@ -1033,6 +1033,10 @@ impl Backend for DemoBackend {
         ok(())
     }
 
+    fn wrapped(&self, period: WrapPeriod, back: u32) -> Fut<Wrapped> {
+        ok(demo_wrapped(&Gen { art: self.art.clone() }, period, back))
+    }
+
     fn play(&self, track: &TrackRow, start_ms: u64) {
         {
             let mut s = self.sim.lock().unwrap();
@@ -1175,6 +1179,109 @@ fn capitalize(s: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+
+/// A made-up Wrapped (the screenshots): bigger the longer the period.
+fn demo_wrapped(g: &Gen, period: WrapPeriod, back: u32) -> Wrapped {
+    let mut r = Rng::new(7 + back as u64 * 31 + period as u64 * 977);
+    let (title, from, to, scale, timeline): (String, &str, &str, u64, Vec<(String, u64)>) = match period {
+        WrapPeriod::Week => (
+            ["This week", "Last week"].get(back as usize).map(|s| s.to_string()).unwrap_or_else(|| "Nov 16–22".into()),
+            "2026-11-30",
+            "2026-12-06",
+            1,
+            ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].iter().map(|d| (d.to_string(), 20 + r.below(140) as u64)).collect(),
+        ),
+        WrapPeriod::Month => (
+            ["This month", "Last month"].get(back as usize).map(|s| s.to_string()).unwrap_or_else(|| "October 2026".into()),
+            "2026-12-01",
+            "2026-12-31",
+            4,
+            (1..=31).map(|d| (d.to_string(), 10 + r.below(160) as u64)).collect(),
+        ),
+        WrapPeriod::Year => (
+            (2026 - back as i32).to_string(),
+            "2026-01-01",
+            "2026-12-31",
+            52,
+            ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+                .iter()
+                .map(|m| (m.to_string(), 900 + r.below(2600) as u64))
+                .collect(),
+        ),
+        WrapPeriod::All => (
+            "All time".into(),
+            "2024-03-02",
+            "2026-12-04",
+            120,
+            [("2024", 9_800u64), ("2025", 21_400), ("2026", 26_120)].iter().map(|(y, m)| (y.to_string(), *m)).collect(),
+        ),
+    };
+    let minutes: u64 = timeline.iter().map(|b| b.1).sum();
+    let top_songs: Vec<TrackRow> = (0..5u64).map(|i| g.track(500 + i * 3, Source::SoundCloud)).collect();
+    let top_counts: Vec<(u32, u64)> = (0..5u32)
+        .map(|i| {
+            let plays = (scale as u32 * (9 - i)).max(3);
+            (plays, plays as u64 * 3)
+        })
+        .collect();
+    let top_artists = (0..5u64)
+        .map(|i| {
+            let t = g.track(700 + i * 11, Source::SoundCloud);
+            WrapArtist {
+                name: ARTISTS[(i as usize * 3) % ARTISTS.len()].to_string(),
+                artist_id: t.artist_id.clone(),
+                artwork: t.artwork.clone(),
+                minutes: minutes * (22 - i * 4) / 100,
+                plays: scale as u32 * (14 - i as u32 * 2),
+                top_song: t.title,
+            }
+        })
+        .collect();
+    let mut hours = vec![0u64; 24];
+    for (h, m) in hours.iter_mut().enumerate() {
+        // Afternoon hum, a late-night peak.
+        let base = match h {
+            0..=2 => 60,
+            3..=7 => 4,
+            8..=12 => 20,
+            13..=19 => 35,
+            _ => 70,
+        };
+        *m = base * scale + r.below(10) as u64 * scale;
+    }
+    let weekdays = (0..7).map(|d| (40 + d * 9 + r.below(30) as u64) * scale).collect();
+    let plays = (minutes / 3) as u32;
+    Wrapped {
+        period,
+        title,
+        from: from.into(),
+        to: to.into(),
+        minutes,
+        plays,
+        skips: plays / 4,
+        songs: plays * 2 / 5,
+        artists: plays / 7,
+        top_songs: top_songs.clone(),
+        top_counts,
+        top_artists,
+        genres: vec![("Electronic".into(), 34), ("Drum & Bass".into(), 21), ("Lo-fi".into(), 14), ("Hip Hop".into(), 9), ("Ambient".into(), 6)],
+        sources: vec![("SoundCloud".into(), 61), ("YouTube Music".into(), 27), ("Your files".into(), 12)],
+        timeline,
+        hours,
+        weekdays,
+        top_day: Some(("2026-11-14".into(), 312.min(minutes))),
+        streak: (scale as u32 * 3).min(212).max(5),
+        first_song: Some(g.track(612, Source::YouTubeMusic)),
+        on_repeat: Some((top_songs[0].clone(), 11, "2026-11-14".into())),
+        personality: (
+            "owl".into(),
+            "The Night Owl".into(),
+            "41% of your listening happened after 10 pm. The best songs come out at night.".into(),
+        ),
+        estimated: false,
+    }
 }
 
 #[cfg(test)]

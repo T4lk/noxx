@@ -39,6 +39,10 @@ pub fn tracks_of<'a>(st: &'a AppState, src: &ListSrc) -> &'a [TrackRow] {
             Some(Load::Ready(a)) => a.tracks.as_slice(),
             _ => &[],
         },
+        ListSrc::Wrapped(p, back) => match st.wrapped.get(&(*p, *back)) {
+            Some(Load::Ready(w)) => w.top_songs.as_slice(),
+            _ => &[],
+        },
     }
 }
 

@@ -56,6 +56,7 @@ pub(crate) struct Slots {
     pub history: std::sync::OnceLock<features::history::Store>,
     pub localfiles: features::localfiles::State,
     pub mixes: features::mixes::State,
+    pub wrapped: std::sync::OnceLock<features::wrapped::Store>,
 }
 
 pub struct Core {

@@ -20,6 +20,8 @@ opener = { version = "0.8", features = ["reveal"] }
 minisign-verify = "0.2"
 base64 = "0.22"
 dirs = "6"
+# local dates for Wrapped (already in the tree)
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

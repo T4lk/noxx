@@ -21,6 +21,8 @@ use std::time::Duration;
 
 /// Position ticks while playing.
 const TICK: Duration = Duration::from_millis(250);
+/// Listening time goes to Wrapped in pieces this long (at most this much is lost on a crash).
+const LISTEN_CHUNK_MS: u64 = 30_000;
 /// The webview player gave up on a stream after 15 s.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 /// Fresh-link retries before a song counts as unplayable (webview: `player.retries >= 2`).
@@ -137,6 +139,8 @@ pub(super) struct Player {
     engine: Option<Arc<Engine>>,
     tx: flume::Sender<BackendEvent>,
     play: Arc<Mutex<Play>>,
+    /// The id of the song whose listening time goes to Wrapped (the one the UI played).
+    listening: Arc<Mutex<Option<String>>>,
 }
 
 impl Player {
@@ -150,6 +154,7 @@ impl Player {
             engine: engine.as_ref().map(|(e, _)| e.clone()),
             tx,
             play: Arc::default(),
+            listening: Arc::default(),
         };
         if let Some((_, events)) = engine {
             p.forward_engine_events(events);
@@ -167,9 +172,21 @@ impl Player {
     }
 
     fn history(&self, t: &Track) {
+        *self.listening.lock().unwrap_or_else(|e| e.into_inner()) = Some(t.id.clone());
         let (c, t) = (self.core.clone(), t.clone());
         self.core.rt.spawn(async move {
             let _ = c.history().add(&t).await;
+            let _ = c.wrapped().start(&t).await;
+        });
+    }
+
+    /// Hands `ms` heard of `id` to Wrapped.
+    fn listened(&self, id: String, ms: u64) {
+        let c = self.core.clone();
+        self.core.rt.spawn(async move {
+            if let Err(e) = c.wrapped().listen(&id, ms).await {
+                log::debug!("wrapped listen: {e:#}");
+            }
         });
     }
 
@@ -557,10 +574,24 @@ impl Player {
         let _ = std::thread::Builder::new()
             .name("noxx-position".into())
             .spawn(move || {
+                // Time heard of one song, handed over every 30 s, on a pause and on a change.
+                let mut heard: Option<(String, u64)> = None;
                 loop {
                     std::thread::sleep(TICK);
-                    if engine.state() != PlayState::Playing {
+                    let playing = engine.state() == PlayState::Playing;
+                    let id = me.listening.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    if let Some((was, ms)) = heard.take() {
+                        if playing && Some(&was) == id.as_ref() && ms < LISTEN_CHUNK_MS {
+                            heard = Some((was, ms));
+                        } else {
+                            me.listened(was, ms);
+                        }
+                    }
+                    if !playing {
                         continue;
+                    }
+                    if let Some(id) = id {
+                        heard.get_or_insert((id, 0)).1 += TICK.as_millis() as u64;
                     }
                     let ms = engine.position().as_millis() as u64;
                     let duration_ms = engine.duration().map(|d| d.as_millis() as u64).unwrap_or(0);

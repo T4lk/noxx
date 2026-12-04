@@ -624,6 +624,57 @@ impl Backend for CoreBackend {
         self.task(async move { c.history().clear().await })
     }
 
+    fn wrapped(&self, period: WrapPeriod, back: u32) -> Fut<Wrapped> {
+        let (c, conv) = (self.core.clone(), self.conv());
+        self.task(async move {
+            use noxx_core::WrappedPeriod as P;
+            let p = match period {
+                WrapPeriod::Week => P::Week,
+                WrapPeriod::Month => P::Month,
+                WrapPeriod::Year => P::Year,
+                WrapPeriod::All => P::All,
+            };
+            let w = c.wrapped().summary(p, back).await?;
+            let one = |t: &Track| conv.rows(std::slice::from_ref(t)).remove(0);
+            Ok(Wrapped {
+                period,
+                title: w.title,
+                from: w.from,
+                to: w.to,
+                minutes: w.minutes,
+                plays: w.plays,
+                skips: w.skips,
+                songs: w.songs,
+                artists: w.artists,
+                top_songs: w.top_songs.iter().map(|s| one(&s.track)).collect(),
+                top_counts: w.top_songs.iter().map(|s| (s.plays, s.minutes)).collect(),
+                top_artists: w
+                    .top_artists
+                    .into_iter()
+                    .map(|a| WrapArtist {
+                        name: a.name,
+                        artist_id: opt(&a.artist_id),
+                        artwork: opt(&a.artwork).map(|u| big_art(&u)),
+                        minutes: a.minutes,
+                        plays: a.plays,
+                        top_song: a.top_song,
+                    })
+                    .collect(),
+                genres: w.genres.into_iter().map(|s| (s.name, s.pct)).collect(),
+                sources: w.sources.into_iter().map(|s| (s.name, s.pct)).collect(),
+                timeline: w.timeline.into_iter().map(|b| (b.label, b.minutes)).collect(),
+                hours: w.hours,
+                weekdays: w.weekdays,
+                top_day: w.top_day.map(|d| (d.date, d.minutes)),
+                streak: w.streak,
+                first_song: w.first_song.as_ref().map(one),
+                on_repeat: w.on_repeat.map(|r| (one(&r.track), r.plays, r.date)),
+                personality: (w.personality.key, w.personality.name, w.personality.blurb),
+                estimated: w.estimated,
+            })
+        })
+    }
+
     // ---- engine
 
     fn play(&self, track: &TrackRow, start_ms: u64) {

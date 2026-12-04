@@ -263,6 +263,11 @@ impl NoxxApp {
         let tabs = self.lib_tabs(LibTab::History, cx);
         let mut actions = self.play_buttons("hist", ListSrc::History, cx);
         actions.push(
+            self.button("hist-wrapped", Some(IconName::Sparkles), Some("Wrapped".into()), Kind::Raised, 34.0, cx)
+                .on_click(cx.listener(|this, _, _, cx| this.go(Route::Wrapped, cx)))
+                .into_any_element(),
+        );
+        actions.push(
             self.button("hist-clear", Some(IconName::Trash), Some("Clear history".into()), Kind::Raised, 34.0, cx)
                 .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.clear_history(cx))))
                 .into_any_element(),

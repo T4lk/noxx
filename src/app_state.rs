@@ -112,6 +112,10 @@ pub trait Backend: 'static {
     fn download(&self, tracks: Vec<TrackRow>) -> Fut<()>;
     fn follow(&self, artist_id: String, on: bool) -> Fut<bool>;
     fn clear_history(&self) -> Fut<()>;
+    /// Wrapped for the `back`-th period before the current one (0 = this week / month / year).
+    fn wrapped(&self, _period: WrapPeriod, _back: u32) -> Fut<Wrapped> {
+        Box::pin(async { Err(anyhow::anyhow!("Wrapped isn't available")) })
+    }
 
     // ---- engine
     fn play(&self, track: &TrackRow, start_ms: u64);
@@ -249,6 +253,8 @@ pub struct AppState {
     pub search_source: Source,
     pub recent_searches: Vec<String>,
     pub pages: HashMap<PageKey, Load<PlaylistPage>>,
+    /// Wrapped by period and how many periods back.
+    pub wrapped: HashMap<(WrapPeriod, u32), Load<Wrapped>>,
     pub artists: HashMap<String, Load<ArtistPage>>,
     pub lyrics: HashMap<String, Load<Lyrics>>,
     /// Lyrics translations by "track key|language", one entry per lyrics line.
@@ -310,6 +316,7 @@ impl AppState {
             search_source: Source::SoundCloud,
             recent_searches,
             pages: HashMap::new(),
+            wrapped: HashMap::new(),
             artists: HashMap::new(),
             lyrics: HashMap::new(),
             translations: HashMap::new(),
@@ -611,6 +618,28 @@ impl AppState {
                     Err(e) => Load::Failed(format!("{e:#}")),
                 },
             );
+            cx.notify();
+        });
+    }
+
+    /// Loads a Wrapped. Shown ones stay up while a fresh one loads (listening changes them).
+    pub fn load_wrapped(&mut self, period: WrapPeriod, back: u32, cx: &mut Context<Self>) {
+        let key = (period, back);
+        if !matches!(self.wrapped.get(&key), Some(Load::Ready(_))) {
+            self.wrapped.insert(key, Load::Loading);
+        }
+        let f = self.backend.wrapped(period, back);
+        self.run_or(f, cx, move |s, r, cx| {
+            match r {
+                Ok(w) => {
+                    s.wrapped.insert(key, Load::Ready(w));
+                }
+                Err(e) => {
+                    if !matches!(s.wrapped.get(&key), Some(Load::Ready(_))) {
+                        s.wrapped.insert(key, Load::Failed(format!("{e:#}")));
+                    }
+                }
+            }
             cx.notify();
         });
     }

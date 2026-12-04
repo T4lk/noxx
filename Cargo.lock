@@ -4809,6 +4809,7 @@ name = "noxx"
 version = "0.2.1"
 dependencies = [
  "anyhow",
+ "chrono",
  "env_logger",
  "flume",
  "futures",
@@ -4861,6 +4862,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "chrono",
  "dirs 6.0.0",
  "discord-rich-presence",
  "futures",
