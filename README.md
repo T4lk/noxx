@@ -18,39 +18,23 @@
   <img src="docs/screenshot.png" width="100%" alt="noxx home with trending songs, and the playing song over its blurred cover with the queue in the right panel">
 </p>
 
-## noxx 0.4: search everywhere, a resizable mini player
-
-noxx 0.4.0 brings back searching your Likes and adds the same search to History, My files, Downloads and Playlists. The mini player can now be resized from any edge, remembers its size and place, and changes its layout as it grows. SoundCloud stays signed in by renewing its own login (sign in once more with the new bookmark), playback has more headroom against micro-stutters, and noxx keeps a log and crash reports (Settings, Storage, Logs).
-
-## noxx 0.3: the Expressive look and noxx Wrapped
-
-noxx 0.3.0 redesigns the whole app in an Expressive style: shape badges, gauges, pill controls and rounded tiles across Home, Discover, Search, Library and detail pages, Now playing and lyrics, the right panel, the playbar and Settings. **noxx Wrapped** recaps your listening for the week, month, year or all time, with a story mode and a banner on Home in December.
-
-0.3.1 lets you resize the right panel by dragging its left edge (double-click resets it). Side panels slide smoothly while you resize them, Home no longer bounces, and the side bar and playbar corners are fixed.
-
-## Native since 0.2.0
-
-noxx 0.2.0 was a full rewrite. The app is native Rust drawn with [GPUI](https://www.gpui.rs) (GPU-rendered, no web view, no WebView2), so it starts fast, uses little memory and stays smooth. It uses the same data folder as before, so your library and sign-ins carry over, and existing installs update in place through the built-in updater.
-
-The earlier Tauri (web UI) version is archived on the [`tauri-legacy`](https://github.com/T4lk/noxx/tree/tauri-legacy) branch and the [`tauri-final`](https://github.com/T4lk/noxx/releases/tag/tauri-final) tag. Android stays on that version.
-
 ## Features
 
 | | |
 | --- | --- |
 | **Sources** | SoundCloud, YouTube and YouTube Music, one search bar with a source switch |
-| **Likes** | noxx, SoundCloud and Spotify likes in one list, no duplicates |
+| **Likes** | noxx, SoundCloud and Spotify likes in one list, no duplicates; search in Likes, History, Playlists, Downloads and your files |
 | **Radio & My Wave** | endless radio from any song; My Wave picks for you |
 | **Imports** | paste a Spotify, Apple Music, SoundCloud or YouTube playlist link |
 | **Lyrics** | synced, karaoke highlighting, full screen, translation, offset nudge |
 | **Sound** | 10-band EQ, enhancer, speed & pitch, reverb / echo, crossfade, sleep timer |
 | **Look** | Expressive shapes, gauges and pills; black and white by default; accents, album glow, mesh gradient, themes |
 | **Wrapped** | week, month, year and all-time listening recaps with a story mode |
-| **Mini player** | always-on-top, spinning record, progress ring, visualizer |
+| **Mini player** | always-on-top, resizable from any edge, spinning record, progress ring, visualizer |
 | **Offline** | play cache, background downloads of likes, your own music folders |
 | **Desktop** | rebindable and global hotkeys, media keys, tray, Discord presence |
 
-Every animation is under 200 ms, and your queue, song and window come back after a restart.
+Every animation is under 200 ms, and your queue, song and window come back after a restart. noxx is native Rust drawn with [GPUI](https://www.gpui.rs) (no web view). What changed in each version is on the [releases page](https://github.com/T4lk/noxx/releases); the old Tauri version is archived on the [`tauri-legacy`](https://github.com/T4lk/noxx/tree/tauri-legacy) branch.
 
 ## Screenshots
 
