@@ -18,9 +18,15 @@
   <img src="docs/screenshot.png" width="100%" alt="noxx home with trending songs, and the playing song over its blurred cover with the queue in the right panel">
 </p>
 
-## noxx 0.2.0: now native
+## noxx 0.3: the Expressive look and noxx Wrapped
 
-noxx 0.2.0 is a full rewrite. The app is now native Rust drawn with [GPUI](https://www.gpui.rs) (GPU-rendered, no web view, no WebView2), so it starts fast, uses little memory and stays smooth. It uses the same data folder as before, so your library and sign-ins carry over, and existing installs update in place through the built-in updater.
+noxx 0.3.0 redesigns the whole app in an Expressive style: shape badges, gauges, pill controls and rounded tiles across Home, Discover, Search, Library and detail pages, Now playing and lyrics, the right panel, the playbar and Settings. **noxx Wrapped** recaps your listening for the week, month, year or all time, with a story mode and a banner on Home in December.
+
+0.3.1 lets you resize the right panel by dragging its left edge (double-click resets it). Side panels slide smoothly while you resize them, Home no longer bounces, and the side bar and playbar corners are fixed.
+
+## Native since 0.2.0
+
+noxx 0.2.0 was a full rewrite. The app is native Rust drawn with [GPUI](https://www.gpui.rs) (GPU-rendered, no web view, no WebView2), so it starts fast, uses little memory and stays smooth. It uses the same data folder as before, so your library and sign-ins carry over, and existing installs update in place through the built-in updater.
 
 The earlier Tauri (web UI) version is archived on the [`tauri-legacy`](https://github.com/T4lk/noxx/tree/tauri-legacy) branch and the [`tauri-final`](https://github.com/T4lk/noxx/releases/tag/tauri-final) tag. Android stays on that version.
 
@@ -34,7 +40,8 @@ The earlier Tauri (web UI) version is archived on the [`tauri-legacy`](https://g
 | **Imports** | paste a Spotify, Apple Music, SoundCloud or YouTube playlist link |
 | **Lyrics** | synced, karaoke highlighting, full screen, translation, offset nudge |
 | **Sound** | 10-band EQ, enhancer, speed & pitch, reverb / echo, crossfade, sleep timer |
-| **Look** | black and white by default; accents, album glow, mesh gradient, glass cards, themes |
+| **Look** | Expressive shapes, gauges and pills; black and white by default; accents, album glow, mesh gradient, themes |
+| **Wrapped** | week, month, year and all-time listening recaps with a story mode |
 | **Mini player** | always-on-top, spinning record, progress ring, visualizer |
 | **Offline** | play cache, background downloads of likes, your own music folders |
 | **Desktop** | rebindable and global hotkeys, media keys, tray, Discord presence |
