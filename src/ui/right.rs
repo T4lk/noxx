@@ -1,16 +1,21 @@
 //! The right panel: now playing (cover over its blurred banner, title,
 //! "Up next"), lyrics, or the whole queue (drag to reorder, remove, menu).
+//! Expressive look: a pill switch on top, sections as tiles with a turning
+//! shape badge, rows as round hover pills that rise in when they appear.
 
-use super::widgets::{DragGhost, cover, scrollbar, tiny};
+use super::expressive::{CLOVER_4, COOKIE_9, COOKIE_12, FLOWER, SUNNY, TILE_R, enter, shape_badge};
+use super::widgets::{DragGhost, cover, scrollbar};
 use super::{Cmd, Layout, NoxxApp, RightMode};
 use crate::assets::icon;
-use crate::model::TrackRow;
+use crate::model::{TrackRow, fmt_total};
 use crate::theme::*;
 #[allow(unused_imports)]
 use crate::theme::{px, rx, tx};
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// Drag payload for queue rows: the index into "upcoming".
 #[derive(Clone)]
@@ -18,6 +23,13 @@ pub struct QueueDrag {
     pub ix: usize,
     pub track: TrackRow,
 }
+
+/// Queue rows: height, cover side and the hover pill's radius.
+const ROW_H: f32 = 54.0;
+const ROW_COVER: f32 = 40.0;
+const ROW_R: f32 = 16.0;
+/// The header's round mode buttons.
+const TAB: f32 = 34.0;
 
 /// The right panel's content swap (lyrics ↔ up next ↔ queue): a short fade
 /// and rise, replayed when `epoch` changes.
@@ -28,33 +40,102 @@ fn swap_in(d: Div, epoch: u64) -> AnyElement {
     .into_any_element()
 }
 
+/// A tonal tile (a section of the panel): see-through enough for the banner.
+fn tile_bg() -> Div {
+    div().rounded(rx(TILE_R)).bg(c(TEXT).opacity(0.045))
+}
+
+/// A tile's head: the shape badge, a light title and a caption.
+fn tile_head(badge: AnyElement, title: &str, sub: String) -> Div {
+    div()
+        .min_w_0()
+        .flex_1()
+        .flex()
+        .items_center()
+        .gap(px(12.0))
+        .child(badge)
+        .child(
+            div()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(div().text_size(tx(17.0)).line_height(tx(21.0)).text_color(c(TEXT)).child(title.to_string()))
+                .when(!sub.is_empty(), |d| d.child(div().truncate().text_size(tx(12.0)).text_color(c(DIM)).child(sub))),
+        )
+}
+
+/// "12 songs · 48 min" for a list.
+fn caption(rows: &[TrackRow], more: bool) -> String {
+    let n = rows.len();
+    if n == 0 {
+        return "Nothing queued".into();
+    }
+    let ms: u64 = rows.iter().map(|t| t.duration_ms).sum();
+    let plus = if more { "+" } else { "" };
+    let songs = if n == 1 { "1 song".to_string() } else { format!("{n}{plus} songs") };
+    if ms >= 60_000 { format!("{songs} · {}{plus}", fmt_total(ms)) } else { songs }
+}
+
+/// Entrance ids for a list's rows: stable per song (its key and how many
+/// times it came before), so a row only rises in when it is new to the list
+/// and a reorder or the next song never replays the others.
+fn row_ids(prefix: u64, rows: &[TrackRow]) -> Vec<u64> {
+    let mut seen: HashMap<&str, u64> = HashMap::new();
+    rows.iter()
+        .map(|t| {
+            let n = seen.entry(t.key.as_str()).or_insert(0);
+            let mut h = DefaultHasher::new();
+            (prefix, t.key.as_str(), *n).hash(&mut h);
+            *n += 1;
+            h.finish()
+        })
+        .collect()
+}
+
 impl NoxxApp {
-    /// One upcoming song (44 px): drag to reorder, click to play, × to remove.
+    /// A fully round icon button: tonal at rest, accent-filled when `on`.
+    fn round_btn(&mut self, key: &str, glyph: IconName, size: f32, tonal: bool, on: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let hovered = self.is_hover(key);
+        let (rest, hover, press, fg) = if on {
+            (c(ACCENT), c(ACCENT_HOVER), c(ACCENT_PRESS), c(ON_ACCENT))
+        } else {
+            let rest = if tonal { c(TEXT).opacity(0.07) } else { c(TEXT).opacity(0.0) };
+            (rest, c(TEXT).opacity(0.13), c(TEXT).opacity(0.19), if hovered { c(TEXT) } else { c(DIM) })
+        };
+        self.surface(key.to_string(), rest, hover, press, size / 2.0, cx)
+            .size(px(size))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .child(icon(glyph, (size * 0.44).round(), fg))
+    }
+
+    /// One upcoming song: drag to reorder, click to play, × to remove; a
+    /// round pill on hover.
     pub fn queue_row(&mut self, t: &TrackRow, ix: usize, removable: bool, cx: &mut Context<Self>) -> AnyElement {
         let tm = t.clone();
         let drag = QueueDrag { ix, track: t.clone() };
         let group: SharedString = "q-row".into();
         let x_btn = removable.then(|| {
-            self.surface(format!("q-x-{ix}"), c(HOVER).opacity(0.0), c(HOVER), c(HIGHEST), 7.0, cx)
-                .size(px(26.0))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(IconName::X, 14.0, c(DIM)))
+            self.round_btn(&format!("q-x-{ix}"), IconName::X, 28.0, false, false, cx)
+                .tooltip(super::widgets::tip("Remove from queue"))
                 .on_click(cx.listener(move |this, _, w, cx| {
                     cx.stop_propagation();
                     this.run(Cmd::RemoveUpcoming(ix), w, cx)
                 }))
         });
-        self.surface(format!("q-{ix}"), c(RAISED).opacity(0.0), c(RAISED), c(HIGHEST), 9.0, cx)
+        let clear = c(TEXT).opacity(0.0);
+        self.surface(format!("q-{ix}"), clear, c(TEXT).opacity(0.07), c(TEXT).opacity(0.12), ROW_R, cx)
             .group(group.clone())
-            .h(px(46.0))
+            .h(px(ROW_H))
             .w_full()
-            .px(px(6.0))
+            .pl(px(7.0))
+            .pr(px(6.0))
             .flex()
             .items_center()
-            .gap(px(10.0))
+            .gap(px(12.0))
             .cursor_pointer()
             .on_drag(drag, |d: &QueueDrag, _offset, _w, cx| {
                 cx.new(|_| DragGhost {
@@ -63,7 +144,7 @@ impl NoxxApp {
                     artwork: d.track.artwork.clone(),
                 })
             })
-            .drag_over::<QueueDrag>(|s, _, _, _| s.bg(c(HOVER)))
+            .drag_over::<QueueDrag>(|s, _, _, _| s.bg(c(ACCENT).opacity(0.14)))
             .on_drop(cx.listener(move |this, d: &QueueDrag, _, cx| {
                 let from = d.ix;
                 this.state.update(cx, |s, cx| s.move_upcoming(from, ix, cx));
@@ -73,16 +154,19 @@ impl NoxxApp {
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.open_track_menu(&tm, Some(ix), ev.position, cx)),
             )
-            .child(cover(t.artwork.as_deref(), 34.0, 6.0))
+            .child(cover(t.artwork.as_deref(), ROW_COVER, 12.0))
             .child(
                 div()
                     .min_w_0()
                     .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
                     .child(
                         div()
                             .truncate()
                             .text_size(tx(14.0))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::MEDIUM)
                             .child(t.title.clone()),
                     )
                     .child(
@@ -94,15 +178,76 @@ impl NoxxApp {
                     ),
             )
             .when_some(x_btn, |d, x| {
-                d.child(div().invisible().group_hover(group.clone(), |s| s.visible()).child(x))
-                .child(
+                // Only on hover, so titles get the whole width otherwise.
+                d.child(
                     div()
-                        .invisible()
-                        .group_hover(group, |s| s.visible())
+                        .hidden()
+                        .group_hover(group, |s| s.flex())
+                        .flex_none()
+                        .items_center()
+                        .gap(px(2.0))
+                        .child(x)
                         .child(icon(IconName::GripVertical, 14.0, c(MUTE))),
                 )
             })
             .into_any_element()
+    }
+
+    /// The song playing now as a queue row: a tonal accent pill.
+    fn playing_row(&mut self, t: &TrackRow, cx: &mut Context<Self>) -> AnyElement {
+        let tm = t.clone();
+        let playing = self.state.read(cx).player.playing;
+        div()
+            .id("q-cur")
+            .h(px(ROW_H + 6.0))
+            .w_full()
+            .pl(px(10.0))
+            .pr(px(14.0))
+            .rounded(rx((ROW_H + 6.0) / 2.0))
+            .bg(c(ACCENT).opacity(0.16))
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.open_track_menu(&tm, None, ev.position, cx)),
+            )
+            .child(cover(t.artwork.as_deref(), ROW_COVER, ROW_COVER / 2.0))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .child(div().truncate().text_size(tx(14.0)).font_weight(FontWeight::MEDIUM).child(t.title.clone()))
+                    .child(div().flex().child(self.artist_link("q-cur-a", t, cx).text_size(tx(12.0)).text_color(c(DIM)))),
+            )
+            .child(icon(if playing { IconName::AudioLines } else { IconName::Pause }, 16.0, c(ACCENT)))
+            .into_any_element()
+    }
+
+    /// Like and the song menu, as round tonal buttons.
+    fn np_like(&mut self, key: &str, t: &TrackRow, size: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+        let liked = self.state.read(cx).is_liked(&t.key);
+        let tl = t.clone();
+        self.round_btn(key, IconName::Heart, size, true, liked, cx)
+            .tooltip(super::widgets::tip(if liked { "Remove from likes" } else { "Add to likes" }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                let t = tl.clone();
+                this.state.update(cx, |s, cx| s.toggle_like(&t, cx))
+            }))
+    }
+
+    fn np_more(&mut self, key: &str, t: &TrackRow, size: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+        let tm = t.clone();
+        self.round_btn(key, IconName::Ellipsis, size, true, false, cx)
+            .tooltip(super::widgets::tip("More"))
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.open_track_menu(&tm, None, ev.position(), cx)
+            }))
     }
 
     /// Cover + title + artist, centred (the panel's now-playing head).
@@ -110,33 +255,35 @@ impl NoxxApp {
         let st = self.state.read(cx);
         let cur = st.player.current.clone();
         let Some(t) = cur else {
-            return div()
+            return tile_bg()
                 .w_full()
-                .h(px(inner_w))
-                .rounded(rx(12.0))
-                .bg(c(RAISED))
+                .h(px(if small { 96.0 } else { inner_w }))
                 .flex()
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(8.0))
-                .child(icon(IconName::Music, 36.0, c(MUTE)))
-                .child(div().text_size(tx(13.5)).text_color(c(DIM)).child("Nothing playing"))
+                .gap(px(14.0))
+                .child(shape_badge("rp-empty-badge", COOKIE_12, FLOWER, if small { 44.0 } else { 72.0 }, c(TEXT).opacity(0.1), IconName::Music, c(DIM), if small { 20.0 } else { 30.0 }))
+                .child(div().text_size(tx(15.0)).text_color(c(DIM)).child("Nothing playing"))
                 .into_any_element();
         };
         if small {
-            return div()
+            let like = self.np_like("rp-like-s", &t, 36.0, cx);
+            return tile_bg()
+                .p(px(8.0))
+                .pr(px(10.0))
                 .flex()
                 .items_center()
                 .gap(px(12.0))
-                .child(div().relative().child(cover(t.artwork.as_deref(), 52.0, 9.0)).child(super::widgets::probe(&self.cell("rp-cover"))))
+                .child(div().relative().child(cover(t.artwork.as_deref(), 52.0, 16.0)).child(super::widgets::probe(&self.cell("rp-cover"))))
                 .child(
                     div()
                         .min_w_0()
                         .flex_1()
-                        .child(div().flex().child(self.title_link("rp-title-s", &t, cx).text_size(tx(15.5)).font_weight(FontWeight::EXTRA_BOLD)))
+                        .child(div().flex().child(self.title_link("rp-title-s", &t, cx).text_size(tx(16.0)).font_weight(FontWeight::MEDIUM)))
                         .child(div().flex().child(self.artist_link("rp-artist-s", &t, cx).text_size(tx(13.0)).text_color(c(DIM)))),
                 )
+                .child(like)
                 .into_any_element();
         }
         let shaped = st.prefs.np_cover == crate::model::NpCover::Shaped;
@@ -145,40 +292,74 @@ impl NoxxApp {
             .flatten()
             .collect::<Vec<_>>()
             .join(" · ");
+        let like = self.np_like("rp-like", &t, 38.0, cx);
+        let more = self.np_more("rp-more", &t, 38.0, cx);
+        const ART_R: f32 = 28.0;
         div()
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(4.0))
             .child(
                 div()
                     .id("rp-cover")
                     .relative()
                     .child(super::widgets::probe(&self.cell("rp-cover")))
                     .cursor_pointer()
-                    .when(!shaped, |d| d.rounded(rx(12.0)).shadow(super::widgets::soft_shadow()))
+                    .when(!shaped, |d| d.rounded(rx(ART_R)).shadow(super::widgets::soft_shadow()))
                     .child(if shaped {
                         self.np_cover("rp", t.artwork.as_deref(), inner_w.min(super::covers::NP_COVER_MAX), window, cx)
                     } else {
-                        cover(t.artwork.as_deref(), inner_w, 12.0)
+                        cover(t.artwork.as_deref(), inner_w, ART_R)
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_now_playing(cx))),
             )
             .child(
-                div().mt(px(14.0)).w_full().flex().justify_center().child(
-                    self.title_link("rp-title", &t, cx)
-                        .text_size(tx(19.0))
-                        .font_weight(FontWeight::EXTRA_BOLD),
-                ),
-            )
-            .child(
                 div()
+                    .mt(px(16.0))
                     .w_full()
                     .flex()
-                    .justify_center()
-                    .child(self.artist_link("rp-artist", &t, cx).text_size(tx(13.5)).text_color(c(DIM))),
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(like)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .child(
+                                div().max_w_full().flex().justify_center().child(
+                                    self.title_link("rp-title", &t, cx)
+                                        .text_size(tx(20.0))
+                                        .line_height(tx(27.0))
+                                        .font_weight(FontWeight::MEDIUM),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .max_w_full()
+                                    .flex()
+                                    .justify_center()
+                                    .child(self.artist_link("rp-artist", &t, cx).text_size(tx(14.0)).text_color(c(DIM))),
+                            ),
+                    )
+                    .child(more),
             )
-            .child(div().w_full().truncate().text_center().text_size(tx(11.5)).text_color(c(MUTE)).child(info))
+            .when(!info.is_empty(), |d| {
+                d.child(
+                    div()
+                        .mt(px(8.0))
+                        .max_w_full()
+                        .h(px(22.0))
+                        .px(px(10.0))
+                        .rounded(rx(11.0))
+                        .bg(c(TEXT).opacity(0.06))
+                        .flex()
+                        .items_center()
+                        .child(div().truncate().text_size(tx(11.5)).text_color(c(DIM)).child(info)),
+                )
+            })
             .into_any_element()
     }
 
@@ -253,143 +434,33 @@ impl NoxxApp {
         } else {
             None
         };
+        let tabs = self.rp_tabs(cx);
         let body: AnyElement = match mode {
             RightMode::NowPlaying => {
-                let tabs = self.rp_tabs(cx);
                 let head = self.np_head(inner, false, window, cx);
-                let (show_next, folded) = {
-                    let p = &self.state.read(cx).prefs;
-                    (p.np_show_next, p.np_next_folded)
-                };
-                // Fold / unfold: the list fades and slides (≤150 ms); folding keeps
-                // it on screen while it fades out.
-                let now = std::time::Instant::now();
-                let mut changed = false;
-                let fold_gen = match self.next_fold {
-                    Some((f, _, g)) if f == folded => g,
-                    Some((_, _, g)) => {
-                        self.next_fold = Some((folded, now, g + 1));
-                        changed = true;
-                        g + 1
-                    }
-                    None => {
-                        self.next_fold = Some((folded, now - std::time::Duration::from_secs(1), 0));
-                        0
-                    }
-                };
-                let fold_ms = crate::motion::ui_ms(150);
-                let since = self.next_fold.map(|(_, at, _)| now.saturating_duration_since(at)).unwrap_or_default();
-                let leaving = folded && (since.as_millis() as u64) < fold_ms;
-                if leaving && changed {
-                    // One repaint once the fade is over takes the list away.
-                    let left = std::time::Duration::from_millis(fold_ms + 5);
-                    cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(left).await;
-                        let _ = this.update(cx, |_, cx| cx.notify());
-                    })
-                    .detach();
-                }
-                let list_on = !folded || leaving;
-                let up = if show_next && list_on { self.state.read(cx).player.upcoming(30) } else { Vec::new() };
-                let rows: Vec<AnyElement> = up.iter().enumerate().map(|(i, t)| self.queue_row(t, i, false, cx)).collect();
-                let empty = rows.is_empty();
-                // nowplaying.js: click the heading to fold "Up next" (remembered);
-                // the chevron turns in 150 ms.
-                let fold_head = self
-                    .surface("rp-next-fold", c(PANEL).opacity(0.0), c(HOVER), c(HIGHEST), 6.0, cx)
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .px(px(6.0))
-                    .py(px(2.0))
-                    .cursor_pointer()
-                    .tooltip(super::widgets::tip("Fold or unfold up next"))
-                    .on_click(cx.listener(|this, _, w, cx| {
-                        this.run(Cmd::Prefs(std::rc::Rc::new(|p| p.np_next_folded = !p.np_next_folded)), w, cx)
-                    }))
-                    .child(div().text_size(tx(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(c(MUTE)).child("Up next"))
-                    .child(
-                        icon(IconName::ChevronDown, 12.0, c(MUTE)).with_animation(
-                            ("rp-next-chev", folded as u64),
-                            crate::motion::anim(150),
-                            move |s, t| {
-                                // Unfolded points down; folded turns a quarter to the right-pointing chevron.
-                                let k = if folded { t } else { 1.0 - t };
-                                s.with_transformation(Transformation::rotate(radians(-std::f32::consts::FRAC_PI_2 * k)))
-                            },
-                        ),
-                    );
-                let mut col = div().flex_1().min_h_0().flex().flex_col().gap(px(14.0)).child(head);
-                if show_next {
-                    col = col.child(div().flex().child(fold_head));
-                    if list_on {
-                        let list = div()
-                                .flex_1()
-                                .min_h_0()
-                                .relative()
-                                .child(
-                                    div()
-                                        .id("upnext")
-                                        .size_full()
-                                        .overflow_y_scroll()
-                                        .track_scroll(&self.right_scroll)
-                                        .children(rows)
-                                        .when(empty, |d| d.child(div().px(px(6.0)).text_size(tx(13.0)).text_color(c(MUTE)).child("Nothing queued"))),
-                                )
-                                .child(scrollbar(&self.right_scroll));
-                        let list = if leaving {
-                            list.with_animation(("rp-next-out", fold_gen), crate::motion::anim(fold_ms), |d, t| {
-                                d.opacity(1.0 - t).mt(px(-6.0 * t))
-                            })
-                            .into_any_element()
-                        } else {
-                            list.with_animation(("rp-next-in", fold_gen), crate::motion::anim(150), |d, t| {
-                                d.opacity(t).mt(px(-6.0 * (1.0 - t)))
-                            })
-                            .into_any_element()
-                        };
-                        col = col.child(list);
-                    }
-                }
-                let epoch = self.right_gen;
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .p(px(12.0))
-                    .gap(px(14.0))
-                    .child(tabs)
-                    .child(swap_in(col, epoch))
-                    .into_any_element()
+                let next = self.up_next_tile(cx);
+                let col = div().flex_1().min_h_0().flex().flex_col().gap(px(14.0)).child(head).children(next);
+                swap_in(col, self.right_gen)
             }
             RightMode::Lyrics => {
-                let tabs = self.rp_tabs(cx);
                 let head = self.np_head(inner, true, window, cx);
                 let lyrics = self.lyrics_panel(super::lyrics_view::LyricsSize::Panel, dt, window, cx);
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .p(px(12.0))
-                    .gap(px(10.0))
-                    .child(tabs)
-                    .child(swap_in(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(10.0))
-                            .child(head)
-                            .child(self.lyrics_bar(cx))
-                            .child(div().flex_1().min_h_0().child(lyrics)),
-                        self.right_gen,
-                    ))
-                    .into_any_element()
+                swap_in(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .child(head)
+                        .child(self.lyrics_bar(cx))
+                        .child(div().flex_1().min_h_0().child(lyrics)),
+                    self.right_gen,
+                )
             }
             RightMode::Queue => {
                 let q = self.queue_panel(cx);
-                swap_in(div().size_full().child(q), self.right_gen)
+                swap_in(div().flex_1().min_h_0().flex().flex_col().child(q), self.right_gen)
             }
         };
         div()
@@ -404,21 +475,161 @@ impl NoxxApp {
             .child(super::widgets::probe(&host))
             .children(bg)
             .children(orbs)
-            .child(body)
+            .child(
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .p(px(12.0))
+                    .gap(px(14.0))
+                    .child(tabs)
+                    .child(body),
+            )
             .into_any_element()
     }
 
-    /// The panel toolbar's tabs (lyrics.js `.ly-tabs`): Lyrics | Up next, plus
-    /// the queue and full-screen lyrics.
+    /// "Up next" under the cover: a tile whose head (badge, count, total time)
+    /// folds the list away; `None` when the pref hides it.
+    fn up_next_tile(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (show_next, folded) = {
+            let p = &self.state.read(cx).prefs;
+            (p.np_show_next, p.np_next_folded)
+        };
+        if !show_next {
+            return None;
+        }
+        // Fold / unfold: the list fades and slides (≤150 ms); folding keeps
+        // it on screen while it fades out.
+        let now = std::time::Instant::now();
+        let mut changed = false;
+        let fold_gen = match self.next_fold {
+            Some((f, _, g)) if f == folded => g,
+            Some((_, _, g)) => {
+                self.next_fold = Some((folded, now, g + 1));
+                changed = true;
+                g + 1
+            }
+            None => {
+                self.next_fold = Some((folded, now - std::time::Duration::from_secs(1), 0));
+                0
+            }
+        };
+        let fold_ms = crate::motion::ui_ms(150);
+        let since = self.next_fold.map(|(_, at, _)| now.saturating_duration_since(at)).unwrap_or_default();
+        let leaving = folded && (since.as_millis() as u64) < fold_ms;
+        if leaving && changed {
+            // One repaint once the fade is over takes the list away.
+            let left = std::time::Duration::from_millis(fold_ms + 5);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(left).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
+        let list_on = !folded || leaving;
+        let (up, more) = {
+            let p = &self.state.read(cx).player;
+            (p.upcoming(30), p.upcoming_len() > 30)
+        };
+        let sub = caption(&up, more);
+        let ids = row_ids(1, &up);
+        let rows: Vec<AnyElement> = if list_on {
+            up.iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    let row = self.queue_row(t, i, false, cx);
+                    enter(div().child(row), ("rp-next-row", ids[i]), i.min(7))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let empty = up.is_empty();
+        // nowplaying.js: click the heading to fold "Up next" (remembered);
+        // the chevron turns in 150 ms.
+        let chev_turn = div().with_animation(("rp-next-chev", folded as u64), crate::motion::anim(150), move |s, t| {
+            // Unfolded points down; folded turns a quarter to the right-pointing chevron.
+            let k = if folded { t } else { 1.0 - t };
+            s.child(
+                icon(IconName::ChevronDown, 14.0, c(DIM)).with_transformation(Transformation::rotate(radians(-std::f32::consts::FRAC_PI_2 * k))),
+            )
+        });
+        let chevron = div()
+            .size(px(32.0))
+            .flex_none()
+            .rounded(rx(16.0))
+            .bg(c(TEXT).opacity(0.07))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(chev_turn);
+        let head = self
+            .surface("rp-next-fold", c(TEXT).opacity(0.0), c(TEXT).opacity(0.04), c(TEXT).opacity(0.08), TILE_R - 4.0, cx)
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .p(px(8.0))
+            .cursor_pointer()
+            .tooltip(super::widgets::tip("Fold or unfold up next"))
+            .on_click(cx.listener(|this, _, w, cx| {
+                this.run(Cmd::Prefs(std::rc::Rc::new(|p| p.np_next_folded = !p.np_next_folded)), w, cx)
+            }))
+            .child(tile_head(
+                shape_badge("rp-next-badge", COOKIE_12, COOKIE_9, 40.0, c(ACCENT), IconName::ListMusic, c(ON_ACCENT), 18.0),
+                "Up next",
+                sub,
+            ))
+            .child(chevron);
+        let mut tile = tile_bg().p(px(4.0)).flex().flex_col().child(head);
+        if list_on {
+            let list = div()
+                .flex_1()
+                .min_h_0()
+                .relative()
+                .child(
+                    div()
+                        .id("upnext")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.right_scroll)
+                        .pb(px(4.0))
+                        .children(rows)
+                        .when(empty, |d| d.child(div().px(px(14.0)).py(px(10.0)).text_size(tx(13.0)).text_color(c(MUTE)).child("Nothing queued"))),
+                )
+                .child(scrollbar(&self.right_scroll));
+            let list = if leaving {
+                list.with_animation(("rp-next-out", fold_gen), crate::motion::anim(fold_ms), |d, t| d.opacity(1.0 - t).mt(px(-6.0 * t)))
+                    .into_any_element()
+            } else {
+                list.with_animation(("rp-next-in", fold_gen), crate::motion::anim(150), |d, t| d.opacity(t).mt(px(-6.0 * (1.0 - t))))
+                    .into_any_element()
+            };
+            tile = tile.flex_1().min_h_0().child(list);
+        }
+        Some(tile.into_any_element())
+    }
+
+    /// The panel's header: Now playing | Lyrics | Queue as round buttons on a
+    /// tonal pill, the accent pill sliding to the open one; full-screen lyrics
+    /// on the right.
     fn rp_tabs(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let mode = self.right;
-        // The accent thumb slides between Lyrics and Up next.
         let sel = match mode {
-            RightMode::Lyrics => Some("rp-tab-ly"),
-            RightMode::NowPlaying => Some("rp-tab-next"),
-            RightMode::Queue => None,
+            RightMode::NowPlaying => "rp-tab-next",
+            RightMode::Lyrics => "rp-tab-ly",
+            RightMode::Queue => "rp-tab-q",
         };
-        let (thumb, grp) = self.group_pill("rp-tabs", sel, c(ACCENT), 15.0, crate::motion::Path::Slide, crate::motion::FADE_MS);
+        let (thumb, grp) = self.group_pill("rp-tabs", Some(sel), c(ACCENT), TAB / 2.0, crate::motion::Path::Slide, crate::motion::FADE_MS);
+        let next = self
+            .seg_icon(&grp, "rp-tab-next", IconName::Disc3, mode == RightMode::NowPlaying, cx)
+            .tooltip(super::widgets::tip("Now playing"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                if this.right != RightMode::NowPlaying {
+                    this.right_gen += 1;
+                    this.right = RightMode::NowPlaying;
+                }
+                cx.notify();
+            }));
         let ly = self
             .seg_icon(&grp, "rp-tab-ly", IconName::MicVocal, mode == RightMode::Lyrics, cx)
             .tooltip(super::widgets::tip("Lyrics"))
@@ -427,52 +638,64 @@ impl NoxxApp {
                     this.set_right(RightMode::Lyrics, cx)
                 }
             }));
-        let next = self
-            .seg_icon(&grp, "rp-tab-next", IconName::ListMusic, mode == RightMode::NowPlaying, cx)
-            .tooltip(super::widgets::tip("Up next"))
-            .on_click(cx.listener(|this, _, _, cx| {
-                if this.right != RightMode::NowPlaying {
-                    this.right_gen += 1;
-                    this.right = RightMode::NowPlaying;
-                }
-                cx.notify();
-            }));
         let queue = self
-            .icon_btn("rp-queue", IconName::ListEnd, 30.0, 15.0, false, cx)
-            .tooltip(super::widgets::tip("Open queue"))
-            .on_click(cx.listener(|this, _, _, cx| this.set_right(RightMode::Queue, cx)));
+            .seg_icon(&grp, "rp-tab-q", IconName::ListEnd, mode == RightMode::Queue, cx)
+            .tooltip(super::widgets::tip("Queue"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                if this.right != RightMode::Queue {
+                    this.set_right(RightMode::Queue, cx)
+                }
+            }));
         let open = self
-            .icon_btn("rp-tv", IconName::Expand, 30.0, 15.0, false, cx)
+            .round_btn("rp-tv", IconName::Expand, TAB + 6.0, true, false, cx)
             .tooltip(super::widgets::tip("Full-screen lyrics (F)"))
             .on_click(cx.listener(|this, _, window, cx| this.set_tv(true, window, cx)));
+        let label = match mode {
+            RightMode::NowPlaying => "Now playing",
+            RightMode::Lyrics => "Lyrics",
+            RightMode::Queue => "Queue",
+        };
         div()
             .flex()
             .items_center()
-            .gap(px(4.0))
+            .gap(px(8.0))
             .child(
                 div()
                     .relative()
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap(px(2.0))
                     .p(px(3.0))
-                    .rounded(rx(18.0))
-                    .bg(c(GROUND).opacity(0.25))
+                    .rounded(rx(TAB / 2.0 + 3.0))
+                    .bg(c(TEXT).opacity(0.07))
                     .child(thumb)
+                    .child(next)
                     .child(ly)
-                    .child(next),
+                    .child(queue),
             )
-            .child(div().flex_1())
-            .child(queue)
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .pl(px(4.0))
+                    .text_size(tx(15.0))
+                    .text_color(c(DIM))
+                    .child(label)
+                    .with_animation(("rp-tab-label", self.right_gen), crate::motion::anim(crate::motion::FADE_MS), |d, t| {
+                        d.opacity(t).ml(px(-8.0 * (1.0 - t)))
+                    }),
+            )
             .when(mode != RightMode::Lyrics, |d| d.child(open))
             .into_any_element()
     }
 
     /// One option of an icon segmented control: clear when picked (the
-    /// group's sliding thumb shows through), a fading hover otherwise.
+    /// group's sliding thumb shows through), a fading round hover otherwise.
     fn seg_icon(&mut self, grp: &str, key: &str, glyph: IconName, on: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let hovered = self.is_hover(key);
-        let clear = c(PANEL).opacity(0.0);
+        let clear = c(TEXT).opacity(0.0);
         let fg = if on {
             c(ON_ACCENT)
         } else if hovered {
@@ -481,15 +704,15 @@ impl NoxxApp {
             c(DIM)
         };
         let probe = self.pill_probe(grp, key);
-        self.surface(key.to_string(), clear, if on { clear } else { c(HOVER) }, if on { clear } else { c(HIGHEST) }, 15.0, cx)
+        self.surface(key.to_string(), clear, if on { clear } else { c(TEXT).opacity(0.1) }, if on { clear } else { c(TEXT).opacity(0.16) }, TAB / 2.0, cx)
             .child(probe)
-            .size(px(30.0))
+            .size(px(TAB))
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .child(icon(glyph, 15.0, fg))
+            .child(icon(glyph, 16.0, fg))
     }
 
     fn queue_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -497,93 +720,98 @@ impl NoxxApp {
         let cur = st.player.current.clone();
         let user_n = st.player.user_queue.len();
         let up = st.player.upcoming(300);
+        let more = st.player.upcoming_len() > up.len();
         let radio = st.player.radio.clone();
-        let mut col = div().flex().flex_col().gap(px(2.0));
-        col = col.child(div().px(px(6.0)).pb(px(6.0)).child(tiny("Now playing")));
-        if let Some(t) = &cur {
-            col = col.child(
-                div()
-                    .h(px(46.0))
-                    .px(px(6.0))
-                    .rounded(rx(9.0))
-                    .bg(c(RAISED))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(cover(t.artwork.as_deref(), 34.0, 6.0))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .child(div().truncate().text_size(tx(14.0)).font_weight(FontWeight::SEMIBOLD).child(t.title.clone()))
-                            .child(div().flex().child(self.artist_link("q-cur-a", t, cx).text_size(tx(12.0)).text_color(c(DIM)))),
-                    )
-                    .child(icon(IconName::AudioLines, 15.0, c(ACCENT))),
-            );
-        }
-        if user_n > 0 {
-            let clear = self
-                .surface("q-clear", c(PANEL).opacity(0.0), c(HOVER), c(HIGHEST), 7.0, cx)
-                .px(px(8.0))
-                .py(px(2.0))
-                .cursor_pointer()
-                .text_size(tx(12.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(c(DIM))
-                .child("Clear")
-                .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.clear_user_queue(cx))));
-            col = col.child(
-                div()
-                    .mt(px(14.0))
-                    .px(px(6.0))
-                    .pb(px(6.0))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(tiny("Next in queue"))
-                    .child(clear),
-            );
-        }
-        for (i, t) in up.iter().enumerate() {
-            if i == user_n {
-                let label = match &radio {
-                    Some(r) => format!("Next up · {r}"),
-                    None => "Next up".to_string(),
-                };
-                col = col.child(div().mt(px(14.0)).px(px(6.0)).pb(px(6.0)).child(tiny(label)));
-            }
-            col = col.child(self.queue_row(t, i, true, cx));
-        }
-        if up.is_empty() {
-            col = col.child(div().mt(px(14.0)).px(px(6.0)).text_size(tx(13.0)).text_color(c(MUTE)).child("Nothing queued"));
-        }
-        div()
-            .size_full()
+        let ids = row_ids(2, &up);
+        let mut k = 0usize;
+
+        // Now playing: the tile's head counts the whole queue.
+        let mut all = up.clone();
+        all.extend(cur.iter().cloned());
+        let mut now = tile_bg()
+            .p(px(6.0))
             .flex()
             .flex_col()
-            .p(px(12.0))
-            .gap(px(10.0))
-            .child(
+            .gap(px(6.0))
+            .child(div().p(px(6.0)).flex().child(tile_head(
+                shape_badge("q-badge", COOKIE_12, COOKIE_9, 40.0, c(ACCENT), IconName::ListEnd, c(ON_ACCENT), 18.0),
+                "Queue",
+                caption(&all, more),
+            )));
+        if let Some(t) = &cur {
+            let row = self.playing_row(t, cx);
+            let id = row_ids(3, std::slice::from_ref(t))[0];
+            now = now.child(enter(div().child(row), ("q-cur-in", id), 0));
+            k += 1;
+        }
+        let mut col = div().flex().flex_col().gap(px(12.0)).pb(px(8.0)).child(now);
+
+        // "Play next" / "Add to queue" songs.
+        if user_n > 0 {
+            let clear = self
+                .surface("q-clear", c(TEXT).opacity(0.07), c(TEXT).opacity(0.13), c(TEXT).opacity(0.19), 15.0, cx)
+                .h(px(30.0))
+                .px(px(14.0))
+                .flex()
+                .flex_none()
+                .items_center()
+                .cursor_pointer()
+                .text_size(tx(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(c(TEXT))
+                .child("Clear")
+                .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.clear_user_queue(cx))));
+            let mut t = tile_bg().p(px(6.0)).flex().flex_col().child(
                 div()
-                    .px(px(6.0))
+                    .p(px(6.0))
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .child(div().text_size(tx(18.0)).font_weight(FontWeight::EXTRA_BOLD).child("Queue"))
-                    .child(
-                        self.icon_btn("queue-close", IconName::X, 30.0, 15.0, false, cx)
-                            .tooltip(super::widgets::tip("Back to now playing"))
-                            .on_click(cx.listener(|this, _, _, cx| this.set_right(RightMode::Queue, cx))),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    .child(div().id("queue").size_full().overflow_y_scroll().track_scroll(&self.right_scroll).child(col))
-                    .child(scrollbar(&self.right_scroll)),
-            )
+                    .gap(px(8.0))
+                    .child(tile_head(
+                        shape_badge("q-user-badge", CLOVER_4, SUNNY, 36.0, c(ACCENT).opacity(0.2), IconName::ListPlus, c(ACCENT), 16.0),
+                        "Next in queue",
+                        caption(&up[..user_n.min(up.len())], false),
+                    ))
+                    .child(clear),
+            );
+            for (i, tr) in up.iter().enumerate().take(user_n) {
+                let row = self.queue_row(tr, i, true, cx);
+                t = t.child(enter(div().child(row), ("q-row", ids[i]), k.min(8)));
+                k += 1;
+            }
+            col = col.child(t);
+        }
+
+        // The context (or radio) after it.
+        if up.len() > user_n || up.is_empty() {
+            let glyph = if radio.is_some() { IconName::Radio } else { IconName::ListMusic };
+            let rest = &up[user_n.min(up.len())..];
+            let sub = match &radio {
+                Some(r) => format!("{r} · {}", caption(rest, more)),
+                None => caption(rest, more),
+            };
+            let mut t = tile_bg().p(px(6.0)).flex().flex_col().child(div().p(px(6.0)).flex().child(tile_head(
+                shape_badge("q-next-badge", FLOWER, CLOVER_4, 36.0, c(ACCENT).opacity(0.2), glyph, c(ACCENT), 16.0),
+                "Next up",
+                sub,
+            )));
+            for (i, tr) in up.iter().enumerate().skip(user_n) {
+                let row = self.queue_row(tr, i, true, cx);
+                t = t.child(enter(div().child(row), ("q-row", ids[i]), k.min(8)));
+                k += 1;
+            }
+            if up.is_empty() {
+                t = t.child(div().px(px(14.0)).pb(px(10.0)).text_size(tx(13.0)).text_color(c(MUTE)).child("Nothing queued"));
+            }
+            col = col.child(t);
+        }
+
+        div()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .child(div().id("queue").size_full().overflow_y_scroll().track_scroll(&self.right_scroll).child(col))
+            .child(scrollbar(&self.right_scroll))
             .into_any_element()
     }
 }
