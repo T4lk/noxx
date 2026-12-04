@@ -1,10 +1,10 @@
 //! The floating mini player (Tauri: ui/mini.html + features/mini.js + system.rs `mini_window`).
 //!
 //! A second GPUI window, frameless, always on top, no taskbar entry (`WindowKind::PopUp` =
-//! `WS_EX_TOOLWINDOW | WS_EX_TOPMOST` on Windows). It is one noxx card, the playbar's raised
-//! tile with `TILE_R` corners, over a frosted copy of the cover, with the main window's pill
-//! buttons, accent shape-badge play button and pill seek bar. It reads the same
-//! `Entity<AppState>` as the main window, so no IPC.
+//! `WS_EX_TOOLWINDOW | WS_EX_TOPMOST` on Windows), on a see-through background: only the
+//! cover and a few floating noxx cards draw anything (translucent raised tiles, no borders),
+//! with the main window's pill buttons, accent shape-badge play button and pill seek bar.
+//! It reads the same `Entity<AppState>` as the main window, so no IPC.
 //!
 //! - opened/closed from the playbar button, the "Mini player" shortcut (in-app and
 //!   system-wide), or automatically while the main window is minimized / in the tray when
@@ -16,7 +16,7 @@
 //!   next open while that display is connected. The first time, and whenever the Position
 //!   setting changes, it goes to the top-left / top-centre / top-right of the main window's
 //!   display (16 px margin), keeping its size;
-//! - drag the card anywhere to move it; double-click it (or the hover "Open noxx" button) to
+//! - drag it anywhere to move it; double-click it (or the hover "Open noxx" button) to
 //!   bring noxx back and close it; Space plays/pauses, Esc closes.
 //!
 //! Closing it never quits noxx (`main.rs` quits when the *main* window closes), and quitting
@@ -99,10 +99,9 @@ const ART_BG: [u8; 4] = [0x2E, 0x2A, 0x2A, 0xFF]; // BGRA
 /// The cover art is fitted in steps of this many device pixels, so resizing re-fetches it
 /// only now and then (the sprites sample it at any size meanwhile).
 const ART_STEP: u32 = 64;
-/// The frosted cover behind the card: side of the blurred copy, its blur and opacity.
-const FROST_N: u32 = 40;
-const FROST_SIGMA: f32 = 5.0;
-const FROST_A: f32 = 0.55;
+/// The floating cards: corner radius and how opaque their raised fill is.
+const CARD_RADIUS: f32 = 16.0;
+const CARD_A: f32 = 0.9;
 /// How often the pointer is checked for the hover buttons (the card is a window-drag area,
 /// where GPUI gets no mouse moves on Windows).
 const HOVER_POLL: Duration = Duration::from_millis(80);
@@ -453,12 +452,6 @@ struct Covers {
     /// Rendered for the next frame (swapped in by the frame loop).
     next: Option<Sprite>,
     job: bool,
-    /// The frosted cover behind the card, which cover it is, and the one it replaces
-    /// (cross-faded, bumped `frost_gen`).
-    frost: Option<Arc<RenderImage>>,
-    frost_url: Option<String>,
-    frost_prev: Option<Arc<RenderImage>>,
-    frost_gen: u64,
     /// Replaced images: dropped from the atlas on the next render.
     old: Vec<Arc<RenderImage>>,
 }
@@ -823,7 +816,7 @@ impl MiniPlayer {
             .flex_none()
             .items_center()
             .gap(px(2.0))
-            .when(float, |d| d.p(px(3.0)).rounded(rad(size / 2.0 + 3.0)).bg(solid(RAISED).opacity(0.82)))
+            .when(float, |d| d.p(px(3.0)).rounded(rad(size / 2.0 + 3.0)).bg(solid(RAISED).opacity(CARD_A)))
             .child(open)
             .child(close_b);
         Some(
@@ -1119,20 +1112,9 @@ impl MiniPlayer {
 
     // ---------------------------------------------- cover art, sprites and frost
 
-    /// Swaps in a new frosted cover (None = none), cross-fading from the current one.
-    fn set_frost(&mut self, url: Option<String>, img: Option<Arc<RenderImage>>) {
-        if let Some(old) = self.covers.frost_prev.take() {
-            self.covers.old.push(old);
-        }
-        self.covers.frost_prev = self.covers.frost.take();
-        self.covers.frost = img;
-        self.covers.frost_url = url;
-        self.covers.frost_gen += 1;
-    }
-
     /// The art the cover is made from: `want` once prepared; meanwhile the same cover at
     /// its previous size, or the #2a2a2e fill (as the Tauri `background` shows while the
-    /// image loads). Also bakes the frosted copy for the card when the cover changes.
+    /// image loads).
     fn sync_art(&mut self, want: &ArtKey, window: &mut Window, cx: &mut Context<Self>) {
         if self.covers.art.as_ref().is_some_and(|(k, _)| k == want) {
             return;
@@ -1140,9 +1122,6 @@ impl MiniPlayer {
         let solid_art = |n: u32| Arc::new(ART_BG.repeat((n * n) as usize));
         let Some(url) = want.url.clone() else {
             self.covers.art = Some((ArtKey::fill(), solid_art(4)));
-            if self.covers.frost.is_some() {
-                self.set_frost(None, None);
-            }
             return;
         };
         if self.covers.loading.as_ref() != Some(want) {
@@ -1159,22 +1138,14 @@ impl MiniPlayer {
                     if let Some(bytes) = img.as_bytes(0).map(|b| b.to_vec()) {
                         self.covers.loading = Some(want.clone());
                         let (key, n) = (want.clone(), want.n);
-                        let need_frost = self.covers.frost_url.as_deref() != Some(url.as_str());
-                        let task = cx.background_executor().spawn(async move {
-                            let art = cover_fit(w, h, &bytes, n);
-                            let frost = if need_frost { frost_px(w, h, &bytes) } else { None };
-                            (art, frost)
-                        });
+                        let task = cx.background_executor().spawn(async move { cover_fit(w, h, &bytes, n) });
                         cx.spawn(async move |this, cx| {
-                            let (art, frost) = task.await;
+                            let art = task.await;
                             let _ = this.update(cx, |this, cx| {
                                 if this.covers.loading.as_ref() != Some(&key) {
                                     return;
                                 }
                                 this.covers.loading = None;
-                                if let Some(f) = frost.and_then(super::glow::render_image) {
-                                    this.set_frost(key.url.clone(), Some(f));
-                                }
                                 let art = art.unwrap_or_else(|| ART_BG.repeat((key.n * key.n) as usize));
                                 this.covers.art = Some((key, Arc::new(art)));
                                 cx.notify();
@@ -1380,6 +1351,11 @@ impl MiniPlayer {
     }
 }
 
+/// A floating card: the raised tile, translucent, rounded, no border.
+fn card() -> Div {
+    div().rounded(rad(CARD_RADIUS)).bg(solid(RAISED).opacity(CARD_A))
+}
+
 /// The strip's plain cover: rounded like the playbar's, the quiet note tile without art.
 fn flat_cover(art: Option<&str>, side: f32) -> AnyElement {
     let r = 14.0_f32.min(side / 3.0);
@@ -1503,59 +1479,77 @@ impl Render for MiniPlayer {
         // ---------------------------------------------- the layouts
         let content: AnyElement = match shape {
             Shape::Strip => {
-                let ctl = (vh * 0.42).clamp(30.0, 36.0);
+                let ctl = (vh * 0.4).clamp(28.0, 34.0);
                 let play = self.play_btn("mini-play", ctl + 4.0, cx);
                 let prev = self.prev_btn(ctl, cx);
                 let next = self.next_btn(ctl, cx);
                 let like = if vw >= 360.0 { self.like_btn(ctl, cx) } else { None };
                 let hover = self.hover_cluster(ctl - 4.0, false, cx);
-                let seek = self.seek_bar(16.0, 4.0, frac, cx);
+                let seek = self.seek_bar(14.0, 4.0, frac, cx);
                 div()
                     .size_full()
-                    .p(px(PAD))
+                    .py(px(6.0))
+                    .px(px(8.0))
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
-                    .child(flat_cover(art.as_deref(), bx))
-                    .child(div().min_w_0().flex_1().flex().flex_col().gap(px(2.0)).child(meta(title, artist, 13.5, false)).child(seek))
-                    .child(div().flex().flex_none().items_center().gap(px(2.0)).child(prev).child(play).child(next).children(like).children(hover))
+                    .gap(px(8.0))
+                    .child(flat_cover(art.as_deref(), bx + 8.0))
+                    .child(
+                        card()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .pl(px(12.0))
+                            .pr(px(6.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(div().min_w_0().flex_1().flex().flex_col().gap(px(1.0)).child(meta(title, artist, 13.5, false)).child(seek))
+                            .child(div().flex().flex_none().items_center().gap(px(2.0)).child(prev).child(play).child(next).children(like).children(hover)),
+                    )
                     .into_any_element()
             }
             Shape::Card => {
-                // Tall enough: the playbar's transport gets its own row.
+                // Tall enough: the playbar's full transport gets its own card.
                 let big = vh >= 196.0 && vw - bx >= 250.0;
                 let ctl = 30.0;
                 let cover = self.turning_cover(bx, cover_mode, frac, playing, cx);
                 let like = self.like_btn(ctl, cx);
-                let (prev, next) = if big { (None, None) } else { (Some(self.prev_btn(ctl, cx)), Some(self.next_btn(ctl, cx))) };
-                let hover = self.hover_cluster(ctl, false, cx);
-                let seek = self.seek_bar(18.0, 5.0, frac, cx);
-                let transport = big.then(|| self.transport(34.0, 44.0, cx));
+                let controls: Option<AnyElement> = (!big).then(|| {
+                    let prev = self.prev_btn(ctl, cx);
+                    let play = self.play_btn("mini-play", ctl + 4.0, cx);
+                    let next = self.next_btn(ctl, cx);
+                    div().flex().flex_none().items_center().gap(px(1.0)).child(prev).child(play).child(next).into_any_element()
+                });
+                let hover = self.hover_cluster(ctl - 2.0, false, cx);
+                let seek = self.seek_bar(16.0, 4.0, frac, cx);
+                let transport = big.then(|| self.transport(32.0, 42.0, cx));
                 let title_size = if big { 16.0 } else { 14.5 };
-                let row_a = div()
+                let info = card()
+                    .min_h(px(50.0))
+                    .py(px(6.0))
+                    .pl(px(12.0))
+                    .pr(px(6.0))
                     .flex()
                     .items_center()
                     .gap(px(2.0))
                     .child(meta(title, artist, title_size, false).mr(px(4.0)))
+                    .children(controls)
                     .children(like)
-                    .children(prev)
-                    .children(next)
                     .children(hover);
-                let row_b = div()
-                    .h(px(22.0))
+                let progress = card()
+                    .px(px(12.0))
+                    .py(px(4.0))
                     .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(time_label(shown_ms, has))
-                    .child(viz_el(18.0).unwrap_or_else(|| div().flex_1().into_any_element()))
-                    .child(time_label(dur_ms, has));
+                    .flex_col()
+                    .children(viz_el(16.0).map(|v| div().h(px(18.0)).flex().items_center().child(v)))
+                    .child(div().flex().items_center().gap(px(8.0)).child(time_label(shown_ms, has)).child(seek).child(time_label(dur_ms, has)));
                 div()
                     .size_full()
                     .p(px(PAD))
-                    .pr(px(PAD + 4.0))
                     .flex()
                     .items_center()
-                    .gap(px(12.0))
+                    .gap(px(10.0))
                     .child(cover)
                     .child(
                         div()
@@ -1564,50 +1558,48 @@ impl Render for MiniPlayer {
                             .flex()
                             .flex_col()
                             .justify_center()
-                            .gap(px(if big { 10.0 } else { 4.0 }))
-                            .child(row_a)
-                            .child(row_b)
-                            .child(seek)
-                            .children(transport),
+                            .gap(px(6.0))
+                            .child(info)
+                            .child(progress)
+                            .children(transport.map(|t| card().py(px(6.0)).child(t))),
                     )
                     .into_any_element()
             }
             Shape::Tall => {
                 let cover = self.turning_cover(bx, cover_mode, frac, playing, cx);
-                let like = self.like_btn(34.0, cx);
+                let like = self.like_btn(32.0, cx);
                 let like_room = like.is_some();
-                let seek = self.seek_bar(22.0, 6.0, frac, cx);
-                let transport = self.transport(38.0, 50.0, cx);
-                let title_row = div()
+                let seek = self.seek_bar(20.0, 5.0, frac, cx);
+                let transport = self.transport(36.0, 46.0, cx);
+                let info = card()
                     .w_full()
+                    .p(px(8.0))
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .when(like_room, |d| d.child(div().size(px(34.0)).flex_none()))
-                    .child(meta(title, artist, 17.0, true))
+                    .when(like_room, |d| d.child(div().size(px(32.0)).flex_none()))
+                    .child(meta(title, artist, 16.0, true))
                     .children(like);
+                let progress = card()
+                    .w_full()
+                    .px(px(12.0))
+                    .py(px(6.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .children(viz_el(18.0).map(|v| div().w_full().h(px(20.0)).flex().items_center().child(v)))
+                    .child(div().w_full().flex().items_center().gap(px(8.0)).child(time_label(shown_ms, has)).child(seek).child(time_label(dur_ms, has)));
                 div()
                     .size_full()
-                    .px(px(18.0))
-                    .pt(px(16.0))
-                    .pb(px(14.0))
+                    .p(px(PAD))
                     .flex()
                     .flex_col()
                     .items_center()
-                    .justify_between()
+                    .gap(px(6.0))
                     .child(div().flex_1().min_h_0().w_full().flex().items_center().justify_center().child(cover))
-                    .child(
-                        div()
-                            .w_full()
-                            .flex_none()
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.0))
-                            .child(title_row)
-                            .children(viz_el(20.0).map(|v| div().w_full().h(px(22.0)).flex().items_center().child(v)))
-                            .child(div().w_full().flex().items_center().gap(px(8.0)).child(time_label(shown_ms, has)).child(seek).child(time_label(dur_ms, has)))
-                            .child(div().mt(px(2.0)).child(transport)),
-                    )
+                    .child(info)
+                    .child(progress)
+                    .child(card().w_full().py(px(6.0)).child(transport))
                     .into_any_element()
             }
         };
@@ -1623,26 +1615,7 @@ impl Render for MiniPlayer {
         };
         let floating = if shape == Shape::Tall { self.hover_cluster(30.0, true, cx) } else { None };
 
-        // ---------------------------------------------- the card
-        let radius = rad(super::expressive::TILE_R);
-        let frost: Vec<AnyElement> = {
-            let a = FROST_A;
-            let layer = |img_: Arc<RenderImage>| img(img_).absolute().top_0().left_0().size_full().rounded(radius).object_fit(ObjectFit::Fill);
-            let fgen = self.covers.frost_gen;
-            let mut v = Vec::new();
-            if fgen <= 1 {
-                v.extend(self.covers.frost.clone().map(|f| layer(f).opacity(a).into_any_element()));
-            } else {
-                if let Some(p) = self.covers.frost_prev.clone() {
-                    v.push(layer(p).with_animation(("mini-frost-out", fgen), motion::anim(motion::FADE_MS), move |d, t| d.opacity(a * (1.0 - t))).into_any_element());
-                }
-                if let Some(f) = self.covers.frost.clone() {
-                    v.push(layer(f).with_animation(("mini-frost-in", fgen), motion::anim(motion::FADE_MS), move |d, t| d.opacity(a * t)).into_any_element());
-                }
-            }
-            v
-        };
-        // The card is a window-drag area under the controls; a double-click brings noxx back.
+        // The whole window is a drag area under the controls; a double-click brings noxx back.
         let drag = div()
             .absolute()
             .top_0()
@@ -1701,8 +1674,6 @@ impl Render for MiniPlayer {
             .key_context("NoxxMini")
             .relative()
             .size_full()
-            .rounded(radius)
-            .bg(solid(RAISED))
             .font_family(INTER_FAMILY)
             .text_color(c(TEXT))
             .text_size(px(13.0))
@@ -1724,21 +1695,12 @@ impl Render for MiniPlayer {
                 "escape" => cx.defer(close),
                 _ => {}
             }))
-            .children(frost)
             .child(drag)
             .child(content)
             .children(floating.map(|f| div().absolute().top(px(10.0)).right(px(10.0)).child(f)))
             .children(tracking)
             .children(grips)
     }
-}
-
-/// Blurred, slightly saturated square of the cover for the card's frost (BGRA).
-fn frost_px(w: u32, h: u32, bgra: &[u8]) -> Option<super::glow::Px> {
-    let sq = cover_fit(w, h, bgra, FROST_N)?;
-    let img = image::RgbaImage::from_raw(FROST_N, FROST_N, sq)?;
-    let blurred = image::imageops::fast_blur(&img, FROST_SIGMA);
-    Some(super::glow::saturate_px((FROST_N, FROST_N, blurred.into_raw()), 1.25))
 }
 
 /// "m:ss".
@@ -1757,13 +1719,24 @@ fn frame_due(elapsed: Duration, interval: Duration, vsync_gap: Duration) -> bool
     elapsed + half >= interval
 }
 
-/// The 48 bands from the engine's 64 bins: `freq[floor(i/48 · floor(64·.75))]`, as bytes
-/// (`getByteFrequencyData` / 255) (features/mini.js:63-65, mini.html:205).
+/// The 48 bands from the engine's bins, spread over the whole useful spectrum (finer in the
+/// bass, wider up top, the loudest bin of each span), the highs lifted and every level
+/// gently compressed, so the visualizer moves across its full width instead of only at
+/// the bass end (a straight bin-per-band map left most of it flat).
 fn bands(spec: &[f32], out: &mut [f32; BANDS]) {
-    let used = ((spec.len() as f32) * 0.75).floor() as usize;
+    let n = spec.len();
+    if n == 0 {
+        out.fill(0.0);
+        return;
+    }
+    let top = (n as f32 * 0.9).max(1.0);
+    let edge = |t: f32| (t.powf(1.6) * top) as usize;
     for (i, o) in out.iter_mut().enumerate() {
-        let v = spec.get(i * used / BANDS).copied().unwrap_or(0.0).clamp(0.0, 1.0);
-        *o = (v * 255.0).floor() / 255.0;
+        let t = i as f32 / BANDS as f32;
+        let a = edge(t).min(n - 1);
+        let b = edge((i + 1) as f32 / BANDS as f32).clamp(a + 1, n);
+        let v = spec[a..b].iter().copied().fold(0.0f32, f32::max).clamp(0.0, 1.0);
+        *o = (v * (1.0 + 1.6 * t)).clamp(0.0, 1.0).powf(0.7);
     }
 }
 
@@ -1915,7 +1888,7 @@ fn paint_viz(b: Bounds<Pixels>, style: MiniViz, levels: &[f32; BANDS], frac: f32
         return;
     }
     let level = |i: usize| levels[i.min(BANDS - 1)].clamp(0.0, 1.0);
-    let dim = hsla(0.0, 0.0, 1.0, 0.28);
+    let dim = c(crate::theme::TEXT).opacity(0.34);
     match style {
         MiniViz::Off => {}
         MiniViz::Bars => {
@@ -2258,13 +2231,20 @@ mod tests {
     }
 
     #[test]
-    fn bands_use_the_lower_three_quarters() {
-        let spec: Vec<f32> = (0..64).map(|i| i as f32 / 64.0).collect();
+    fn bands_cover_the_spectrum() {
         let mut out = [0.0; BANDS];
+        // Silence stays at zero; a loud high bin reaches the last bands.
+        bands(&[0.0; 64], &mut out);
+        assert!(out.iter().all(|v| *v == 0.0));
+        let mut spec = [0.0f32; 64];
+        spec[56] = 0.5;
         bands(&spec, &mut out);
-        // use = floor(64·.75) = 48 → band i = bin i, quantised to bytes.
-        assert_eq!(out[0], 0.0);
-        assert!((out[47] - (47.0f32 / 64.0 * 255.0).floor() / 255.0).abs() < 1e-6);
+        assert!(out[BANDS - 1] > 0.5, "{}", out[BANDS - 1]);
+        // Quiet highs are lifted toward the bass's level; nothing exceeds 1.
+        let spec: Vec<f32> = (0..64).map(|i| if i < 8 { 0.8 } else { 0.15 }).collect();
+        bands(&spec, &mut out);
+        assert!(out[0] > 0.8 && out[BANDS - 1] > 0.3);
+        assert!(out.iter().all(|v| (0.0..=1.0).contains(v)));
     }
 
     #[test]
