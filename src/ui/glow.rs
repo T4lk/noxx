@@ -689,6 +689,13 @@ pub fn card_rects(lay: &Layout, rail_card: bool) -> Vec<[f32; 4]> {
     out
 }
 
+/// The corner radius of card `i` of [`card_rects`]: the Expressive side bar and
+/// playbar tiles are rounder than the main and right panels. A frost piece with the
+/// wrong radius showed its corner past the card's.
+pub fn card_radius(i: usize, n: usize, rail_card: bool) -> f32 {
+    if (rail_card && i == 0) || i + 1 == n { super::expressive::TILE_R } else { CARD_R }
+}
+
 // ---------------------------------------------------------------- mesh gradient
 
 /// themes.js `meshColors` (:595-611): the cover's two colours (Mesh colour from the
@@ -1168,7 +1175,7 @@ impl NoxxApp {
             && let Some(m) = self.glow.mesh_frost.clone()
         {
             let (mx, my, mw, mh) = transformed(-40.0, -40.0, lay.vw + 80.0, lay.vh + 80.0, pose);
-            for [x, y, w, h] in &cards {
+            for (i, [x, y, w, h]) in cards.iter().enumerate() {
                 out.push(
                     div()
                         .absolute()
@@ -1176,7 +1183,7 @@ impl NoxxApp {
                         .top(px(*y))
                         .w(px(*w))
                         .h(px(*h))
-                        .rounded(rx(CARD_R))
+                        .rounded(rx(card_radius(i, cards.len(), rail_card)))
                         .overflow_hidden()
                         .child(img(m.clone()).absolute().left(px(mx - x)).top(px(my - y)).w(px(mw)).h(px(mh)).object_fit(ObjectFit::Fill))
                         .into_any_element(),
@@ -1198,7 +1205,7 @@ impl NoxxApp {
         let mut live = Vec::new();
         for (src, alpha, cover_fit) in sources {
             let id = Arc::as_ptr(&src) as usize;
-            for [x, y, w, h] in &cards {
+            for (ci, [x, y, w, h]) in cards.iter().enumerate() {
                 let r = [x.round() as i32, y.round() as i32, w.round() as i32, h.round() as i32];
                 live.push((id, r));
                 let piece = match self.glow.frost_cut.iter().find(|(k, _)| *k == (id, r)) {
@@ -1228,7 +1235,7 @@ impl NoxxApp {
                         .top(px(*y))
                         .w(px(*w))
                         .h(px(*h))
-                        .rounded(rx(CARD_R))
+                        .rounded(rx(card_radius(ci, cards.len(), rail_card)))
                         .object_fit(ObjectFit::Fill)
                         .opacity(alpha)
                         .into_any_element(),

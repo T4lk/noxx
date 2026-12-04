@@ -478,6 +478,8 @@ pub struct Prefs {
     pub docked_shell: bool,
     pub rail_width: u32,
     pub rail_wide_width: u32,
+    /// Right panel width (now playing / queue / lyrics), set by dragging its edge.
+    pub right_width: u32,
     pub rail_pins: Vec<String>,
     pub rail_sort: String,
     pub rail_recents: Vec<Value>,
@@ -598,6 +600,7 @@ impl Default for Prefs {
             docked_shell: true,
             rail_width: 184,
             rail_wide_width: 320,
+            right_width: 306,
             rail_pins: Vec::new(),
             rail_sort: "recent".into(),
             rail_recents: Vec::new(),

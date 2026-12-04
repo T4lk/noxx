@@ -205,6 +205,10 @@ pub struct NoxxApp {
     rail_to: f32,
     /// Bumped on a rail mode change (the labels fade back in).
     rail_gen: u64,
+    /// The right panel's width, eased on a reset; a drag follows at once.
+    right_tw: Option<motion::Tween>,
+    /// Animate the right panel's next width change (double-click reset).
+    right_arm: bool,
     /// Bumped when the right panel swaps content (lyrics / up next / queue).
     right_gen: u64,
     /// Bumped on a settings tab switch (the pane fades, the page does not).
@@ -350,6 +354,8 @@ impl NoxxApp {
             rail_prev: None,
             rail_to: 0.0,
             rail_gen: 0,
+            right_tw: None,
+            right_arm: false,
             right_gen: 0,
             settings_gen: 0,
             next_fold: None,
@@ -1086,7 +1092,9 @@ impl NoxxApp {
             chrome::RAIL_NORMAL_W
         };
         let right_w = if vw * k >= RIGHT_MIN_WINDOW && self.route != Route::NowPlaying {
-            RIGHT_W
+            // The dragged width, but never squeezing the main panel under 420 px.
+            let room = vw - 12.0 - rail_w - 8.0 - 10.0 - 12.0 - 420.0;
+            right_width(st.prefs.right_width, room)
         } else {
             0.0
         };
@@ -1130,8 +1138,36 @@ impl NoxxApp {
         }
         lay.main_w = (lay.main_w + target - w).max(300.0);
         lay.rail_w = w;
+
+        // The right panel: a drag of its edge follows the pointer; a double-click reset
+        // (`right_arm`) or the panel appearing/leaving eases like the side bar.
+        let rt = lay.right_w;
+        let rtw = self.right_tw.get_or_insert_with(|| motion::Tween::settled(rt));
+        if rtw.target() != rt {
+            if self.right_arm || rtw.at(now).1 {
+                rtw.retarget(rt, motion::ui_ms(motion::RAIL_MS), now);
+            } else {
+                *rtw = motion::Tween::settled(rt);
+            }
+        }
+        let (rw, rmoving) = rtw.at(now);
+        if rmoving {
+            motion::request_tick(window, cx);
+        } else {
+            self.right_arm = false;
+        }
+        if rt > 0.0 && rw > 0.0 {
+            lay.main_w = (lay.main_w + rt - rw).max(300.0);
+            lay.right_w = rw;
+        }
         lay
     }
+}
+
+/// The right panel's width: the saved one within its range and the room left.
+pub fn right_width(saved: f32, room: f32) -> f32 {
+    let w = if saved.is_finite() { saved } else { RIGHT_W };
+    w.clamp(RIGHT_MIN_W, RIGHT_MAX_W).min(room.max(RIGHT_MIN_W)).round()
 }
 
 #[derive(Clone, Copy, Debug)]

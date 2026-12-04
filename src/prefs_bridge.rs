@@ -440,6 +440,7 @@ pub fn to_gpui(c: &cp::Prefs, settings: &Settings, only: &GpuiOnly) -> Prefs {
             _ => RailMode::Wide,
         },
         rail_wide_width: c.rail_wide_width.clamp(280, 380) as f32,
+        right_width: (c.right_width as f32).clamp(crate::theme::RIGHT_MIN_W, crate::theme::RIGHT_MAX_W),
         m3_cover: c.m3_cover,
         music_sources: match c.music_sources.as_str() {
             "sc" => MusicSources::SoundCloud,
@@ -611,6 +612,7 @@ pub fn apply(p: &Prefs, c: &mut cp::Prefs) {
         _ => RailMode::Wide,
     };
     c.rail_wide_width = (p.rail_wide_width.round() as u32).clamp(280, 380);
+    c.right_width = p.right_width.clamp(crate::theme::RIGHT_MIN_W, crate::theme::RIGHT_MAX_W).round() as u32;
     if rail_now != p.rail || p.rail == RailMode::Wide {
         c.rail_width = match p.rail {
             RailMode::Icons => 80,

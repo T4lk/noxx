@@ -887,6 +887,10 @@ fn default_rail_wide_width() -> f32 {
     320.0
 }
 
+fn default_right_width() -> f32 {
+    crate::theme::RIGHT_W
+}
+
 /// Every setting from docs/port/ui.md §5, with the Tauri app's names and
 /// defaults (the backend persists this; the views edit it).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -904,6 +908,10 @@ pub struct Prefs {
     /// `railWideWidth`, 280..=380). Missing in older prefs files.
     #[serde(default = "default_rail_wide_width")]
     pub rail_wide_width: f32,
+    /// Right panel width, set by dragging its left edge (RIGHT_MIN_W..=RIGHT_MAX_W).
+    /// Missing in older prefs files.
+    #[serde(default = "default_right_width")]
+    pub right_width: f32,
     pub m3_cover: bool,
     pub music_sources: MusicSources,
     pub np_cover: NpCover,
@@ -1076,6 +1084,7 @@ impl Default for Prefs {
             docked_shell: true,
             rail: RailMode::Normal,
             rail_wide_width: default_rail_wide_width(),
+            right_width: default_right_width(),
             m3_cover: false,
             music_sources: MusicSources::Both,
             np_cover: NpCover::Large,

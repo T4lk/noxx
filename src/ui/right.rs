@@ -463,11 +463,9 @@ impl NoxxApp {
                 swap_in(div().flex_1().min_h_0().flex().flex_col().child(q), self.right_gen)
             }
         };
-        div()
+        let card = div()
             .id("right")
-            .w(px(w))
-            .flex_none()
-            .h_full()
+            .size_full()
             .relative()
             .rounded(rx(CARD_R))
             .bg(c(PANEL))
@@ -484,8 +482,90 @@ impl NoxxApp {
                     .gap(px(14.0))
                     .child(tabs)
                     .child(body),
+            );
+        // Resize edge, like the side bar's: 10 px over the gap left of the panel, a 3 px
+        // round accent line on hover; drag to resize, double-click for the default width.
+        let box_cell = self.cell("right-box");
+        let dragging = self.drag.as_ref().is_some_and(|d| d.key.as_ref() == "right-span");
+        let edge = div()
+            .id("right-edge")
+            .group("right-edge")
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(-9.0))
+            .w(px(10.0))
+            .py(px(18.0))
+            .occlude()
+            .cursor(CursorStyle::ResizeLeftRight)
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(3.0))
+                    .h_full()
+                    .rounded(rx(1.5))
+                    .when(dragging, |d| d.bg(c(ACCENT).opacity(0.6)))
+                    .group_hover("right-edge", |d| d.bg(c(ACCENT).opacity(0.6))),
             )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if ev.click_count >= 2 {
+                        this.end_drag(cx);
+                        this.right_arm = true;
+                        this.state.update(cx, |s, cx| s.update_prefs(cx, |p| p.right_width = RIGHT_W));
+                    } else {
+                        this.begin_right_drag(box_cell.get(), ev.position, cx);
+                    }
+                }),
+            );
+        div()
+            .w(px(w))
+            .flex_none()
+            .h_full()
+            .relative()
+            .child(super::widgets::probe(&self.cell("right-box")))
+            .child(card)
+            .child(edge)
             .into_any_element()
+    }
+
+    /// Starts dragging the right panel's edge: the width follows the pointer live
+    /// (prefs in memory only) and is saved once on release.
+    fn begin_right_drag(&mut self, panel: Bounds<Pixels>, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let k = crate::theme::scale();
+        // The span runs from the window's left edge to the panel's right edge, so the
+        // value under the pointer is its x; the width is the rest of the span.
+        let right = f32::from(panel.right()).max(1.0);
+        self.cell("right-span").set(Bounds { origin: point(gpui_kit::px(0.0), panel.origin.y), size: size(gpui_kit::px(right), panel.size.height) });
+        let edge = right / k;
+        let set = move |this: &mut NoxxApp, x: f32, cx: &mut Context<NoxxApp>| {
+            let w = (edge - x).clamp(RIGHT_MIN_W, RIGHT_MAX_W).round();
+            this.state.update(cx, |s, cx| {
+                if s.prefs.right_width != w {
+                    s.prefs.right_width = w;
+                    cx.notify();
+                }
+            });
+        };
+        let d = super::SliderDrag {
+            key: "right-span".into(),
+            lo: 0.0,
+            hi: edge,
+            step: 0.0,
+            vertical: false,
+            live: std::rc::Rc::new(set),
+            commit: Some(std::rc::Rc::new(move |this: &mut NoxxApp, x: f32, cx: &mut Context<NoxxApp>| {
+                set(this, x, cx);
+                this.state.update(cx, |s, cx| s.update_prefs(cx, |_| {}));
+            })),
+            last: f32::from(pos.x) / k,
+        };
+        // A press alone must not move it: wait for the pointer to move.
+        self.drag = Some(d);
+        cx.notify();
     }
 
     /// "Up next" under the cover: a tile whose head (badge, count, total time)
@@ -813,5 +893,44 @@ impl NoxxApp {
             .child(div().id("queue").size_full().overflow_y_scroll().track_scroll(&self.right_scroll).child(col))
             .child(scrollbar(&self.right_scroll))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod resize_tests {
+    use crate::theme::{RIGHT_MAX_W, RIGHT_MIN_W, RIGHT_W};
+    use crate::ui::expressive::TILE_R;
+    use crate::ui::glow::card_radius;
+    use crate::ui::right_width;
+
+    #[test]
+    fn right_panel_width_stays_in_range_and_room() {
+        assert_eq!(right_width(RIGHT_W, 2000.0), RIGHT_W);
+        assert_eq!(right_width(100.0, 2000.0), RIGHT_MIN_W);
+        assert_eq!(right_width(900.0, 2000.0), RIGHT_MAX_W);
+        // A narrow window: no wider than the room left, never under the minimum.
+        assert_eq!(right_width(450.0, 350.0), 350.0);
+        assert_eq!(right_width(450.0, 100.0), RIGHT_MIN_W);
+        assert_eq!(right_width(f32::NAN, 2000.0), RIGHT_W);
+    }
+
+    #[test]
+    fn old_prefs_files_get_the_default_right_width() {
+        let mut v = serde_json::to_value(crate::model::Prefs::default()).unwrap();
+        v.as_object_mut().unwrap().remove("right_width");
+        let p: crate::model::Prefs = serde_json::from_value(v).unwrap();
+        assert_eq!(p.right_width, RIGHT_W);
+    }
+
+    #[test]
+    fn frost_corners_match_their_cards() {
+        // Full layout: side bar, main, right, playbar.
+        assert_eq!(card_radius(0, 4, true), TILE_R);
+        assert_eq!(card_radius(1, 4, true), crate::theme::CARD_R);
+        assert_eq!(card_radius(2, 4, true), crate::theme::CARD_R);
+        assert_eq!(card_radius(3, 4, true), TILE_R);
+        // Minimal: main and playbar only.
+        assert_eq!(card_radius(0, 2, false), crate::theme::CARD_R);
+        assert_eq!(card_radius(1, 2, false), TILE_R);
     }
 }

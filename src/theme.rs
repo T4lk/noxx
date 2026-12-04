@@ -52,6 +52,9 @@ pub const CARD_R: f32 = 16.0;
 pub const NOW_H: f32 = 92.0;
 /// The right panel (now playing / queue / lyrics).
 pub const RIGHT_W: f32 = 306.0;
+/// How narrow and wide dragging its edge makes the right panel.
+pub const RIGHT_MIN_W: f32 = 280.0;
+pub const RIGHT_MAX_W: f32 = 480.0;
 /// The right panel hides below this window width.
 pub const RIGHT_MIN_WINDOW: f32 = 1100.0;
 /// Uniform track row height (64 px row + 4 px gap at 0.9 zoom).
