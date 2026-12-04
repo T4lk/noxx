@@ -1,10 +1,12 @@
 //! Window chrome: the top bar (wordmark, search with the source switch,
 //! account chip, window buttons) and the sidebar.
 
+use super::expressive::{COOKIE_9, COOKIE_12, TILE_R, shape_badge, stagger};
 use super::widgets::{avatar, cover, pop_shadow, probe, tip};
 use super::{Cmd, Item, LibTab, Layout, NoxxApp, Route, SettingsTab, SliderDrag};
 use std::rc::Rc;
 use crate::assets::icon;
+use crate::motion;
 use crate::model::{PlaylistKind, RailMode, SearchPos, Source};
 use crate::theme::*;
 #[allow(unused_imports)]
@@ -20,6 +22,11 @@ pub const RAIL_NORMAL_W: f32 = 178.0;
 /// Tauri `RAIL_W.wideMin` / `wideMax` (app.js).
 pub const RAIL_WIDE_MIN: f32 = 280.0;
 pub const RAIL_WIDE_MAX: f32 = 380.0;
+
+/// Side bar items: pills this tall (a circle in the icon rail).
+const RAIL_ITEM_H: f32 = 44.0;
+/// The search pill's height.
+const SEARCH_H: f32 = 42.0;
 
 pub fn rail_wide_w(w: f32) -> f32 {
     if w.is_finite() { w.clamp(RAIL_WIDE_MIN, RAIL_WIDE_MAX) } else { 320.0 }
@@ -97,10 +104,60 @@ impl NoxxApp {
         (x.max(90.0), w)
     }
 
+    /// A round icon button (Material: a circle that fills on hover).
+    fn round_btn(&mut self, key: impl Into<SharedString>, glyph: IconName, size: f32, glyph_size: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+        let key: SharedString = key.into();
+        let fg = if self.is_hover(&key) { c(TEXT) } else { c(DIM) };
+        self.surface(key, c(TEXT).opacity(0.0), c(TEXT).opacity(0.1), c(TEXT).opacity(0.16), size / 2.0, cx)
+            .size(px(size))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .child(icon(glyph, glyph_size, fg))
+    }
+
+    /// The outlined "noxx" chip at the top left (end-4's distro chip): the mark and the
+    /// name in a 2 px outlined pill; over the icon rail just the mark in a ring.
+    fn brand_chip(&self, icons: bool) -> AnyElement {
+        let h = 36.0;
+        let chip = div()
+            .flex_none()
+            .h(px(h))
+            .rounded(rx(h / 2.0))
+            .border(px(2.0))
+            .border_color(c(TEXT).opacity(0.85))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(8.0))
+            .child(crate::assets::mark(16.0, c(TEXT)));
+        let chip = if icons {
+            chip.w(px(h))
+        } else {
+            chip.pl(px(13.0)).pr(px(16.0)).child(
+                div()
+                    .text_size(tx(15.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(c(TEXT))
+                    .child("noxx"),
+            )
+        };
+        // Centred over the icon rail; in line with the rail's items otherwise.
+        let left = if icons { (RAIL_ICONS_W - h) / 2.0 } else { 6.0 };
+        div()
+            .flex_none()
+            .ml(px(left))
+            .child(chip)
+            .with_animation("brand-in", super::expressive::stagger(0, 0), |d, t| d.opacity(t))
+            .into_any_element()
+    }
+
     pub(super) fn top_bar(&mut self, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pos = self.state.read(cx).prefs.search_pos;
         let maxed = window.is_maximized();
-        let mut controls = div().flex().flex_none().gap(px(2.0));
+        let mut controls = div().flex().flex_none().items_center().gap(px(6.0));
         for (key, area, glyph, gsize, close) in [
             ("win-min", WindowControlArea::Min, IconName::Minus, 16.0, false),
             (
@@ -118,17 +175,17 @@ impl NoxxApp {
             } else {
                 c(DIM)
             };
+            // Round icon buttons on a faint tonal circle.
             let mut b = self
                 .surface(
                     key,
-                    c(GROUND).opacity(0.0),
-                    if close { c(CLOSE_HOVER) } else { c(HOVER) },
-                    if close { c(0xC50F1F) } else { c(HIGHEST) },
-                    8.0,
+                    c(TEXT).opacity(0.06),
+                    if close { c(CLOSE_HOVER) } else { c(TEXT).opacity(0.14) },
+                    if close { c(0xC50F1F) } else { c(TEXT).opacity(0.2) },
+                    16.0,
                     cx,
                 )
-                .w(px(34.0))
-                .h(px(30.0))
+                .size(px(32.0))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -158,13 +215,16 @@ impl NoxxApp {
         let focused = self.search.read(cx).focus_handle(cx).is_focused(window);
         let query_empty = self.search.read(cx).value().is_empty();
         let src = self.state.read(cx).search_source;
+        // The search field is a full pill; the source switch a pill chip inside it.
+        let (field_h, chip_h) = (SEARCH_H, 32.0);
         let chip_key = "src-chip";
         let chip_cell = self.cell(chip_key);
         let chip_hover = self.is_hover(chip_key);
         let chip = self
-            .surface(chip_key, c(FIELD).opacity(0.0), c(HOVER), c(HIGHEST), 8.0, cx)
-            .h(px(26.0))
-            .px(px(8.0))
+            .surface(chip_key, c(TEXT).opacity(0.08), c(TEXT).opacity(0.14), c(TEXT).opacity(0.2), chip_h / 2.0, cx)
+            .h(px(chip_h))
+            .pl(px(11.0))
+            .pr(px(10.0))
             .flex()
             .flex_none()
             .items_center()
@@ -175,6 +235,7 @@ impl NoxxApp {
             .child(
                 div()
                     .text_size(tx(13.0))
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(if chip_hover { c(TEXT) } else { c(DIM) })
                     .child(src.label()),
             )
@@ -189,7 +250,7 @@ impl NoxxApp {
                 this.open_menu(point(b.left(), b.bottom() + gpui_kit::px(8.0)), items, 200.0, cx);
             }));
         let clear = (!query_empty).then(|| {
-            self.icon_btn("search-clear", IconName::X, 22.0, 13.0, false, cx)
+            self.round_btn("search-clear", IconName::X, 26.0, 13.0, cx)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.search.update(cx, |s, cx| s.set_value("", window, cx));
                     this.focus_search(window, cx);
@@ -201,27 +262,25 @@ impl NoxxApp {
             .occlude()
             .absolute()
             .left(px(sx))
-            .top(px((TOPBAR_H - 36.0) / 2.0))
+            .top(px((TOPBAR_H - field_h) / 2.0))
             .w(px(sw))
-            .h(px(36.0))
-            .rounded(rx(11.0))
+            .h(px(field_h))
+            .rounded(rx(field_h / 2.0))
             .bg(if focused { c(RAISED) } else { c(FIELD) })
-            .when(focused, |d| {
-                d.shadow(vec![BoxShadow {
-                    color: c(ACCENT).opacity(0.4),
-                    offset: point(px(0.0), px(0.0)),
-                    blur_radius: px(0.0),
-                    spread_radius: px(1.0),
-                    inset: true,
-                }])
-            })
+            .shadow(vec![BoxShadow {
+                color: if focused { c(ACCENT).opacity(0.55) } else { ca(SEP) },
+                offset: point(px(0.0), px(0.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(if focused { 1.5 } else { 1.0 }),
+                inset: true,
+            }])
             .flex()
             .items_center()
-            .pl(px(13.0))
-            .pr(px(5.0))
-            .gap(px(9.0))
+            .pl(px(17.0))
+            .pr(px((field_h - chip_h) / 2.0))
+            .gap(px(10.0))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(icon(IconName::Search, 15.0, if focused { c(TEXT) } else { c(MUTE) }))
+            .child(icon(IconName::Search, 16.0, if focused { c(ACCENT) } else { c(MUTE) }))
             .child(
                 div()
                     .flex_1()
@@ -232,7 +291,7 @@ impl NoxxApp {
             .children(clear)
             .child(chip);
 
-        // Account chip.
+        // Account: a round avatar, or a tonal pill chip with "Connect".
         let acct = self.state.read(cx).account.clone();
         let acct_key = "account";
         let acct_cell = self.cell(acct_key);
@@ -244,33 +303,33 @@ impl NoxxApp {
             None
         };
         let account = self
-            .surface(acct_key, c(FIELD), c(RAISED), c(HOVER), 17.0, cx)
+            .surface(acct_key, c(TEXT).opacity(0.08), c(TEXT).opacity(0.14), c(TEXT).opacity(0.2), 19.0, cx)
             .occlude()
-            .h(px(34.0))
-            .p(px(3.0))
-            .when(label.is_some(), |d| d.pr(px(12.0)))
+            .h(px(38.0))
+            .p(px(4.0))
+            .when(label.is_some(), |d| d.pr(px(15.0)))
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(9.0))
             .cursor_pointer()
             .child(probe(&acct_cell))
             .child(match (&acct.avatar, acct.signed_in) {
-                (Some(a), true) => avatar(Some(a.as_str()), 28.0),
+                (Some(a), true) => avatar(Some(a.as_str()), 30.0),
                 _ => div()
-                    .size(px(28.0))
+                    .size(px(30.0))
                     .rounded_full()
-                    .bg(c(HIGHEST))
+                    .bg(if acct.expired { c(DANGER) } else { c(ACCENT) })
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icon(IconName::Cloud, 15.0, c(TEXT)))
+                    .child(icon(IconName::Cloud, 15.0, c(ON_ACCENT)))
                     .into_any_element(),
             })
             .children(label.map(|l| {
                 div()
                     .text_size(tx(13.5))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(if acct.expired { c(DANGER) } else { c(TEXT) })
                     .child(l)
             }))
@@ -310,25 +369,25 @@ impl NoxxApp {
                 }
             }));
 
-        // Full layout: back / forward next to the wordmark (look-noxx.js; Minimal hides
+        // Full layout: back / forward next to the brand chip (look-noxx.js; Minimal hides
         // `.nav-history`).
         let history = super::glow::full_layout(&self.state.read(cx).prefs).then(|| {
             let (can_back, can_fwd) = (!self.back.is_empty(), !self.fwd.is_empty());
             let back = self
-                .icon_btn("nav-back", IconName::ChevronLeft, 30.0, 17.0, false, cx)
+                .round_btn("nav-back", IconName::ChevronLeft, 34.0, 18.0, cx)
                 .occlude()
                 .when(!can_back, |d| d.opacity(0.4))
                 .tooltip(tip("Back"))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)));
             let fwd = self
-                .icon_btn("nav-fwd", IconName::ChevronRight, 30.0, 17.0, false, cx)
+                .round_btn("nav-fwd", IconName::ChevronRight, 34.0, 18.0, cx)
                 .occlude()
                 .when(!can_fwd, |d| d.opacity(0.4))
                 .tooltip(tip("Forward"))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|this, _, _, cx| this.go_forward(cx)));
-            div().flex().flex_none().items_center().gap(px(2.0)).ml(px(14.0)).child(back).child(fwd)
+            div().flex().flex_none().items_center().gap(px(4.0)).ml(px(10.0)).child(back).child(fwd)
         });
 
         div()
@@ -339,8 +398,8 @@ impl NoxxApp {
             .relative()
             .flex()
             .items_center()
-            .pl(px(22.0))
-            .pr(px(12.0))
+            .pl(px(12.0))
+            .pr(px(14.0))
             .window_control_area(WindowControlArea::Drag)
             // Windows: the drag area is HTCAPTION, so the OS moves the window, toggles
             // maximize on a double-click, offers Aero Snap and shows the system menu on a
@@ -358,16 +417,10 @@ impl NoxxApp {
             .on_mouse_down(MouseButton::Right, |ev: &MouseDownEvent, window, _| {
                 window.show_window_menu(ev.position);
             })
-            .child(
-                div()
-                    .text_size(tx(18.0))
-                    .font_weight(FontWeight::EXTRA_BOLD)
-                    .text_color(c(TEXT))
-                    .child("noxx"),
-            )
+            .child(self.brand_chip(lay.icons))
             .children(history)
             .child(div().flex_1())
-            .child(div().flex().items_center().gap(px(14.0)).child(account).child(controls))
+            .child(div().flex().items_center().gap(px(12.0)).child(account).child(controls))
             .child(search)
     }
 
@@ -388,9 +441,9 @@ impl NoxxApp {
             let key = format!("recent-{i}");
             let q2 = q.clone();
             rows.push(
-                self.surface(key, c(POP).opacity(0.0), c(HIGHEST), c(BRIGHT), 9.0, cx)
-                    .h(px(34.0))
-                    .px(px(10.0))
+                self.surface(key, c(POP).opacity(0.0), c(HIGHEST), c(BRIGHT), 19.0, cx)
+                    .h(px(38.0))
+                    .px(px(14.0))
                     .flex()
                     .items_center()
                     .gap(px(10.0))
@@ -403,12 +456,14 @@ impl NoxxApp {
             );
         }
         let clear = self
-            .surface("recent-clear", c(POP).opacity(0.0), c(HIGHEST), c(BRIGHT), 7.0, cx)
-            .px(px(8.0))
-            .py(px(3.0))
+            .surface("recent-clear", c(TEXT).opacity(0.06), c(HIGHEST), c(BRIGHT), 13.0, cx)
+            .h(px(26.0))
+            .px(px(12.0))
+            .flex()
+            .items_center()
             .cursor_pointer()
             .text_size(tx(12.0))
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(FontWeight::MEDIUM)
             .text_color(c(DIM))
             .child("Clear")
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -418,10 +473,10 @@ impl NoxxApp {
                 .id("recent")
                 .absolute()
                 .left(px(sx))
-                .top(px(TOPBAR_H - 6.0))
+                .top(px((TOPBAR_H + SEARCH_H) / 2.0 + 6.0))
                 .w(px(sw))
-                .p(px(6.0))
-                .rounded(rx(12.0))
+                .p(px(8.0))
+                .rounded(rx(22.0))
                 .bg(c(POP))
                 .shadow(pop_shadow())
                 .occlude()
@@ -432,12 +487,14 @@ impl NoxxApp {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .px(px(10.0))
-                        .py(px(4.0))
+                        .pl(px(14.0))
+                        .pr(px(2.0))
+                        .pt(px(2.0))
+                        .pb(px(6.0))
                         .child(
                             div()
                                 .text_size(tx(12.5))
-                                .font_weight(FontWeight::BOLD)
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(c(DIM))
                                 .child("Recent searches"),
                         )
@@ -457,9 +514,15 @@ impl NoxxApp {
             (super::glow::full_layout(p), p.show_local)
         };
         let active = rail_active(&self.route, full);
-        let mut col = div().flex().flex_col().gap(px(3.0)).pt(px(8.0));
-        for (key, label, glyph, route) in rail_items(full, show_local) {
-            col = col.child(self.rail_item(key, label, glyph, route, active == key, icons, cx));
+        let items = rail_items(full, show_local);
+        let n = items.len();
+        // One accent pill for the pages and Settings: it slides to the picked item (a
+        // circle in the icon rail, a full pill with the label otherwise).
+        let sel = (active == "settings" || items.iter().any(|i| i.0 == active)).then(|| format!("rail-{active}"));
+        let (pill, grp) = self.group_pill("rail-nav", sel.as_deref(), c(ACCENT), RAIL_ITEM_H / 2.0, motion::Path::Slide, 200);
+        let mut col = div().flex().flex_col().gap(px(4.0)).pt(px(8.0)).when(icons, |d| d.items_center());
+        for (k, (key, label, glyph, route)) in items.into_iter().enumerate() {
+            col = col.child(self.rail_item(&grp, k, key, label, glyph, route, active == key, icons, cx));
         }
         let rail_cell = self.cell("rail-box");
         let rail = div()
@@ -471,11 +534,12 @@ impl NoxxApp {
             .flex_col()
             // Full: the side bar is a glass card like the others (look-noxx.css
             // `:not(.nx-min) body.docked .rail`); Minimal: it sits on the ground.
-            .when(full, |d| d.bg(c(PANEL)).rounded(rx(CARD_R)).px(px(8.0)).pb(px(8.0)))
+            .when(full, |d| d.bg(c(PANEL)).rounded(rx(TILE_R)).px(px(8.0)).pb(px(8.0)))
             .child(probe(&rail_cell))
+            .child(pill)
             .child(col);
         // Resize edge (Tauri `sidebar-resize-edge`): 10 px over the rail's right edge and the
-        // gap, a 2 px accent line on hover; drag to resize, double-click for Your Library.
+        // gap, a 3 px round accent line on hover; drag to resize, double-click for Your Library.
         // Under 860 px the rail is forced to icons, so there is nothing to drag.
         let edge = (lay.vw >= 860.0).then(|| {
             let dragging = self.drag.as_ref().is_some_and(|d| d.key.as_ref() == "rail-span");
@@ -487,14 +551,16 @@ impl NoxxApp {
                 .bottom_0()
                 .right(px(-8.0))
                 .w(px(10.0))
+                .py(px(18.0))
                 .occlude()
                 .cursor(CursorStyle::ResizeLeftRight)
                 .flex()
                 .justify_center()
                 .child(
                     div()
-                        .w(px(2.0))
+                        .w(px(3.0))
                         .h_full()
+                        .rounded(rx(1.5))
                         .when(dragging, |d| d.bg(c(ACCENT).opacity(0.6)))
                         .group_hover("rail-edge", |d| d.bg(c(ACCENT).opacity(0.6))),
                 )
@@ -517,7 +583,9 @@ impl NoxxApp {
         } else {
             rail = rail.child(div().flex_1());
         }
-        rail.child(self.rail_item(
+        let settings = div().flex().flex_col().when(icons, |d| d.items_center()).pt(px(6.0)).child(self.rail_item(
+            &grp,
+            n,
             "settings",
             "Settings",
             IconName::Settings,
@@ -525,8 +593,8 @@ impl NoxxApp {
             active == "settings",
             icons,
             cx,
-        ))
-        .into_any_element()
+        ));
+        rail.child(settings).into_any_element()
     }
 
     /// Double-click on the side bar edge: Your Library <-> the normal rail (Tauri
@@ -578,9 +646,14 @@ impl NoxxApp {
         cx.notify();
     }
 
+    /// One side bar page: a round icon button (a pill with its label in the wider rails)
+    /// that the group's accent pill slides under when it is picked. `k` orders the
+    /// items' entrance.
     #[allow(clippy::too_many_arguments)]
     fn rail_item(
         &mut self,
+        grp: &str,
+        k: usize,
         key: &str,
         label: &'static str,
         glyph: IconName,
@@ -589,26 +662,32 @@ impl NoxxApp {
         icons: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let k = format!("rail-{key}");
-        let hovered = self.is_hover(&k);
-        let fg = if active || hovered { c(TEXT) } else { c(DIM) };
-        // The noxx switcher's rail: each item cross-fades its own fill (the
-        // active one rests on the hover fill), nothing slides.
+        let id = format!("rail-{key}");
+        let hovered = self.is_hover(&id);
+        let fg = if active {
+            c(ON_ACCENT)
+        } else if hovered {
+            c(TEXT)
+        } else {
+            c(DIM)
+        };
+        // The picked item stays clear so the sliding pill shows through it; hovers are
+        // a state layer over whatever is under them.
+        let (hover, press) = if active {
+            (c(ON_ACCENT).opacity(0.08), c(ON_ACCENT).opacity(0.14))
+        } else {
+            (c(TEXT).opacity(0.08), c(TEXT).opacity(0.14))
+        };
+        let probe = self.pill_probe(grp, &id);
         let mut b = self
-            .surface(
-                k,
-                if active { c(HOVER) } else { c(PANEL).opacity(0.0) },
-                c(HOVER),
-                c(HIGHEST),
-                10.0,
-                cx,
-            )
+            .surface(id, c(TEXT).opacity(0.0), hover, press, RAIL_ITEM_H / 2.0, cx)
+            .child(probe)
             .flex_none()
-            .h(px(42.0))
+            .h(px(RAIL_ITEM_H))
             .flex()
             .items_center()
             .overflow_hidden()
-            .gap(px(12.0))
+            .gap(px(14.0))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 // Settings remembers its tab.
@@ -620,24 +699,24 @@ impl NoxxApp {
                 this.go(r, cx);
             }));
         if icons {
-            b = b.w(px(42.0)).justify_center().tooltip(tip(label));
+            b = b.w(px(RAIL_ITEM_H)).justify_center().tooltip(tip(label));
         } else {
-            b = b.w_full().px(px(12.0));
+            b = b.w_full().pl(px(14.0)).pr(px(12.0));
         }
-        b = b.child(icon(glyph, 19.0, if active { c(ACCENT) } else { fg }));
+        b = b.child(icon(glyph, 20.0, fg));
         if !icons {
             b = b.child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(tx(14.0))
-                    .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                    .text_size(tx(14.5))
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(fg)
                     .child(label),
             );
         }
-        b.into_any_element()
+        b.with_animation(("rail-in", k as u64), stagger(k, 0), |d, t| d.opacity(t)).into_any_element()
     }
 
     /// Wide sidebar: "Your Library" (Liked Songs first, then playlists).
@@ -654,25 +733,37 @@ impl NoxxApp {
                 .chain(lib.playlists.iter())
                 .map(|p| (p.id.clone(), p.title.clone(), p.artwork.clone(), p.kind)),
         );
+        let open = match &self.route {
+            Route::Playlist(id) => Some(id.clone()),
+            _ => None,
+        };
         let mut col = div()
             .id("rail-lib")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
             .mt(px(10.0))
-            .pt(px(10.0))
-            .border_t_1()
-            .border_color(ca(SEP))
             .flex()
             .flex_col()
             .gap(px(2.0))
+            .child(div().mx(px(14.0)).h(px(1.0)).flex_none().rounded(rx(0.5)).bg(ca(SEP)))
             .child(
                 div()
-                    .px(px(8.0))
-                    .pb(px(6.0))
-                    .text_size(tx(14.0))
-                    .font_weight(FontWeight::BOLD)
-                    .child("Your Library"),
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(12.0))
+                    .px(px(6.0))
+                    .pt(px(14.0))
+                    .pb(px(8.0))
+                    .child(shape_badge("rail-lib-badge", COOKIE_9, COOKIE_12, 34.0, c(ACCENT), IconName::Library, c(ON_ACCENT), 16.0))
+                    .child(
+                        div()
+                            .text_size(tx(16.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(c(TEXT))
+                            .child("Your Library"),
+                    ),
             );
         for (i, (id, title, art, kind)) in lists.into_iter().enumerate() {
             let key = format!("rl-{i}");
@@ -682,16 +773,20 @@ impl NoxxApp {
                 _ => "Playlist · SoundCloud".into(),
             };
             let art_el = if kind == PlaylistKind::Liked {
-                super::home::liked_art(40.0, 8.0)
+                super::home::liked_art(44.0, 12.0)
             } else {
-                cover(art.as_deref(), 40.0, 8.0)
+                cover(art.as_deref(), 44.0, 12.0)
             };
+            // The open playlist rests on a tonal accent fill.
+            let here = open.as_deref() == Some(id.as_str());
+            let rest = if here { c(ACCENT).opacity(0.16) } else { c(TEXT).opacity(0.0) };
             col = col.child(
-                self.surface(key, c(GROUND).opacity(0.0), c(HOVER), c(HIGHEST), 10.0, cx)
+                self.surface(key, rest, c(TEXT).opacity(0.08), c(TEXT).opacity(0.14), 16.0, cx)
+                    .flex_none()
                     .p(px(6.0))
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(px(12.0))
                     .cursor_pointer()
                     .child(art_el)
                     .child(
@@ -701,13 +796,15 @@ impl NoxxApp {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(tx(13.5))
+                                    .text_size(tx(14.0))
                                     .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c(TEXT))
                                     .child(title),
                             )
-                            .child(div().truncate().text_size(tx(11.5)).text_color(c(DIM)).child(sub)),
+                            .child(div().truncate().text_size(tx(12.0)).text_color(c(DIM)).child(sub)),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| this.go(Route::Playlist(id.clone()), cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.go(Route::Playlist(id.clone()), cx)))
+                    .with_animation(("rail-lib-in", i as u64), stagger(i.min(10), 80), |d, t| d.opacity(t)),
             );
         }
         col.into_any_element()
