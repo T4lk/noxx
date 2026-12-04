@@ -94,7 +94,7 @@ fn row_ids(prefix: u64, rows: &[TrackRow]) -> Vec<u64> {
 
 impl NoxxApp {
     /// A fully round icon button: tonal at rest, accent-filled when `on`.
-    fn round_btn(&mut self, key: &str, glyph: IconName, size: f32, tonal: bool, on: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn rp_btn(&mut self, key: &str, glyph: IconName, size: f32, tonal: bool, on: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let hovered = self.is_hover(key);
         let (rest, hover, press, fg) = if on {
             (c(ACCENT), c(ACCENT_HOVER), c(ACCENT_PRESS), c(ON_ACCENT))
@@ -119,7 +119,7 @@ impl NoxxApp {
         let drag = QueueDrag { ix, track: t.clone() };
         let group: SharedString = "q-row".into();
         let x_btn = removable.then(|| {
-            self.round_btn(&format!("q-x-{ix}"), IconName::X, 28.0, false, false, cx)
+            self.rp_btn(&format!("q-x-{ix}"), IconName::X, 28.0, false, false, cx)
                 .tooltip(super::widgets::tip("Remove from queue"))
                 .on_click(cx.listener(move |this, _, w, cx| {
                     cx.stop_propagation();
@@ -231,7 +231,7 @@ impl NoxxApp {
     fn np_like(&mut self, key: &str, t: &TrackRow, size: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let liked = self.state.read(cx).is_liked(&t.key);
         let tl = t.clone();
-        self.round_btn(key, IconName::Heart, size, true, liked, cx)
+        self.rp_btn(key, IconName::Heart, size, true, liked, cx)
             .tooltip(super::widgets::tip(if liked { "Remove from likes" } else { "Add to likes" }))
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
@@ -242,7 +242,7 @@ impl NoxxApp {
 
     fn np_more(&mut self, key: &str, t: &TrackRow, size: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let tm = t.clone();
-        self.round_btn(key, IconName::Ellipsis, size, true, false, cx)
+        self.rp_btn(key, IconName::Ellipsis, size, true, false, cx)
             .tooltip(super::widgets::tip("More"))
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 cx.stop_propagation();
@@ -647,7 +647,7 @@ impl NoxxApp {
                 }
             }));
         let open = self
-            .round_btn("rp-tv", IconName::Expand, TAB + 6.0, true, false, cx)
+            .rp_btn("rp-tv", IconName::Expand, TAB + 6.0, true, false, cx)
             .tooltip(super::widgets::tip("Full-screen lyrics (F)"))
             .on_click(cx.listener(|this, _, window, cx| this.set_tv(true, window, cx)));
         let label = match mode {
