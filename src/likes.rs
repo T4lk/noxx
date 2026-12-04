@@ -89,6 +89,18 @@ pub fn norm_artist(s: &str) -> String {
     squeeze(cut)
 }
 
+/// A Likes search, as words to find (lower-cased, accents folded, punctuation dropped).
+pub fn query_words(q: &str) -> Vec<String> {
+    squeeze(&q.to_lowercase()).split(' ').filter(|w| !w.is_empty()).map(str::to_string).collect()
+}
+
+/// Every word of the search is in the title or the artist (Tauri library.js
+/// `filterSort`, plus words in any order across both).
+pub fn matches_query(title: &str, artist: &str, words: &[String]) -> bool {
+    let hay = format!("{} {}", squeeze(&title.to_lowercase()), squeeze(&artist.to_lowercase()));
+    words.iter().all(|w| hay.contains(w.as_str()))
+}
+
 /// Letters and digits only (any script), ASCII-folded where it is easy, single spaces.
 fn squeeze(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -301,6 +313,9 @@ pub struct LikesState {
     pub counts: HashMap<LikeSource, usize>,
     /// The filter in effect (the saved one, or All when that service has nothing).
     pub filter: LikesFilter,
+    /// The search box above the list (Tauri "Search favorites..."): narrows `view`, so
+    /// Play and Shuffle play what you found.
+    pub query: String,
     /// The Spotify account's Liked songs (cached).
     pub spotify: Vec<TrackRow>,
     pub spotify_connected: bool,
@@ -349,7 +364,11 @@ impl AppState {
             LikesFilter::Only(s) if p.count(s) == 0 => LikesFilter::All,
             f => f,
         };
-        let ix = filtered(&all, p.filter);
+        let mut ix = filtered(&all, p.filter);
+        let words = query_words(&p.query);
+        if !words.is_empty() {
+            ix.retain(|&i| matches_query(&all[i].row.title, &all[i].row.artist, &words));
+        }
         p.view = ix
             .iter()
             .map(|&i| {
@@ -360,6 +379,16 @@ impl AppState {
             .collect();
         p.badges = ix.iter().map(|&i| (all[i].row.key.clone(), all[i].sources.clone())).collect();
         p.all = all;
+    }
+
+    /// The Likes search box changed.
+    pub fn set_likes_query(&mut self, q: &str, cx: &mut Context<Self>) {
+        if self.likes_page.query == q {
+            return;
+        }
+        self.likes_page.query = q.to_string();
+        self.rebuild_likes();
+        cx.notify();
     }
 
     /// Picks a source chip (remembered in prefs).
@@ -500,6 +529,16 @@ mod tests {
 
     fn it(r: TrackRow, s: LikeSource, at: Option<i64>) -> LikeItem {
         LikeItem { row: r, source: s, liked_at: at }
+    }
+
+    #[test]
+    fn likes_query_matches_title_and_artist_words() {
+        let w = query_words("  deadlight   NUMB ");
+        assert_eq!(w, ["deadlight", "numb"]);
+        assert!(matches_query("NUMB", "DEADLIGHT", &w));
+        assert!(!matches_query("NUMB", "Linkin Park", &w));
+        assert!(matches_query("Café del Mar", "Energy 52", &query_words("cafe")));
+        assert!(query_words("   ").is_empty());
     }
 
     fn keys(v: &[Merged]) -> Vec<&str> {

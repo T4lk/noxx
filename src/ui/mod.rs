@@ -221,6 +221,8 @@ pub struct NoxxApp {
     preset_input: Entity<InputState>,
     /// The import dialog's link field.
     import_input: Entity<InputState>,
+    /// The Likes page's search field (made the first time Likes opens).
+    likes_search: Option<Entity<InputState>>,
     sound_panel: sound::SoundPanel,
     import_dialog: import_dialog::ImportDialog,
     search_open: bool,
@@ -400,6 +402,7 @@ impl NoxxApp {
             wave_drag: 0.0,
             wave_wheel_at: Instant::now(),
             wave_wheel_acc: 0.0,
+            likes_search: None,
             _subs: subs,
         };
         let prefs = me.state.read(cx).prefs.clone();

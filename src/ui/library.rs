@@ -14,6 +14,7 @@ use crate::theme::*;
 #[allow(unused_imports)]
 use crate::theme::{px, rx, tx};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -340,7 +341,7 @@ impl NoxxApp {
             .into_any_element()
     }
 
-    pub(super) fn library_view(&mut self, tab: LibTab, lay: Layout, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn library_view(&mut self, tab: LibTab, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if let Some(el) = Self::loading_state(&self.state.read(cx).library) {
             let tabs = self.lib_tabs(tab, cx);
             return div()
@@ -352,7 +353,7 @@ impl NoxxApp {
                 .into_any_element();
         }
         match tab {
-            LibTab::Likes => self.likes_tab(cx),
+            LibTab::Likes => self.likes_tab(window, cx),
             LibTab::History => self.history_tab(cx),
             LibTab::Files => self.files_tab(cx),
             LibTab::Playlists => self.playlists_tab(lay, cx),
@@ -362,8 +363,10 @@ impl NoxxApp {
 
     /// Likes: noxx, SoundCloud and Spotify likes in one list (app.js `renderLikes`, plus
     /// Spotify), with a chip per service.
-    fn likes_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn likes_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let search = self.likes_search_field(window, cx);
         let st = self.state.read(cx);
+        let query = st.likes_page.query.trim().to_string();
         let page = &st.likes_page;
         let likes = &page.view;
         let total: u64 = likes.iter().map(|t| t.duration_ms).sum();
@@ -394,7 +397,9 @@ impl NoxxApp {
         let chips = (sources.len() >= 2 || (sources.len() == 1 && filter != LikesFilter::All))
             .then(|| self.likes_chips(&counts, filter, cx));
         let head = self.list_head(LibTab::Likes, self.lib_title(LibTab::Likes), tabs, sub, actions);
-        let body = if n == 0 && any {
+        let body = if n == 0 && any && !query.is_empty() {
+            empty_state(IconName::Search, "No likes match", Some(format!("Nothing in your likes matches \u{201c}{query}\u{201d}.").into()))
+        } else if n == 0 && any {
             let msg = match filter {
                 LikesFilter::Only(LikeSource::SoundCloud) => "No SoundCloud likes yet. Heart a SoundCloud song while signed in.",
                 LikesFilter::Only(LikeSource::Spotify) => "No Spotify Liked songs yet.",
@@ -415,8 +420,71 @@ impl NoxxApp {
             .flex()
             .flex_col()
             .child(head)
-            .children(chips.map(|ch| div().flex_none().px(px(28.0)).pb(px(10.0)).child(ch)))
+            // The source chips on the left, the search field on the right (Tauri `.lib-tools`).
+            .children(any.then(|| {
+                div()
+                    .flex_none()
+                    .px(px(28.0))
+                    .pb(px(10.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(div().flex_1().min_w_0().children(chips))
+                    .child(search)
+            }))
             .child(body)
+            .into_any_element()
+    }
+
+    /// The Likes search field, made the first time Likes opens.
+    fn likes_search_field(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let input = match &self.likes_search {
+            Some(i) => i.clone(),
+            None => {
+                let i = cx.new(|cx| InputState::new(window, cx).placeholder("Search likes"));
+                let sub = cx.subscribe_in(&i, window, |this: &mut Self, s, ev: &InputEvent, _, cx| {
+                    if let InputEvent::Change = ev {
+                        let q = s.read(cx).value().to_string();
+                        this.list_scroll.0.borrow().base_handle.set_offset(point(gpui_kit::px(0.0), gpui_kit::px(0.0)));
+                        this.state.update(cx, |st, cx| st.set_likes_query(&q, cx));
+                    }
+                });
+                self._subs.push(sub);
+                self.likes_search = Some(i.clone());
+                i
+            }
+        };
+        let focused = input.read(cx).focus_handle(cx).is_focused(window);
+        let empty = input.read(cx).value().is_empty();
+        let h = 40.0;
+        let clear = (!empty).then(|| {
+            let input = input.clone();
+            self.lib_round("likes-search-clear", IconName::X, 28.0, cx)
+                .on_click(cx.listener(move |_, _, window, cx| input.update(cx, |s, cx| s.set_value("", window, cx))))
+        });
+        div()
+            .id("likes-search")
+            .key_context("NoxxInput")
+            .flex_none()
+            .w(px(260.0))
+            .h(px(h))
+            .rounded(rx(h / 2.0))
+            .bg(if focused { c(RAISED) } else { c(FIELD) })
+            .shadow(vec![BoxShadow {
+                color: if focused { c(ACCENT).opacity(0.55) } else { ca(SEP) },
+                offset: point(gpui_kit::px(0.0), gpui_kit::px(0.0)),
+                blur_radius: gpui_kit::px(0.0),
+                spread_radius: px(if focused { 1.5 } else { 1.0 }),
+                inset: true,
+            }])
+            .flex()
+            .items_center()
+            .pl(px(15.0))
+            .pr(px(6.0))
+            .gap(px(8.0))
+            .child(icon(IconName::Search, 15.0, if focused { c(ACCENT) } else { c(MUTE) }))
+            .child(div().flex_1().min_w_0().text_size(tx(14.0)).child(Input::new(&input).appearance(false)))
+            .children(clear)
             .into_any_element()
     }
 
