@@ -36,6 +36,19 @@ const DEFAULT_H: f32 = 820.0;
 const MIN_W: f32 = 900.0;
 const MIN_H: f32 = 600.0;
 
+/// The GPUI application for this platform. On Android gpui-mobile provides the platform
+/// (`jni::init_platform` must have run first, from `android_main`).
+#[cfg(not(target_os = "android"))]
+fn application() -> gpui_kit::Application {
+    gpui_kit::application()
+}
+
+#[cfg(target_os = "android")]
+fn application() -> gpui_kit::Application {
+    let shared = gpui_mobile::android::jni::shared_platform().expect("Android platform not initialised");
+    gpui_kit::Application::with_platform(shared.into_rc())
+}
+
 fn main() {
     crashlog::init();
 
@@ -52,7 +65,7 @@ fn main() {
         }
     };
 
-    gpui_kit::application().with_assets(assets::AppAssets).run(move |cx| {
+    application().with_assets(assets::AppAssets).run(move |cx| {
         if let Err(e) = cx
             .text_system()
             .add_fonts(assets::INTER.iter().map(|b| Cow::Borrowed(*b)).collect())
@@ -115,75 +128,84 @@ fn main() {
             app_id: Some("noxx".into()),
             ..Default::default()
         };
-        let (any_window, _root) = gpui_kit::open_window(options, cx, |window, cx| {
+        // Opening a window is async since gpui-pre 0.3.16 (on Android it waits for the surface):
+        // the rest of startup runs once it is there.
+        let open = gpui_kit::open_window(options, cx, {
             let state = state.clone();
             let saver = saver.clone();
-            cx.new(|cx| {
-                if let Some(saver) = saver {
-                    cx.observe_window_bounds(window, move |_, window, _| {
-                        saver.save_soon(system::window::WindowGeometry::of_window(window));
-                    })
-                    .detach();
-                }
-                let mut app = ui::NoxxApp::new(state, window, cx);
-                app.apply_demo(window, cx);
-                app
-            })
-        })
-        .expect("failed to open the window");
-        let _ = any_window.update(cx, |_, window, cx| {
-            sys.attach_window(system::window::hwnd_of(window));
-            // Close to the tray when there is one and the setting is on.
-            let (sys, state) = (sys.clone(), state.clone());
-            window.on_window_should_close(cx, move |window, cx| {
-                if sys.has_tray() && state.read(cx).prefs.tray_on_close {
-                    system::window::hide(window, cx);
-                    sys.set_window_visible(false);
-                    false
-                } else {
-                    true
-                }
-            });
+            move |window, cx| {
+                cx.new(|cx| {
+                    if let Some(saver) = saver {
+                        cx.observe_window_bounds(window, move |_, window, _| {
+                            saver.save_soon(system::window::WindowGeometry::of_window(window));
+                        })
+                        .detach();
+                    }
+                    let mut app = ui::NoxxApp::new(state, window, cx);
+                    app.apply_demo(window, cx);
+                    app
+                })
+            }
         });
-        os::wire(state.clone(), any_window, sys.clone(), sys_events, cx);
-        {
-            // The mini player's "Open noxx" brings this window back like the tray does.
-            let sys = sys.clone();
-            ui::mini::init(
-                state.clone(),
-                any_window,
-                move |cx| {
-                    let _ = any_window.update(cx, |_, window, cx| system::window::show(window, cx));
-                    sys.set_window_visible(true);
-                },
-                cx,
-            );
-        }
-        // Saved player state (volume, queue, position...) and the Discord status.
-        if let (Some(core), Some(track_of)) = (&core, track_of) {
-            prefs_bridge::wire(state.clone(), core.clone(), track_of, cx);
-        }
-        cx.on_app_quit(move |cx| {
-            ui::mini::close(cx);
-            if let Some(saver) = &saver {
-                let _ = any_window.update(cx, |_, window, _| saver.save_now(&system::window::WindowGeometry::of_window(window)));
-            }
-            sys.shutdown();
-            if let Some(core) = &core {
-                core.shutdown();
-            }
-            async {}
+        cx.spawn(async move |cx| {
+            let (any_window, _root) = open.await.expect("failed to open the window");
+            cx.update(|cx| {
+                let _ = any_window.update(cx, |_, window, cx| {
+                    sys.attach_window(system::window::hwnd_of(window));
+                    // Close to the tray when there is one and the setting is on.
+                    let (sys, state) = (sys.clone(), state.clone());
+                    window.on_window_should_close(cx, move |window, cx| {
+                        if sys.has_tray() && state.read(cx).prefs.tray_on_close {
+                            system::window::hide(window, cx);
+                            sys.set_window_visible(false);
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                });
+                os::wire(state.clone(), any_window, sys.clone(), sys_events, cx);
+                {
+                    // The mini player's "Open noxx" brings this window back like the tray does.
+                    let sys = sys.clone();
+                    ui::mini::init(
+                        state.clone(),
+                        any_window,
+                        move |cx| {
+                            let _ = any_window.update(cx, |_, window, cx| system::window::show(window, cx));
+                            sys.set_window_visible(true);
+                        },
+                        cx,
+                    );
+                }
+                // Saved player state (volume, queue, position...) and the Discord status.
+                if let (Some(core), Some(track_of)) = (&core, track_of) {
+                    prefs_bridge::wire(state.clone(), core.clone(), track_of, cx);
+                }
+                cx.on_app_quit(move |cx| {
+                    ui::mini::close(cx);
+                    if let Some(saver) = &saver {
+                        let _ = any_window.update(cx, |_, window, _| saver.save_now(&system::window::WindowGeometry::of_window(window)));
+                    }
+                    sys.shutdown();
+                    if let Some(core) = &core {
+                        core.shutdown();
+                    }
+                    async {}
+                })
+                .detach();
+                // Closing the main window quits (the mini player alone doesn't keep noxx running);
+                // closing the mini player never does.
+                let main_id = any_window.window_id();
+                cx.on_window_closed(move |cx, id| {
+                    if id == main_id || cx.windows().is_empty() {
+                        cx.quit();
+                    }
+                })
+                .detach();
+                cx.activate(true);
+            });
         })
         .detach();
-        // Closing the main window quits (the mini player alone doesn't keep noxx running);
-        // closing the mini player never does.
-        let main_id = any_window.window_id();
-        cx.on_window_closed(move |cx, id| {
-            if id == main_id || cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-        cx.activate(true);
     });
 }

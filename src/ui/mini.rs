@@ -221,6 +221,8 @@ struct MiniGlobal {
     main: Option<AnyWindowHandle>,
     show_main: Option<Rc<dyn Fn(&mut App)>>,
     window: Option<WindowHandle<MiniPlayer>>,
+    /// An open on its way (windows open async): counts as open; dropping it cancels.
+    opening: Option<Task<()>>,
     /// Opened because the main window was minimized: close it when that comes back.
     auto: bool,
     /// Keeps the size and place (debounced, like the main window).
@@ -289,7 +291,7 @@ fn refresh_main(cx: &mut App) {
 }
 
 pub fn is_open(cx: &App) -> bool {
-    cx.try_global::<MiniGlobal>().is_some_and(|g| g.window.is_some())
+    cx.try_global::<MiniGlobal>().is_some_and(|g| g.window.is_some() || g.opening.is_some())
 }
 
 /// Playbar button / "Mini player" shortcut. Deferred: it may be called from inside another
@@ -360,29 +362,41 @@ fn open(state: Entity<AppState>, auto: bool, snap: bool, cx: &mut App) {
         app_id: Some("noxx".into()),
         ..Default::default()
     };
-    match cx.open_window(options, |window, cx| cx.new(|cx| MiniPlayer::new(state.clone(), pos, window, cx))) {
-        Ok(h) => {
-            let _ = h.update(cx, |_, window, _| {
-                if let Some(hwnd) = sysw::hwnd_of(window) {
-                    sysw::make_bare(hwnd);
+    let open = cx.open_window(options, {
+        let state = state.clone();
+        move |window, cx| cx.new(|cx| MiniPlayer::new(state, pos, window, cx))
+    });
+    let task = cx.spawn(async move |cx| {
+        let opened = open.await;
+        cx.update(|cx| {
+            global(cx).opening = None;
+            match opened {
+                Ok(h) => {
+                    let _ = h.update(cx, |_, window, _| {
+                        if let Some(hwnd) = sysw::hwnd_of(window) {
+                            sysw::make_bare(hwnd);
+                        }
+                    });
+                    let g = global(cx);
+                    g.window = Some(h);
+                    g.auto = auto;
                 }
-            });
-            let g = global(cx);
-            g.window = Some(h);
-            g.auto = auto;
-        }
-        Err(e) => {
-            log::error!("mini player: {e:#}");
-            state.update(cx, |s, cx| s.toast_err(format!("Mini player: {e}"), cx));
-        }
-    }
-    refresh_main(cx);
+                Err(e) => {
+                    log::error!("mini player: {e:#}");
+                    state.update(cx, |s, cx| s.toast_err(format!("Mini player: {e}"), cx));
+                }
+            }
+            refresh_main(cx);
+        });
+    });
+    global(cx).opening = Some(task);
 }
 
 /// Closes the mini player (also on quit), keeping its size and place.
 pub fn close(cx: &mut App) {
     let g = global(cx);
     g.auto = false;
+    g.opening = None;
     let saver = g.saver.clone();
     if let Some(h) = g.window.take() {
         let _ = h.update(cx, |_, window, _| {
