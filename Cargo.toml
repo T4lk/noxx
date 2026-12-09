@@ -33,6 +33,8 @@ log.workspace = true
 env_logger = "0.11"
 serde.workspace = true
 serde_json.workspace = true
+# window handles (dialog parents, HWND); also what gpui-mobile uses
+raw-window-handle = "0.6"
 # ui
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
 smallvec = "1"
@@ -51,7 +53,6 @@ global-hotkey = "0.10"
 souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 opener = { version = "0.9", features = ["reveal"] }
-raw-window-handle = "0.6"
 keepawake = "0.6"
 
 # Android: GPUI's platform comes from gpui-pre-mobile (local clone, gpui-pre pins moved to 0.3.16).

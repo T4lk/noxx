@@ -21,6 +21,10 @@
 //! `NOXX_DATA_DIR` is set (an isolated dev run), see [`is_real`].
 
 pub mod dialogs;
+#[cfg(not(target_os = "android"))]
+pub mod hotkeys;
+#[cfg(target_os = "android")]
+#[path = "hotkeys_android.rs"]
 pub mod hotkeys;
 pub mod keepawake;
 pub mod media;

@@ -5,11 +5,15 @@
 //!
 //! The controls live on their own thread ("noxx-media"); the handle sends it commands.
 
+#[cfg(not(target_os = "android"))]
 use std::sync::Arc;
+#[cfg(not(target_os = "android"))]
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(not(target_os = "android"))]
 use std::sync::mpsc;
 use std::time::Duration;
 
+#[cfg(not(target_os = "android"))]
 use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig, SeekDirection};
 
 use super::SystemEvent;
@@ -40,6 +44,7 @@ pub enum MediaAction {
     Quit,
 }
 
+#[cfg(not(target_os = "android"))]
 impl MediaAction {
     fn from_souvlaki(e: MediaControlEvent) -> Option<Self> {
         Some(match e {
@@ -79,6 +84,7 @@ pub enum PlaybackState {
     Playing { position: Option<Duration> },
 }
 
+#[cfg(not(target_os = "android"))]
 impl PlaybackState {
     fn to_souvlaki(self) -> MediaPlayback {
         match self {
@@ -175,6 +181,7 @@ fn file_url(path: &str) -> String {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 enum Cmd {
     /// Windows: controls created for the main window on the UI thread.
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -185,10 +192,12 @@ enum Cmd {
     Shutdown,
 }
 
+#[cfg(not(target_os = "android"))]
 pub(crate) struct MediaService {
     tx: mpsc::Sender<Cmd>,
 }
 
+#[cfg(not(target_os = "android"))]
 impl MediaService {
     pub fn start(events: flume::Sender<SystemEvent>) -> Self {
         let (tx, rx) = mpsc::channel();
@@ -227,6 +236,7 @@ impl MediaService {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 struct State {
     controls: Option<MediaControls>,
     attached: bool,
@@ -239,6 +249,7 @@ struct State {
     generation: Arc<AtomicU64>,
 }
 
+#[cfg(not(target_os = "android"))]
 fn run(rx: mpsc::Receiver<Cmd>, events: flume::Sender<SystemEvent>) {
     let mut st = State {
         controls: None,
@@ -278,6 +289,7 @@ fn run(rx: mpsc::Receiver<Cmd>, events: flume::Sender<SystemEvent>) {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 impl State {
     fn enable(&mut self) {
         if !self.enabled || self.attached {
@@ -386,6 +398,23 @@ impl State {
             log::warn!("[system] media playback: {e:?}");
         }
     }
+}
+
+/// Android: no OS media session yet (needs a foreground service and a MediaSession on the
+/// Java side), so the controls are a no-op there.
+#[cfg(target_os = "android")]
+pub(crate) struct MediaService;
+
+#[cfg(target_os = "android")]
+impl MediaService {
+    pub fn start(_events: flume::Sender<SystemEvent>) -> Self {
+        Self
+    }
+    pub fn attach_window(&self, _hwnd: Option<isize>) {}
+    pub fn set_now_playing(&self, _np: NowPlaying) {}
+    pub fn set_playback(&self, _s: PlaybackState) {}
+    pub fn set_enabled(&self, _on: bool) {}
+    pub fn shutdown(&self) {}
 }
 
 #[cfg(test)]

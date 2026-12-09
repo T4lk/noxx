@@ -24,6 +24,18 @@ impl KeepAwake {
             holder.take(); // the thread wakes, drops the guard and exits
             return;
         }
+        // Android: nothing to hold yet (the playback service will take a wake lock); only
+        // the on/off state is kept.
+        #[cfg(target_os = "android")]
+        {
+            *holder = Some(mpsc::channel::<()>().0);
+        }
+        #[cfg(not(target_os = "android"))]
+        Self::spawn_guard(&mut holder);
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn spawn_guard(holder: &mut Option<mpsc::Sender<()>>) {
         let (tx, rx) = mpsc::channel::<()>();
         let spawned = std::thread::Builder::new().name("noxx-keepawake".into()).spawn(move || {
             let build = |idle: bool| {

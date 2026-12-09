@@ -24,12 +24,12 @@ dependencies = [
 
 [[package]]
 name = "accesskit_android"
-version = "0.7.5"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e27dedd5e1932e1f52fedcde681bc2ae4213df53bad5b295103aa36b1d0ffb6"
+checksum = "929aff36b0d3dd22ddb59191989d5293ed958294d7728bd6c2ec9778f73414aa"
 dependencies = [
- "accesskit 0.24.1",
- "accesskit_consumer 0.38.0",
+ "accesskit 0.25.2",
+ "accesskit_consumer 0.39.2",
  "jni 0.21.1",
  "log",
 ]
