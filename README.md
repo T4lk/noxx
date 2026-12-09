@@ -99,6 +99,6 @@ scripts/package-linux.sh                           # Linux: AppImage + .deb into
 
 ## License
 
-[PolyForm Noncommercial 1.0.0](LICENSE): you can use, change and share noxx for personal and other non-commercial purposes. Commercial use needs permission.
+[GNU GPL v3.0](LICENSE): you can use, change and share noxx, including commercially, as long as anything you distribute that is based on it is released under the GPL v3 too, with its source.
 
-Parts that come from riff stay MIT, and bundled fonts keep their own licenses; see [NOTICE](NOTICE). Versions up to 0.1.18 were released under MIT.
+Bundled fonts keep their own licenses; see [NOTICE](NOTICE). Versions up to 0.1.18 were released under MIT, and later versions up to the switch to GPL v3 under PolyForm Noncommercial 1.0.0.
