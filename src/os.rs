@@ -78,6 +78,12 @@ fn handle(
             TrayAction::PlayPause => state.update(cx, |s, cx| s.toggle_play(cx)),
             TrayAction::Next => state.update(cx, |s, cx| s.next(cx)),
             TrayAction::Previous => state.update(cx, |s, cx| s.prev(cx)),
+            TrayAction::MiniPlayer => crate::ui::mini::toggle(state, cx),
+            TrayAction::Settings => {
+                show_window(window, sys, cx);
+                state.update(cx, |_, cx| cx.emit(AppEvent::OpenSettings));
+            }
+            TrayAction::Popup { x, y, work } => crate::ui::tray_popup::open(state.clone(), sys.clone(), x, y, work, cx),
             TrayAction::Quit => cx.quit(),
         },
         SystemEvent::Thumb(a) => state.update(cx, |s, cx| match a {

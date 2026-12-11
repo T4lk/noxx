@@ -29,6 +29,7 @@ mod shapes;
 pub mod settings;
 mod sound;
 mod tracks;
+pub mod tray_popup;
 pub mod widgets;
 mod wrapped;
 
@@ -293,6 +294,7 @@ impl NoxxApp {
                     this.lyrics_hold = None;
                     cx.notify();
                 }
+                AppEvent::OpenSettings => this.go(Route::Settings(this.settings_tab), cx),
             }),
             cx.subscribe_in(&search, window, |this: &mut Self, s, ev: &InputEvent, window, cx| match ev {
                 InputEvent::PressEnter { .. } => {
