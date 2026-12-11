@@ -70,6 +70,9 @@ impl NoxxApp {
                 .child(div().text_size(tx(14.0)).text_color(c(DIM)).child("Pick a song anywhere to see it here."))
                 .into_any_element();
         };
+        if lay.compact {
+            return self.np_compact(t, lay, dt, window, cx);
+        }
         let p = st.prefs.clone();
         let pos = st.player.position_now();
         let dur = st.player.duration_ms;
@@ -265,7 +268,7 @@ impl NoxxApp {
                     }))
                     .into_any_element()
             } else {
-                self.lyrics_bar(cx)
+                self.lyrics_bar(false, cx)
             }));
         let body = if tab_next {
             self.np_up_next(cx)
@@ -306,6 +309,274 @@ impl NoxxApp {
                     .gap(px(36.0))
                     .child(div().h_full().flex().items_center().child(left))
                     .child(right),
+            )
+            .into_any_element()
+    }
+
+    /// The phone player: a collapse button and the song's menu, the cover (or the
+    /// lyrics or the queue in its place, `self.right` picks), the song with like, the
+    /// seek bar and transport, then sound, add to playlist, radio, lyrics and queue.
+    fn np_compact(&mut self, t: TrackRow, lay: Layout, dt: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let st = self.state.read(cx);
+        let p = st.prefs.clone();
+        let dur = st.player.duration_ms;
+        let pos = self
+            .seek_preview
+            .map(|f| (f * dur as f32) as u64)
+            .unwrap_or_else(|| st.player.position_now());
+        let radio = st.player.radio.clone();
+        let local = t.source == Source::Local;
+        let sound_marked = !p.sound.is_default() || st.sleep.is_some();
+        let shaped = p.np_cover == crate::model::NpCover::Shaped;
+        let sid = song_id(&t.key);
+        let mode = self.right;
+        let w = lay.content_w();
+        // No hover on a touch screen: the seek bar's time bubble would stay up after a tap.
+        if self.drag.is_none() {
+            self.seek_hover = None;
+        }
+
+        // Header (44), song (52), seek + times (46), transport (64), actions (44), the
+        // gaps and padding: the cover takes the rest, at most the width.
+        let art = (lay.body_h - 44.0 - 52.0 - 46.0 - 64.0 - 44.0 - 5.0 * 14.0 - 8.0 - 16.0).clamp(120.0, w);
+
+        let collapse = self
+            .np_round("npc-down", IconName::ChevronDown, 40.0, false, cx)
+            .on_click(cx.listener(|this, _, _, cx| {
+                if this.back.is_empty() {
+                    this.go(Route::Home, cx);
+                } else {
+                    this.go_back(cx);
+                }
+            }));
+        let t_more = t.clone();
+        let more = self
+            .np_round("npc-more", IconName::Ellipsis, 40.0, false, cx)
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.open_track_menu(&t_more, None, ev.position(), cx)));
+        let from = match (&radio, mode) {
+            (_, RightMode::Lyrics) => "Lyrics".to_string(),
+            (_, RightMode::Queue) => "Queue".to_string(),
+            (Some(r), _) => format!("{r} radio"),
+            (None, _) => "Now playing".to_string(),
+        };
+        let header = div()
+            .h(px(44.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(collapse)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .justify_center()
+                    .child(div().truncate().text_size(tx(13.5)).font_weight(FontWeight::MEDIUM).text_color(c(DIM)).child(from)),
+            )
+            .child(more);
+
+        // The cover, or the lyrics or the queue in its place.
+        let host = self.cell("np-host");
+        let cover_cell = self.cell("np-cover");
+        let stage: AnyElement = match mode {
+            RightMode::Lyrics => {
+                let bar = self.lyrics_bar(true, cx);
+                let lyrics = self.lyrics_panel(LyricsSize::Panel, dt, window, cx);
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(bar)
+                    .child(np_tile_bg().flex_1().min_h_0().overflow_hidden().px(px(4.0)).child(lyrics))
+                    .into_any_element()
+            }
+            RightMode::Queue => {
+                let q = self.queue_panel(true, cx);
+                div().size_full().flex().flex_col().child(q).into_any_element()
+            }
+            RightMode::NowPlaying => {
+                let art_el = div()
+                    .relative()
+                    .size(px(art))
+                    .child(super::widgets::probe(&cover_cell))
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .when(!shaped, |d| d.rounded(rx(ART_R)).shadow(soft_shadow()))
+                            .child(if shaped {
+                                self.np_cover("np", t.artwork.as_deref(), art, window, cx)
+                            } else {
+                                cover(t.artwork.as_deref(), art, ART_R)
+                            }),
+                    );
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(enter(art_el, ("np-in-cover", sid), 0))
+                    .into_any_element()
+            }
+        };
+        let glow = if mode == RightMode::NowPlaying {
+            let (hb, cb) = (host.get(), cover_cell.get());
+            let (hw, hh) = (f32::from(hb.size.width), f32::from(hb.size.height));
+            let rect = (
+                f32::from(cb.origin.x - hb.origin.x),
+                f32::from(cb.origin.y - hb.origin.y),
+                f32::from(cb.size.width),
+                f32::from(cb.size.height),
+            );
+            if hw > 0.0 && rect.2 > 0.0 { self.orb_layer("page", hw, hh, rect, window, cx) } else { None }
+        } else {
+            None
+        };
+
+        // The song, left-aligned, with like on the right.
+        let t_artist = t.clone();
+        let song = div()
+            .w_full()
+            .h(px(52.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div().flex().min_w_0().child(
+                            self.title_link("np-title", &t, cx)
+                                .text_size(tx(22.0))
+                                .line_height(tx(28.0))
+                                .font_weight(FontWeight::NORMAL)
+                                .text_color(c(TEXT)),
+                        ),
+                    )
+                    .child(
+                        div().flex().min_w_0().child(
+                            div()
+                                .id("np-artist")
+                                .min_w_0()
+                                .truncate()
+                                .text_size(tx(15.0))
+                                .text_color(c(DIM))
+                                .cursor_pointer()
+                                .child(t.artist.clone())
+                                .on_click(cx.listener(move |this, _, w, cx| this.run(Cmd::GoArtist(t_artist.clone()), w, cx))),
+                        ),
+                    ),
+            )
+            .child(self.np_like_btn(&t, cx));
+
+        // The seek bar with the times under its ends.
+        let seek = div()
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .child(div().w_full().flex().child(self.seek_bar("np-seek", None, cx)))
+            .child(
+                div()
+                    .w_full()
+                    .px(px(4.0))
+                    .flex()
+                    .justify_between()
+                    .text_size(tx(12.0))
+                    .text_color(c(DIM))
+                    .child(fmt_time(pos))
+                    .child(fmt_time(dur)),
+            );
+
+        // Sound, add to playlist, radio, lyrics, queue.
+        let sound = self
+            .np_round("npc-sound", IconName::SlidersHorizontal, 44.0, false, cx)
+            .when(sound_marked, |d| {
+                d.child(div().absolute().top(px(8.0)).right(px(8.0)).size(px(7.0)).rounded_full().bg(c(ACCENT)))
+            })
+            .child(self.sound_anchor())
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_sound_panel(cx)));
+        let tp = t.clone();
+        let add = self
+            .np_round("npc-add", IconName::ListPlus, 44.0, false, cx)
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                let items = this.playlist_items(&tp, cx);
+                this.open_menu(ev.position(), items, 230.0, cx)
+            }));
+        let tr = t.clone();
+        let radio_b = self
+            .np_round("npc-radio", IconName::Radio, 44.0, radio.is_some(), cx)
+            .on_click(cx.listener(move |this, _, w, cx| this.run(Cmd::StartRadio(tr.clone()), w, cx)));
+        let td = t.clone();
+        let dl = (!local).then(|| {
+            self.np_round("npc-dl", IconName::Download, 44.0, false, cx)
+                .on_click(cx.listener(move |this, _, w, cx| this.run(Cmd::Download(td.clone()), w, cx)))
+        });
+        let lyrics = self
+            .np_round("npc-lyrics", IconName::MicVocal, 44.0, mode == RightMode::Lyrics, cx)
+            .on_click(cx.listener(|this, _, _, cx| this.set_right(RightMode::Lyrics, cx)));
+        let queue = self
+            .np_round("npc-queue", IconName::ListEnd, 44.0, mode == RightMode::Queue, cx)
+            .on_click(cx.listener(|this, _, _, cx| this.set_right(RightMode::Queue, cx)));
+        let actions = div()
+            .w_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(sound)
+            .child(add)
+            .child(radio_b)
+            .children(dl)
+            .child(lyrics)
+            .child(queue);
+
+        let banner = self.glow.banner.clone().filter(|_| p.banners);
+        let bg = banner.map(|b| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .child(img(b).size_full().object_fit(ObjectFit::Cover).opacity(0.35))
+                .child(div().absolute().top_0().left_0().size_full().bg(linear_gradient(
+                    180.0,
+                    linear_color_stop(c(PANEL).opacity(0.2), 0.0),
+                    linear_color_stop(c(PANEL), 0.92),
+                )))
+        });
+        div()
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .child(super::widgets::probe(&host))
+            .children(bg)
+            .children(glow)
+            .child(
+                div()
+                    .id("np-page")
+                    .size_full()
+                    .relative()
+                    .px(px(lay.pad()))
+                    .pt(px(8.0))
+                    .pb(px(16.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.0))
+                    .child(header)
+                    .child(div().flex_1().min_h_0().child(stage))
+                    .child(enter(song, ("np-in-song", sid), 1))
+                    .child(seek)
+                    .child(self.transport("np", 64.0, cx))
+                    .child(actions),
             )
             .into_any_element()
     }
@@ -459,7 +730,7 @@ impl NoxxApp {
                 .child(div().text_size(tx(18.0)).font_weight(FontWeight::LIGHT).text_color(c(DIM)).child("Nothing queued"))
                 .into_any_element();
         }
-        let rows: Vec<AnyElement> = up.iter().enumerate().map(|(i, t)| self.queue_row(t, i, true, cx)).collect();
+        let rows: Vec<AnyElement> = up.iter().enumerate().map(|(i, t)| self.queue_row(t, i, true, false, cx)).collect();
         div()
             .size_full()
             .relative()

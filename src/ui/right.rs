@@ -113,17 +113,26 @@ impl NoxxApp {
     }
 
     /// One upcoming song: drag to reorder, click to play, × to remove; a
-    /// round pill on hover.
-    pub fn queue_row(&mut self, t: &TrackRow, ix: usize, removable: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// round pill on hover. `touch` (compact): × and a menu button always show,
+    /// and there is no drag (it would fight the list's scrolling).
+    pub fn queue_row(&mut self, t: &TrackRow, ix: usize, removable: bool, touch: bool, cx: &mut Context<Self>) -> AnyElement {
         let tm = t.clone();
+        let tmore = t.clone();
         let drag = QueueDrag { ix, track: t.clone() };
         let group: SharedString = "q-row".into();
         let x_btn = removable.then(|| {
-            self.rp_btn(&format!("q-x-{ix}"), IconName::X, 28.0, false, false, cx)
+            self.rp_btn(&format!("q-x-{ix}"), IconName::X, if touch { 40.0 } else { 28.0 }, false, false, cx)
                 .tooltip(super::widgets::tip("Remove from queue"))
                 .on_click(cx.listener(move |this, _, w, cx| {
                     cx.stop_propagation();
                     this.run(Cmd::RemoveUpcoming(ix), w, cx)
+                }))
+        });
+        let more = touch.then(|| {
+            self.rp_btn(&format!("q-more-{ix}"), IconName::Ellipsis, 40.0, false, false, cx)
+                .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.open_track_menu(&tmore, Some(ix), ev.position(), cx)
                 }))
         });
         let clear = c(TEXT).opacity(0.0);
@@ -137,11 +146,13 @@ impl NoxxApp {
             .items_center()
             .gap(px(12.0))
             .cursor_pointer()
-            .on_drag(drag, |d: &QueueDrag, _offset, _w, cx| {
-                cx.new(|_| DragGhost {
-                    title: d.track.title.clone().into(),
-                    artist: d.track.artist.clone().into(),
-                    artwork: d.track.artwork.clone(),
+            .when(!touch, |d| {
+                d.on_drag(drag, |d: &QueueDrag, _offset, _w, cx| {
+                    cx.new(|_| DragGhost {
+                        title: d.track.title.clone().into(),
+                        artist: d.track.artist.clone().into(),
+                        artwork: d.track.artwork.clone(),
+                    })
                 })
             })
             .drag_over::<QueueDrag>(|s, _, _, _| s.bg(c(ACCENT).opacity(0.14)))
@@ -177,18 +188,23 @@ impl NoxxApp {
                         ),
                     ),
             )
-            .when_some(x_btn, |d, x| {
-                // Only on hover, so titles get the whole width otherwise.
-                d.child(
-                    div()
-                        .hidden()
-                        .group_hover(group, |s| s.flex())
-                        .flex_none()
-                        .items_center()
-                        .gap(px(2.0))
-                        .child(x)
-                        .child(icon(IconName::GripVertical, 14.0, c(MUTE))),
-                )
+            .map(|d| {
+                if touch {
+                    return d.children(x_btn).children(more);
+                }
+                d.when_some(x_btn, |d, x| {
+                    // Only on hover, so titles get the whole width otherwise.
+                    d.child(
+                        div()
+                            .hidden()
+                            .group_hover(group, |s| s.flex())
+                            .flex_none()
+                            .items_center()
+                            .gap(px(2.0))
+                            .child(x)
+                            .child(icon(IconName::GripVertical, 14.0, c(MUTE))),
+                    )
+                })
             })
             .into_any_element()
     }
@@ -453,13 +469,13 @@ impl NoxxApp {
                         .flex_col()
                         .gap(px(10.0))
                         .child(head)
-                        .child(self.lyrics_bar(cx))
+                        .child(self.lyrics_bar(false, cx))
                         .child(div().flex_1().min_h_0().child(lyrics)),
                     self.right_gen,
                 )
             }
             RightMode::Queue => {
-                let q = self.queue_panel(cx);
+                let q = self.queue_panel(false, cx);
                 swap_in(div().flex_1().min_h_0().flex().flex_col().child(q), self.right_gen)
             }
         };
@@ -617,7 +633,7 @@ impl NoxxApp {
             up.iter()
                 .enumerate()
                 .map(|(i, t)| {
-                    let row = self.queue_row(t, i, false, cx);
+                    let row = self.queue_row(t, i, false, false, cx);
                     enter(div().child(row), ("rp-next-row", ids[i]), i.min(7))
                 })
                 .collect()
@@ -795,7 +811,8 @@ impl NoxxApp {
             .child(icon(glyph, 16.0, fg))
     }
 
-    fn queue_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// The whole queue in tiles (the panel's Queue view; compact Now Playing's with `touch`).
+    pub(super) fn queue_panel(&mut self, touch: bool, cx: &mut Context<Self>) -> AnyElement {
         let st = self.state.read(cx);
         let cur = st.player.current.clone();
         let user_n = st.player.user_queue.len();
@@ -855,7 +872,7 @@ impl NoxxApp {
                     .child(clear),
             );
             for (i, tr) in up.iter().enumerate().take(user_n) {
-                let row = self.queue_row(tr, i, true, cx);
+                let row = self.queue_row(tr, i, true, touch, cx);
                 t = t.child(enter(div().child(row), ("q-row", ids[i]), k.min(8)));
                 k += 1;
             }
@@ -876,7 +893,7 @@ impl NoxxApp {
                 sub,
             )));
             for (i, tr) in up.iter().enumerate().skip(user_n) {
-                let row = self.queue_row(tr, i, true, cx);
+                let row = self.queue_row(tr, i, true, touch, cx);
                 t = t.child(enter(div().child(row), ("q-row", ids[i]), k.min(8)));
                 k += 1;
             }

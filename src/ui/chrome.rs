@@ -423,9 +423,10 @@ impl NoxxApp {
             .child(search)
     }
 
-    /// Recent searches under the empty, focused search box.
+    /// Recent searches under the empty, focused search box. Compact has none: the
+    /// Search page lists them under its field.
     pub(super) fn search_popup(&mut self, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.search_open || self.menu.is_some() || self.modal.is_some() {
+        if lay.compact || !self.search_open || self.menu.is_some() || self.modal.is_some() {
             return None;
         }
         let focused = self.search.read(cx).focus_handle(cx).is_focused(window);

@@ -2,7 +2,7 @@
 //! Stations, Your artists and Song radio.
 
 use super::expressive::{CLOVER_8, COOKIE_9, COOKIE_12, FLOWER, SOFT_BURST, SUNNY, TILE_R, enter, shape_badge, tile};
-use super::home::{card_w, heading, per_row, rise};
+use super::home::{card_w, heading, peek_w, per_row, rise, set_page_layout};
 use super::widgets::{cover, tip};
 use super::{Cmd, Layout, NoxxApp};
 use crate::app_state::Load;
@@ -51,6 +51,7 @@ pub fn wave_look(d: f32) -> (f32, f32, f32) {
 
 impl NoxxApp {
     pub(super) fn discover_view(&mut self, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        set_page_layout(&lay);
         let st = self.state.read(cx);
         let title = || enter(heading("Fresh picks, stations and radio", "Discover"), "dc-head", 0);
         let feed = match &st.discover {
@@ -67,11 +68,13 @@ impl NoxxApp {
         let mut out: Vec<AnyElement> = vec![title()];
 
         if wave_on {
-            let wave = self.wave_card(&feed.wave, &feed.wave_basis, cw, lay.body_h, window, cx);
+            let wave = self.wave_card(&feed.wave, &feed.wave_basis, lay, window, cx);
             out.push(enter(div().w_full().child(wave), "dc-wave-in", 1));
         }
 
-        let w = card_w(cw, per_row(cw, 150.0, 18.0), 18.0).min(190.0);
+        // A phone: two cards and a bit of the third in each scrolling row.
+        let (w, gap) = if lay.compact { (peek_w(cw, 2.3, 12.0), 12.0) } else { (card_w(cw, per_row(cw, 150.0, 18.0), 18.0).min(190.0), 18.0) };
+        let artist_w = if lay.compact { peek_w(cw, 3.3, 12.0) } else { 132.0 };
         if !signed_in {
             let btn = self
                 .pill("dc-connect", Some(IconName::Cloud), "Connect SoundCloud", true, 42.0, cx)
@@ -89,7 +92,7 @@ impl NoxxApp {
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(220.0))
+                            .min_w(px(200.0))
                             .text_size(tx(14.0))
                             .text_color(c(DIM))
                             .child("Connect SoundCloud to see the mixes and stations it makes for you."),
@@ -100,17 +103,17 @@ impl NoxxApp {
             out.push(enter(t, "dc-foryou-in", 2));
         } else if !feed.for_you.is_empty() {
             let cards: Vec<AnyElement> = feed.for_you.iter().map(|p| self.playlist_card(p, w, cx)).collect();
-            let body = self.hrow("dc-foryou", rise("dc-foryou", 3, cards), 18.0);
+            let body = self.shelf(lay, "dc-foryou", rise("dc-foryou", 3, cards), gap);
             out.push(self.home_section("dc-foryou", 2, IconName::Sparkles, (COOKIE_9, SUNNY), "For you", None, body));
         }
         if !feed.stations.is_empty() {
             let cards: Vec<AnyElement> = feed.stations.iter().map(|m| self.mix_card(m, w, cx)).collect();
-            let body = self.hrow("dc-stations", rise("dc-stations", 4, cards), 18.0);
+            let body = self.shelf(lay, "dc-stations", rise("dc-stations", 4, cards), gap);
             out.push(self.home_section("dc-stations", 3, IconName::Radio, (FLOWER, CLOVER_8), "Stations", None, body));
         }
         if !feed.artists.is_empty() {
-            let cards: Vec<AnyElement> = feed.artists.iter().map(|a| self.artist_card(a, 132.0, cx)).collect();
-            let body = self.hrow("dc-artists", rise("dc-artists", 5, cards), 18.0);
+            let cards: Vec<AnyElement> = feed.artists.iter().map(|a| self.artist_card(a, artist_w, cx)).collect();
+            let body = self.shelf(lay, "dc-artists", rise("dc-artists", 5, cards), gap);
             out.push(self.home_section("dc-artists", 4, IconName::User, (CLOVER_8, COOKIE_9), "Your artists", None, body));
         }
 
@@ -121,24 +124,27 @@ impl NoxxApp {
                 let btn = self
                     .pill("dc-radio", Some(IconName::Radio), "Start radio", true, 42.0, cx)
                     .on_click(cx.listener(move |this, _, w, cx| this.run(Cmd::StartRadio(t2.clone()), w, cx)));
-                (
-                    "Songs like the one playing now, and it keeps going".into(),
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(16.0))
-                        .child(cover(t.artwork.as_deref(), 64.0, 16.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(div().truncate().text_size(tx(13.0)).text_color(c(DIM)).child("From what's playing"))
-                                .child(div().truncate().text_size(tx(18.0)).text_color(c(TEXT)).child(format!("{} radio", t.title)))
-                                .child(div().truncate().text_size(tx(13.5)).text_color(c(DIM)).child(t.artist.clone())),
-                        )
-                        .child(btn)
-                        .into_any_element(),
-                )
+                let art = if lay.compact { 52.0 } else { 64.0 };
+                let info = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(16.0))
+                    .child(cover(t.artwork.as_deref(), art, 16.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().text_size(tx(13.0)).text_color(c(DIM)).child("From what's playing"))
+                            .child(div().truncate().text_size(tx(18.0)).text_color(c(TEXT)).child(format!("{} radio", t.title)))
+                            .child(div().truncate().text_size(tx(13.5)).text_color(c(DIM)).child(t.artist.clone())),
+                    );
+                // A phone: the button under the song, not squeezing it.
+                let body = if lay.compact {
+                    div().flex().flex_col().items_start().gap(px(14.0)).child(info).child(btn)
+                } else {
+                    info.child(btn)
+                };
+                ("Songs like the one playing now, and it keeps going".into(), body.into_any_element())
             }
             None => (
                 "Endless songs like any one you pick".into(),
@@ -159,15 +165,22 @@ impl NoxxApp {
         self.page("discover", out)
     }
 
-    fn wave_card(&mut self, wave: &[TrackRow], basis: &str, cw: f32, body_h: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn wave_card(&mut self, wave: &[TrackRow], basis: &str, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let cw = lay.content_w();
+        // The card's padding each side.
+        let pad = if lay.compact { 14.0 } else { 20.0 };
         let n = wave.len();
         let focus = self.wave_focus.min(n.saturating_sub(1));
         // Never-ending: fetch more songs while a few are still ahead.
         if n > 0 && focus + 15 >= n {
             self.state.update(cx, |s, cx| s.extend_wave(cx));
         }
-        let _ = body_h;
-        let card = wave_card_size(f32::from(window.viewport_size().height));
+        // A phone: no taller than the screen is wide allows, so the near cards still peek in.
+        let card = if lay.compact {
+            wave_card_size(lay.vh).min(((cw - 2.0 * pad) * 0.62).floor())
+        } else {
+            wave_card_size(f32::from(window.viewport_size().height))
+        };
         let refresh = self
             .icon_btn("wave-refresh", IconName::RefreshCw, 42.0, 18.0, false, cx)
             .rounded(rx(21.0))
@@ -183,6 +196,7 @@ impl NoxxApp {
 
         // Coverflow: the focused card full size, two either side smaller.
         let step_px = card + 24.0;
+        let touch = lay.compact;
         let mut flow = div()
             .id("wave-flow")
             .relative()
@@ -211,7 +225,12 @@ impl NoxxApp {
                     // Trackpad / smooth scrolling: the flow follows the fingers,
                     // then settles on the nearest card.
                     ScrollDelta::Pixels(p) => {
-                        let v = f32::from(if f32::from(p.x).abs() > f32::from(p.y).abs() { p.x } else { p.y });
+                        let horizontal = f32::from(p.x).abs() > f32::from(p.y).abs();
+                        // A phone: an up/down swipe scrolls the page, not the flow.
+                        if touch && !horizontal {
+                            return;
+                        }
+                        let v = f32::from(if horizontal { p.x } else { p.y });
                         if v.abs() < 0.5 {
                             return;
                         }
@@ -236,8 +255,7 @@ impl NoxxApp {
                 cx.stop_propagation();
                 cx.notify();
             }));
-        // The card has 20 px padding each side.
-        let center = (cw - 40.0) / 2.0;
+        let center = (cw - 2.0 * pad) / 2.0;
         // The coverflow slides: its position eases toward the focused card (≈180 ms).
         let reduce = self.state.read(cx).prefs.reduce_motion;
         let pos = self.fx.wave_step(focus as f32 + self.wave_drag, reduce);
@@ -333,6 +351,7 @@ impl NoxxApp {
                 .flex()
                 .flex_col()
                 .items_center()
+                .when(lay.compact, |d| d.flex_1())
                 .min_w_0()
                 .gap(px(2.0))
                 .child(div().max_w_full().truncate().text_size(tx(20.0)).text_color(c(TEXT)).child(t.title.clone()))
@@ -380,11 +399,40 @@ impl NoxxApp {
                 .child(img(amb).size_full().rounded(rx(TILE_R)).object_fit(ObjectFit::Fill))
                 .with_animation(("wave-amb", seq), motion::anim(motion::FADE_MS + 40), |d, t| d.opacity(0.35 * t))
         });
+        let badge = if lay.compact {
+            shape_badge("wave-badge", COOKIE_12, SUNNY, 44.0, c(ACCENT), IconName::AudioLines, c(ON_ACCENT), 18.0)
+        } else {
+            shape_badge("wave-badge", COOKIE_12, SUNNY, 52.0, c(ACCENT), IconName::AudioLines, c(ON_ACCENT), 22.0)
+        };
+        let title = div()
+            .flex()
+            .items_center()
+            .gap(px(14.0))
+            .child(badge)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().truncate().text_size(tx(13.0)).text_color(c(DIM)).child("Never-ending, made for you"))
+                    .child(div().truncate().text_size(tx(28.0)).line_height(tx(32.0)).text_color(c(TEXT)).child("My Wave"))
+                    .child(div().truncate().text_size(tx(13.0)).text_color(c(DIM)).child(basis.to_string())),
+            );
+        // A phone: the buttons on their own row under the title.
+        let head = if lay.compact {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(title)
+                .child(div().flex().items_center().gap(px(10.0)).child(play).child(refresh))
+        } else {
+            title.child(refresh).child(play)
+        };
         div()
             .w_full()
             .relative()
             .overflow_hidden()
-            .p(px(20.0))
+            .p(px(pad))
             .rounded(rx(TILE_R))
             .bg(c(RAISED))
             .flex()
@@ -392,30 +440,14 @@ impl NoxxApp {
             .gap(px(14.0))
             .children(prev)
             .children(ambient)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(14.0))
-                    .child(shape_badge("wave-badge", COOKIE_12, SUNNY, 52.0, c(ACCENT), IconName::AudioLines, c(ON_ACCENT), 22.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().text_size(tx(13.0)).text_color(c(DIM)).child("Never-ending, made for you"))
-                            .child(div().text_size(tx(28.0)).line_height(tx(32.0)).text_color(c(TEXT)).child("My Wave"))
-                            .child(div().truncate().text_size(tx(13.0)).text_color(c(DIM)).child(basis.to_string())),
-                    )
-                    .child(refresh)
-                    .child(play),
-            )
+            .child(head)
             .child(flow)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .gap(px(16.0))
+                    .gap(px(if lay.compact { 10.0 } else { 16.0 }))
                     .child(left)
                     .children(meta)
                     .child(right),

@@ -12,6 +12,22 @@ use crate::theme::{px, rx, tx};
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use std::cell::Cell;
+
+thread_local! {
+    /// Rows lay out for the phone (see [`set_compact_rows`]).
+    static COMPACT_ROWS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Lays track rows out for the phone (`Layout::compact`): cover, title/artist and a
+/// visible ⋯ button, no hover actions or columns. Set once per frame.
+pub fn set_compact_rows(on: bool) {
+    COMPACT_ROWS.with(|c| c.set(on));
+}
+
+fn compact_rows() -> bool {
+    COMPACT_ROWS.with(Cell::get)
+}
 
 /// The songs of a list, narrowed by its search field (History, My files).
 pub fn tracks_of<'a>(st: &'a AppState, src: &ListSrc) -> std::borrow::Cow<'a, [TrackRow]> {
@@ -109,6 +125,9 @@ impl NoxxApp {
         opts: RowOpts,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if compact_rows() {
+            return self.track_row_compact(t, ix, src, opts, cx);
+        }
         let st = self.state.read(cx);
         let playing = st.player.current.as_ref().is_some_and(|c| c.key == t.key);
         let is_playing = playing && st.player.playing;
@@ -250,10 +269,81 @@ impl NoxxApp {
             .into_any_element()
     }
 
+    /// A phone row: cover, title/artist and a ⋯ button for the track menu (no hover or
+    /// right-click on touch). A tap plays, like a click on desktop.
+    fn track_row_compact(&mut self, t: &TrackRow, ix: usize, src: &ListSrc, opts: RowOpts, cx: &mut Context<Self>) -> AnyElement {
+        let st = self.state.read(cx);
+        let playing = st.player.current.as_ref().is_some_and(|c| c.key == t.key);
+        let liked = st.is_liked(&t.key);
+        let id = SharedString::from(format!("tr-{:?}-{ix}", std::mem::discriminant(src)));
+        let (src_play, src_menu) = (src.clone(), src.clone());
+        let t_menu = t.clone();
+        let (rest, hover, press) = if playing {
+            (c(ACCENT).opacity(0.14), c(ACCENT).opacity(0.2), c(ACCENT).opacity(0.26))
+        } else {
+            (c(TEXT).opacity(0.0), c(TEXT).opacity(0.07), c(TEXT).opacity(0.12))
+        };
+        let more = self
+            .surface(format!("{id}-more"), c(TEXT).opacity(0.0), c(TEXT).opacity(0.1), c(TEXT).opacity(0.16), 20.0, cx)
+            .size(px(40.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon(IconName::Ellipsis, 18.0, c(DIM)))
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.open_row_menu(&t_menu, &src_menu, ev.position(), cx);
+            }));
+        let (art, art_r) = row_avatar();
+        self.surface(id, rest, hover, press, 16.0, cx)
+            .h(px(row_h()))
+            .w_full()
+            .pl(px(8.0))
+            .pr(px(2.0))
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| this.play_from(&src_play, ix, cx)))
+            .child(cover(t.artwork.as_deref(), art, art_r))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .when(playing, |d| d.child(icon(IconName::AudioLines, 13.0, c(ACCENT))))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(tx(15.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if playing { c(ACCENT) } else { c(TEXT) })
+                                    .child(t.title.clone()),
+                            ),
+                    )
+                    .child(div().truncate().text_size(tx(13.5)).text_color(c(DIM)).child(t.artist.clone())),
+            )
+            .when(liked && !opts.hide_fav, |d| d.child(crate::assets::heart(true, 13.0, c(ACCENT))))
+            .child(more)
+            .into_any_element()
+    }
+
     /// The virtualized list of `src`, filling the space it is given.
     pub fn track_list(&mut self, src: ListSrc, opts: RowOpts, cx: &mut Context<Self>) -> AnyElement {
         let count = tracks_of(self.state.read(cx), &src).len();
         let src2 = src.clone();
+        // Rows carry 8 px of their own: the covers line up with the page's padding.
+        let side = if compact_rows() { COMPACT_PAD - 8.0 } else { 20.0 };
         div()
             .flex_1()
             .min_h_0()
@@ -298,7 +388,7 @@ impl NoxxApp {
                 )
                 .track_scroll(&self.list_scroll)
                 .size_full()
-                .px(px(20.0))
+                .px(px(side))
                 .pb(px(16.0)),
             )
             .child(

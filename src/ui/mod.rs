@@ -18,6 +18,7 @@ mod import_dialog;
 pub mod images;
 mod integrations;
 mod library;
+mod mobile;
 mod lyrics_view;
 pub mod mini;
 mod nowplaying;
@@ -610,6 +611,10 @@ impl NoxxApp {
     }
 
     pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Compact: the field lives on the Search page's top bar.
+        if self.layout(window, cx).compact && self.route != Route::Search {
+            self.go(Route::Search, cx);
+        }
         let h = self.search.read(cx).focus_handle(cx);
         window.focus(&h, cx);
         self.search_open = self.search.read(cx).value().is_empty();
@@ -1087,6 +1092,26 @@ impl NoxxApp {
         let vp = window.viewport_size();
         let (vw, vh) = (f32::from(vp.width) / k, f32::from(vp.height) / k);
         let st = self.state.read(cx);
+        if compact_mode(vw) {
+            // Phone: one full-width page between the top bar and the mini player + tabs,
+            // inside the system bars.
+            let (inset_top, inset_bottom) = crate::system::insets();
+            return Layout {
+                vw,
+                vh,
+                rail_w: 0.0,
+                icons: true,
+                right_w: 0.0,
+                main_w: vw,
+                // Now Playing is the full player, with its own header: no top bar or mini
+                // player.
+                body_h: vh - inset_top - inset_bottom - COMPACT_NAV_H
+                    - if self.route == Route::NowPlaying { 0.0 } else { COMPACT_TOPBAR_H + COMPACT_NOW_H },
+                compact: true,
+                inset_top,
+                inset_bottom,
+            };
+        }
         let icons = st.prefs.rail == RailMode::Icons || vw < 860.0;
         let rail_w = if icons {
             chrome::RAIL_ICONS_W
@@ -1111,6 +1136,9 @@ impl NoxxApp {
             right_w,
             main_w: main_w.max(300.0),
             body_h: vh - TOPBAR_H - NOW_H - 12.0 - 10.0,
+            compact: false,
+            inset_top: 0.0,
+            inset_bottom: 0.0,
         }
     }
 
@@ -1193,13 +1221,30 @@ pub struct Layout {
     pub main_w: f32,
     /// Height of the panels between the top bar and the playbar.
     pub body_h: f32,
+    /// Phone layout: no rail or right panel, a bottom tab bar and a mini player.
+    pub compact: bool,
+    /// System bars (status bar, gesture/nav bar) the compact layout keeps clear of.
+    pub inset_top: f32,
+    pub inset_bottom: f32,
 }
 
 impl Layout {
-    /// Inner width of the main panel's content (padding 28 each side).
-    pub fn content_w(&self) -> f32 {
-        self.main_w - 56.0
+    /// Page side padding (16 compact, 28 otherwise).
+    pub fn pad(&self) -> f32 {
+        if self.compact { COMPACT_PAD } else { PAGE_PAD }
     }
+
+    /// Inner width of the main panel's content (`pad` each side).
+    pub fn content_w(&self) -> f32 {
+        self.main_w - 2.0 * self.pad()
+    }
+}
+
+/// Whether a window `vw` logical px wide uses the compact (phone) layout.
+/// `NOXX_COMPACT=1` forces it, for working on it from a desktop.
+pub fn compact_mode(vw: f32) -> bool {
+    static FORCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FORCED.get_or_init(|| std::env::var("NOXX_COMPACT").is_ok_and(|v| v == "1")) || vw < COMPACT_MAX_W
 }
 
 impl Render for NoxxApp {
@@ -1224,7 +1269,9 @@ impl Render for NoxxApp {
         }
         self.ambient_begin(window);
         let lay = self.layout(window, cx);
-        let lay = self.rail_motion(lay, window, cx);
+        let lay = if lay.compact { lay } else { self.rail_motion(lay, window, cx) };
+        home::set_page_layout(&lay);
+        tracks::set_compact_rows(lay.compact);
         let view = lay;
 
         let main: AnyElement = match self.route.clone() {
@@ -1248,7 +1295,7 @@ impl Render for NoxxApp {
             .h_full()
             .flex_none()
             .relative()
-            .rounded(rx(CARD_R))
+            .when(!lay.compact, |d| d.rounded(rx(CARD_R)))
             .bg(c(PANEL))
             .overflow_hidden()
             .child(main)
@@ -1256,16 +1303,17 @@ impl Render for NoxxApp {
                 d.opacity(t).mt(px(4.0 * (1.0 - t)))
             });
 
-        let mut body = div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .pl(px(12.0))
-            .pr(px(12.0))
-            .pb(px(10.0))
-            .child(self.rail(lay, cx))
-            .child(div().w(px(8.0)).flex_none())
-            .child(main);
+        let mut body = div().flex_1().min_h_0().flex();
+        body = if lay.compact {
+            body.child(main)
+        } else {
+            body.pl(px(12.0))
+                .pr(px(12.0))
+                .pb(px(10.0))
+                .child(self.rail(lay, cx))
+                .child(div().w(px(8.0)).flex_none())
+                .child(main)
+        };
         if lay.right_w > 0.0 {
             body = body
                 .child(div().w(px(10.0)).flex_none())
@@ -1337,9 +1385,20 @@ impl Render for NoxxApp {
             .when(dragging, |d| d.cursor_pointer())
             .capture_key_down(cx.listener(Self::on_key_capture))
             .children(backdrop)
-            .child(self.top_bar(lay, window, cx))
+            .when(lay.compact, |d| d.child(div().h(px(lay.inset_top)).flex_none()))
+            .map(|d| {
+                if lay.compact {
+                    d.when(self.route != Route::NowPlaying, |d| d.child(self.compact_top_bar(lay, window, cx)))
+                } else {
+                    d.child(self.top_bar(lay, window, cx).into_any_element())
+                }
+            })
             .child(body)
-            .child(self.playbar(lay, window, cx))
+            .when(!(lay.compact && self.route == Route::NowPlaying), |d| d.child(self.playbar(lay, window, cx)))
+            .when(lay.compact, |d| {
+                d.child(self.bottom_nav(lay, cx))
+                    .child(div().h(px(lay.inset_bottom)).flex_none())
+            })
             .children(self.search_popup(lay, window, cx))
             .children(self.toasts_layer())
             .children(self.tv_layer(lay, dt, window, cx))

@@ -415,9 +415,10 @@ impl NoxxApp {
         out
     }
 
-    /// The lyrics header: Word/Line, offset nudge (this song), full screen.
-    pub fn lyrics_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        self.ly_controls(false, cx)
+    /// The lyrics header: Word/Line, offset nudge (this song), full screen. `touch`
+    /// (compact) makes the buttons tap-sized.
+    pub fn lyrics_bar(&mut self, touch: bool, cx: &mut Context<Self>) -> AnyElement {
+        self.ly_controls(false, touch, cx)
     }
 
     /// A round lyrics button: tonal (or clear) at rest, the accent when `on`.
@@ -443,7 +444,7 @@ impl NoxxApp {
     /// The lyrics controls as round buttons and pill chips: the panel/page bar
     /// (with the source and full screen), or the full-screen view's floating
     /// pill (`tv`, white, with a close button).
-    fn ly_controls(&mut self, tv: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn ly_controls(&mut self, tv: bool, touch: bool, cx: &mut Context<Self>) -> AnyElement {
         let st = self.state.read(cx);
         let sweep = st.prefs.lyrics_sweep;
         let tr_avail = st.prefs.lyrics_translate;
@@ -462,7 +463,7 @@ impl NoxxApp {
             });
         let ink = if tv { c(0xFFFFFF) } else { c(TEXT) };
         let pre = if tv { "tv-ly" } else { "ly" };
-        let btn = if tv { 36.0 } else { 30.0 };
+        let btn = if tv || touch { 36.0 } else { 30.0 };
         let mode_key = format!("{pre}-mode");
         let mode = self
             .surface(mode_key, ink.opacity(0.1), ink.opacity(0.16), ink.opacity(0.22), btn / 2.0, cx)
@@ -483,7 +484,7 @@ impl NoxxApp {
             .on_click(cx.listener(|this, _, w, cx| {
                 this.run(Cmd::Prefs(std::rc::Rc::new(|p| p.lyrics_sweep = !p.lyrics_sweep)), w, cx)
             }));
-        let small = btn - 4.0;
+        let small = if touch { btn } else { btn - 4.0 };
         let minus = self
             .ly_btn(&format!("{pre}-earlier"), IconName::Minus, small, false, false, ink, cx)
             .tooltip(super::widgets::tip("Lines later (−0.25 s)"))
@@ -504,7 +505,7 @@ impl NoxxApp {
             .child(minus)
             .child(
                 div()
-                    .w(px(48.0))
+                    .w(px(if touch { 44.0 } else { 48.0 }))
                     .flex()
                     .justify_center()
                     .text_size(tx(12.0))
@@ -593,16 +594,18 @@ impl NoxxApp {
         });
         let side_w = (lay.vw * 0.28).clamp(200.0, 420.0);
         let narrow = lay.vw < 900.0;
-        let art = if narrow { 120.0 } else { side_w };
+        // Compact: a smaller cover and title over the lyrics, inside the system bars.
+        let compact = lay.compact;
+        let art = if compact { 96.0 } else if narrow { 120.0 } else { side_w };
         let art_r = if narrow { TILE_R } else { TILE_R + 12.0 };
         let white = c(0xFFFFFF);
         let side = div()
-            .w(px(if narrow { lay.vw - 80.0 } else { side_w }))
+            .w(px(if compact { lay.content_w() } else if narrow { lay.vw - 80.0 } else { side_w }))
             .flex_none()
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(18.0))
+            .gap(px(if compact { 12.0 } else { 18.0 }))
             .child(enter(
                 div()
                     .rounded(rx(art_r))
@@ -626,8 +629,8 @@ impl NoxxApp {
                                 .w_full()
                                 .truncate()
                                 .text_center()
-                                .text_size(tx(34.0))
-                                .line_height(tx(42.0))
+                                .text_size(tx(if compact { 24.0 } else { 34.0 }))
+                                .line_height(tx(if compact { 30.0 } else { 42.0 }))
                                 .font_weight(FontWeight::NORMAL)
                                 .text_color(white)
                                 .child(t.title.clone()),
@@ -637,7 +640,7 @@ impl NoxxApp {
                                 .id("tv-artist")
                                 .max_w_full()
                                 .truncate()
-                                .text_size(tx(18.0))
+                                .text_size(tx(if compact { 15.0 } else { 18.0 }))
                                 .text_color(white.opacity(0.7))
                                 .cursor_pointer()
                                 .hover(|s| s.text_color(white).underline())
@@ -651,12 +654,33 @@ impl NoxxApp {
                     1,
                 )
             }))
-            .child(self.transport("tv", 64.0, cx));
+            .child(self.transport("tv", if compact { 56.0 } else { 64.0 }, cx));
         let lyrics = self.lyrics_panel(LyricsSize::Tv, dt, window, cx);
-        let bar = self.ly_controls(true, cx);
+        let bar = self.ly_controls(true, lay.compact, cx);
         let viz = self.karaoke_viz(lay.vw, lay.vh, window, cx);
         let mut row = div().size_full().px(px(60.0)).pt(px(84.0)).pb(px(40.0)).flex().gap(px(60.0)).items_center();
         row = if narrow { row.flex_col() } else { row };
+        if compact {
+            row = div()
+                .size_full()
+                .px(px(lay.pad()))
+                .pt(px(lay.inset_top + 64.0))
+                .pb(px(lay.inset_bottom + 16.0))
+                .flex()
+                .flex_col()
+                .gap(px(16.0))
+                .items_center();
+        }
+        let lyrics_box = if compact {
+            div().w_full().flex_1().min_h_0().child(lyrics)
+        } else {
+            div().flex_1().min_w_0().h_full().max_w(px(900.0)).child(lyrics)
+        };
+        let bar = if compact {
+            div().absolute().top(px(lay.inset_top + 10.0)).left_0().right_0().flex().justify_center().child(bar)
+        } else {
+            div().absolute().top(px(24.0)).right(px(24.0)).child(bar)
+        };
         Some(
             div()
                 .id("tv")
@@ -680,9 +704,9 @@ impl NoxxApp {
                             linear_color_stop(ca(0x000000BF), 1.0),
                         )),
                 )
-                .child(row.child(side).child(div().flex_1().min_w_0().h_full().max_w(px(900.0)).child(lyrics)))
+                .child(row.child(side).child(lyrics_box))
                 .children(viz)
-                .child(div().absolute().top(px(24.0)).right(px(24.0)).child(bar))
+                .child(bar)
                 .with_animation(("tv-in", epoch), motion::anim(200), |d, t| d.opacity(t))
                 .into_any_element(),
         )

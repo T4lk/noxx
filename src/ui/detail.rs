@@ -10,6 +10,7 @@ use super::tracks::RowOpts;
 use super::widgets::{avatar, cover, empty_state, soft_shadow};
 use super::{ArtCat, Cmd, Item, Layout, ListSrc, NoxxApp};
 use crate::app_state::{Load, PageKey};
+use crate::assets::icon;
 use crate::model::{PlaylistKind, TrackRow, fmt_count, fmt_total, plural};
 use crate::motion;
 use crate::theme::*;
@@ -26,6 +27,8 @@ use std::time::{Duration, Instant};
 
 /// The hero tile's corners.
 const HERO_R: f32 = 28.0;
+/// An artist section tile's padding on a phone.
+const SECTION_PAD_COMPACT: f32 = 14.0;
 
 /// What a hero shows.
 struct Hero {
@@ -70,6 +73,16 @@ fn hero_art(w: f32, body_h: f32) -> f32 {
         104.0
     };
     (body_h * 0.3).clamp(max.min(112.0), max).floor()
+}
+
+/// The phone hero's centred cover: 60% of the tile, less on short screens.
+fn compact_art(w: f32, body_h: f32) -> f32 {
+    (w * 0.6).min(body_h * 0.34).floor()
+}
+
+/// The hero's cover size: [`compact_art`] on a phone, else [`hero_art`].
+fn art_for(lay: Layout) -> f32 {
+    if lay.compact { compact_art(lay.content_w(), lay.body_h) } else { hero_art(lay.content_w(), lay.body_h) }
 }
 
 /// A stable animation key for a page.
@@ -250,28 +263,35 @@ impl NoxxApp {
     }
 
     /// The hero tile: the big cover (or picture) and the title, over the cover's blur
-    /// and glow. `w`: the tile's width; `body_h`: the main panel's height.
+    /// and glow. On a phone (`lay.compact`) everything stacks, centred.
     #[allow(clippy::too_many_arguments)]
-    fn detail_hero(&mut self, key: &str, h: Hero, round: bool, (w, body_h): (f32, f32), actions: Vec<AnyElement>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn detail_hero(&mut self, key: &str, h: Hero, round: bool, lay: Layout, actions: Vec<AnyElement>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let (w, body_h, compact) = (lay.content_w(), lay.body_h, lay.compact);
         for old in HERO.with(|c| std::mem::take(&mut c.borrow_mut().old)) {
             let _ = window.drop_image(old);
         }
         let id = page_hash(key);
-        let wide = w >= 640.0;
+        let wide = !compact && w >= 640.0;
         // Side by side unless the tile is really narrow (the list below needs the room).
-        let stack = w < 280.0;
-        let art_size = hero_art(w, body_h);
+        let stack = compact || w < 280.0;
+        let art_size = if compact { compact_art(w, body_h) } else { hero_art(w, body_h) };
         let cell = self.cell("detail-hero");
         let measured = f32::from(cell.get().size.height);
         let hh = if measured > 0.0 { measured } else { art_size + 56.0 };
         let art = self.detail_art(h.art_src.as_deref(), window, cx);
         let url = h.art_src.as_deref().map(|s| super::images::sized(s, 200.0)).unwrap_or_default();
-        let centre = if !stack { (if wide { 32.0 } else { 20.0 } + art_size / 2.0, hh / 2.0, art_size * 1.5) } else { (w * 0.3, hh * 0.3, art_size * 1.6) };
+        let centre = if compact {
+            (w / 2.0, 20.0 + art_size / 2.0, art_size * 1.4)
+        } else if !stack {
+            (if wide { 32.0 } else { 20.0 } + art_size / 2.0, hh / 2.0, art_size * 1.5)
+        } else {
+            (w * 0.3, hh * 0.3, art_size * 1.6)
+        };
         let glow = art.as_ref().and_then(|a| self.detail_glow(&url, (w, hh), centre, a.pair, window, cx));
         let backdrop = Self::detail_backdrop(art.as_ref(), id);
         let title_size = if wide {
             (w * 0.05).clamp(34.0, 52.0)
-        } else if w >= 460.0 {
+        } else if !compact && w >= 460.0 {
             30.0
         } else {
             24.0
@@ -294,9 +314,11 @@ impl NoxxApp {
             .flex()
             .flex_col()
             .gap(px(10.0))
+            .when(compact, |d| d.w_full().items_center().text_center())
             .child(enter(div().flex().child(kicker), ("detail-k", id), 1))
             .child(enter(
                 div()
+                    .when(compact, |d| d.w_full())
                     .text_size(tx(title_size))
                     .line_height(tx(title_size * 1.12))
                     .font_weight(FontWeight::MEDIUM)
@@ -311,12 +333,17 @@ impl NoxxApp {
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
-                    .child(div().text_size(tx(14.0)).text_color(c(DIM)).child(h.sub))
+                    .when(compact, |d| d.w_full())
+                    .child(div().when(compact, |d| d.truncate()).text_size(tx(14.0)).text_color(c(DIM)).child(h.sub))
                     .children(h.description.map(|d| div().text_size(tx(13.0)).text_color(c(MUTE)).line_clamp(2).child(d))),
                 ("detail-s", id),
                 3,
             ))
-            .child(enter(div().pt(px(6.0)).flex().flex_wrap().items_center().gap(px(10.0)).children(actions), ("detail-a", id), 4));
+            .child(enter(
+                div().pt(px(6.0)).flex().flex_wrap().items_center().when(compact, |d| d.justify_center()).gap(px(10.0)).children(actions),
+                ("detail-a", id),
+                4,
+            ));
         let pic = div()
             .flex_none()
             .rounded(rx(shadow_r))
@@ -336,12 +363,12 @@ impl NoxxApp {
                 div()
                     .relative()
                     .w_full()
-                    .px(px(if wide { 32.0 } else { 20.0 }))
+                    .px(px(if wide { 32.0 } else if compact { 16.0 } else { 20.0 }))
                     .py(px(if wide { 28.0 } else { 20.0 }))
                     .flex()
                     .when(stack, |d| d.flex_col())
-                    .when(!stack, |d| d.items_center())
-                    .gap(px(if wide { 32.0 } else { 18.0 }))
+                    .when(!stack || compact, |d| d.items_center())
+                    .gap(px(if wide { 32.0 } else if compact { 16.0 } else { 18.0 }))
                     .child(div().flex_none().with_animation(("detail-art", id), stagger(0, 0), |d, t| d.opacity(t).mt(px(12.0 * (1.0 - t)))).child(pic))
                     .child(text),
             )
@@ -365,13 +392,58 @@ impl NoxxApp {
     }
 
     /// The list under a hero: the hero padded like a page, then the rows.
-    fn detail_list_page(hero: AnyElement, body: AnyElement) -> AnyElement {
+    fn detail_list_page(lay: Layout, hero: AnyElement, body: AnyElement) -> AnyElement {
         div()
             .size_full()
             .flex()
             .flex_col()
-            .child(div().flex_none().px(px(28.0)).pt(px(20.0)).pb(px(14.0)).child(hero))
+            .child(div().flex_none().px(px(lay.pad())).pt(px(if lay.compact { 8.0 } else { 20.0 })).pb(px(if lay.compact { 10.0 } else { 14.0 })).child(hero))
             .child(body)
+            .into_any_element()
+    }
+
+    /// Phone: once a list of `n` rows taller than the page is scrolled, the hero gives
+    /// way to [`Self::detail_mini_head`] so the rows get the screen.
+    fn hero_folded(&self, lay: Layout, n: usize) -> bool {
+        if !lay.compact || n as f32 * row_h() <= lay.body_h {
+            return false;
+        }
+        let y = -f32::from(self.list_scroll.0.borrow().base_handle.offset().y) / scale();
+        y > 24.0
+    }
+
+    /// The folded hero: a small cover, the title and subtitle, and a round Play.
+    fn detail_mini_head(&mut self, key: &str, art: AnyElement, title: String, sub: String, src: ListSrc, cx: &mut Context<Self>) -> AnyElement {
+        let play = self
+            .surface(format!("{key}-mini-play"), c(ACCENT), c(ACCENT_HOVER), c(ACCENT_PRESS), 22.0, cx)
+            .size(px(44.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon(IconName::Play, 18.0, c(ON_ACCENT)))
+            .on_click(cx.listener(move |this, _, _, cx| this.play_all(&src, false, cx)));
+        div()
+            .w_full()
+            .h(px(68.0))
+            .px(px(10.0))
+            .rounded(rx(TILE_R))
+            .bg(c(RAISED))
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .child(div().flex_none().child(art))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .child(div().truncate().text_size(tx(16.0)).font_weight(FontWeight::MEDIUM).text_color(c(TEXT)).child(title))
+                    .child(div().truncate().text_size(tx(13.0)).text_color(c(DIM)).child(sub)),
+            )
+            .child(play)
             .into_any_element()
     }
 
@@ -386,29 +458,36 @@ impl NoxxApp {
         let n = likes.len();
         let first = likes.iter().find_map(|t| t.artwork.clone());
         let synced = crate::likes::synced_text(st.account.signed_in, st.likes_page.spotify_connected);
-        let actions = self.play_buttons("lk", ListSrc::Likes, cx);
-        let hero = self.detail_hero(
-            "likes",
-            Hero {
-                art: Self::detail_cover(PlaylistKind::Liked, None, hero_art(lay.content_w(), lay.body_h)),
-                art_src: first,
-                kicker: "Playlist".into(),
-                title: "Liked Songs".into(),
-                sub: join_parts([plural(n, "song", "songs"), fmt_total(total), synced.to_string()]),
-                description: None,
-            },
-            false,
-            (lay.content_w(), lay.body_h),
-            actions,
-            window,
-            cx,
-        );
+        super::tracks::set_compact_rows(lay.compact);
+        let sub = join_parts([plural(n, "song", "songs"), fmt_total(total), synced.to_string()]);
+        let hero = if self.hero_folded(lay, n) {
+            let art = Self::detail_cover(PlaylistKind::Liked, None, 48.0);
+            self.detail_mini_head("lk", art, "Liked Songs".into(), sub, ListSrc::Likes, cx)
+        } else {
+            let actions = self.play_buttons("lk", ListSrc::Likes, cx);
+            self.detail_hero(
+                "likes",
+                Hero {
+                    art: Self::detail_cover(PlaylistKind::Liked, None, art_for(lay)),
+                    art_src: first,
+                    kicker: "Playlist".into(),
+                    title: "Liked Songs".into(),
+                    sub,
+                    description: None,
+                },
+                false,
+                lay,
+                actions,
+                window,
+                cx,
+            )
+        };
         let body = if n == 0 {
             empty_state(IconName::Heart, "No liked songs yet", Some("Tap the heart on any song.".into()))
         } else {
             self.track_list(ListSrc::Likes, RowOpts { hide_fav: true, like_badges: true }, cx)
         };
-        Self::detail_list_page(hero, body)
+        Self::detail_list_page(lay, hero, body)
     }
 
     pub(super) fn page_view(&mut self, key: PageKey, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -418,10 +497,36 @@ impl NoxxApp {
             Some(other) => return Self::loading_state(other).unwrap_or_else(|| div().into_any_element()),
             None => return super::widgets::centered_spinner("page-spin"),
         };
+        super::tracks::set_compact_rows(lay.compact);
         let src = ListSrc::Page(key.clone());
         let total: u64 = page.tracks.iter().map(|t| t.duration_ms).sum();
         let n = page.tracks.len();
+        let art_src = page.card.artwork.clone().or_else(|| page.tracks.iter().find_map(|t| t.artwork.clone()));
+        // The subtitle may already count the songs ("12 songs"): no repeats.
+        let sub = join_parts(page.card.subtitle.split(" · ").map(str::to_string).chain([plural(n, "song", "songs"), fmt_total(total)]));
+        let body = if n == 0 {
+            empty_state(
+                IconName::ListMusic,
+                "This playlist is empty",
+                Some("Add songs from their ⋯ menu: Add to playlist.".into()),
+            )
+        } else {
+            self.track_list(src.clone(), RowOpts::default(), cx)
+        };
+        if self.hero_folded(lay, n) {
+            let art = Self::detail_cover(page.card.kind, art_src.as_deref(), 48.0);
+            let head = self.detail_mini_head("pg", art, page.card.title.clone(), sub, src, cx);
+            return Self::detail_list_page(lay, head, body);
+        }
         let mut actions = self.play_buttons("pg", src.clone(), cx);
+        if lay.compact && n > 0 {
+            let tracks = page.tracks.clone();
+            actions.push(
+                self.lib_round("pg-dl", IconName::Download, 42.0, cx)
+                    .on_click(cx.listener(move |this, _, w, cx| this.run(Cmd::DownloadAll(tracks.clone()), w, cx)))
+                    .into_any_element(),
+            );
+        }
         let local = page.card.kind == PlaylistKind::Local;
         let more_cell = self.cell("pg-more");
         let (pid, pname, tracks) = (page.card.id.clone(), page.card.title.clone(), page.tracks.clone());
@@ -454,10 +559,7 @@ impl NoxxApp {
                 }))
                 .into_any_element(),
         );
-        let art_src = page.card.artwork.clone().or_else(|| page.tracks.iter().find_map(|t| t.artwork.clone()));
-        let art = Self::detail_cover(page.card.kind, page.card.artwork.as_deref(), hero_art(lay.content_w(), lay.body_h));
-        // The subtitle may already count the songs ("12 songs"): no repeats.
-        let sub = join_parts(page.card.subtitle.split(" · ").map(str::to_string).chain([plural(n, "song", "songs"), fmt_total(total)]));
+        let art = Self::detail_cover(page.card.kind, page.card.artwork.as_deref(), art_for(lay));
         let hero = self.detail_hero(
             &format!("{key:?}"),
             Hero {
@@ -469,30 +571,22 @@ impl NoxxApp {
                 description: page.description.clone(),
             },
             false,
-            (lay.content_w(), lay.body_h),
+            lay,
             actions,
             window,
             cx,
         );
-        let body = if n == 0 {
-            empty_state(
-                IconName::ListMusic,
-                "This playlist is empty",
-                Some("Add songs from their ⋯ menu: Add to playlist.".into()),
-            )
-        } else {
-            self.track_list(src, RowOpts::default(), cx)
-        };
-        Self::detail_list_page(hero, body)
+        Self::detail_list_page(lay, hero, body)
     }
 
     /// An artist page section: a tile with a shape badge, a title, a caption and an
-    /// optional element on the right, then the body.
+    /// optional element on the right, then the body. Tighter on a phone (`compact`).
     #[allow(clippy::too_many_arguments)]
-    fn detail_section(&self, id: u64, k: usize, shapes: (usize, usize), glyph: IconName, fill: (Hsla, Hsla), title: &str, sub: String, right: Option<AnyElement>, body: AnyElement) -> AnyElement {
+    fn detail_section(&self, id: u64, k: usize, shapes: (usize, usize), glyph: IconName, fill: (Hsla, Hsla), title: &str, sub: String, right: Option<AnyElement>, body: AnyElement, compact: bool) -> AnyElement {
+        let (badge, glyph_size) = if compact { (36.0, 16.0) } else { (44.0, 19.0) };
         let tile = div()
             .w_full()
-            .p(px(20.0))
+            .p(px(if compact { SECTION_PAD_COMPACT } else { 20.0 }))
             .rounded(rx(TILE_R))
             .bg(c(RAISED))
             .flex()
@@ -502,15 +596,15 @@ impl NoxxApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(14.0))
-                    .child(shape_badge(("detail-sec-b", id << 4 | k as u64), shapes.0, shapes.1, 44.0, fill.0, glyph, fill.1, 19.0))
+                    .gap(px(if compact { 12.0 } else { 14.0 }))
+                    .child(shape_badge(("detail-sec-b", id << 4 | k as u64), shapes.0, shapes.1, badge, fill.0, glyph, fill.1, glyph_size))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().text_size(tx(18.0)).text_color(c(TEXT)).child(title.to_string()))
+                            .child(div().when(compact, |d| d.truncate()).text_size(tx(18.0)).text_color(c(TEXT)).child(title.to_string()))
                             .when(!sub.is_empty(), |d| d.child(div().truncate().text_size(tx(13.0)).text_color(c(DIM)).child(sub))),
                     )
                     .children(right),
@@ -527,6 +621,7 @@ impl NoxxApp {
             None => return super::widgets::centered_spinner("artist-spin"),
         };
         let light = super::glow::is_light(&st.prefs, self.glow.auto);
+        super::tracks::set_compact_rows(lay.compact);
         let cw = lay.content_w();
         let hid = page_hash(&format!("artist:{id}"));
         let src = ListSrc::ArtistPopular(id.to_string());
@@ -536,9 +631,13 @@ impl NoxxApp {
         let play = self
             .pill("ar-play", Some(IconName::Play), "Play", true, 42.0, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.play_artist(&id1, false, cx)));
-        let shuffle = self
-            .pill("ar-shuffle", Some(IconName::Shuffle), "Shuffle", false, 42.0, cx)
-            .on_click(cx.listener(move |this, _, _, cx| this.play_artist(&id2, true, cx)));
+        // A phone fits Play, Shuffle, Follow and radio on one line with a round Shuffle.
+        let shuffle = if lay.compact {
+            self.lib_round("ar-shuffle", IconName::Shuffle, 42.0, cx)
+        } else {
+            self.pill("ar-shuffle", Some(IconName::Shuffle), "Shuffle", false, 42.0, cx)
+        };
+        let shuffle = shuffle.on_click(cx.listener(move |this, _, _, cx| this.play_artist(&id2, true, cx)));
         let aid = id.to_string();
         let follow = self
             .pill(
@@ -563,7 +662,7 @@ impl NoxxApp {
                 }
             }));
         let actions = vec![play.into_any_element(), shuffle.into_any_element(), follow.into_any_element(), radio.into_any_element()];
-        let pic = hero_art(cw, lay.body_h);
+        let pic = art_for(lay);
         let mut sub = Vec::new();
         if let Some(f) = a.artist.followers {
             sub.push(format!("{} followers", fmt_count(f)));
@@ -582,7 +681,7 @@ impl NoxxApp {
                 description: None,
             },
             true,
-            (cw, lay.body_h),
+            lay,
             actions,
             window,
             cx,
@@ -611,10 +710,16 @@ impl NoxxApp {
                 "The songs people play most".into(),
                 more,
                 div().flex().flex_col().mx(px(-8.0)).children(rows).into_any_element(),
+                lay.compact,
             ));
             k += 1;
         }
-        let w = card_w(cw - 40.0, per_row(cw - 40.0, 150.0, 8.0), 8.0).min(180.0);
+        // A phone shows a bit over two cards, so the row reads as scrollable.
+        let w = if lay.compact {
+            ((cw - 2.0 * SECTION_PAD_COMPACT) * 0.44).floor()
+        } else {
+            card_w(cw - 40.0, per_row(cw - 40.0, 150.0, 8.0), 8.0).min(180.0)
+        };
         let discs = [
             (&a.albums, "Albums", ArtCat::Albums, "ar-albums", "ar-all-albums", (COOKIE_12, FLOWER), IconName::Disc3, "album", "albums"),
             (&a.singles, "Singles and EPs", ArtCat::Singles, "ar-singles", "ar-all-singles", (CLOVER_4, CLOVER_8), IconName::Music2, "release", "releases"),
@@ -627,7 +732,7 @@ impl NoxxApp {
             let cards: Vec<AnyElement> = list.iter().map(|x| self.lib_album_card(x, w, cx)).collect();
             let body = div().mx(px(-6.0)).child(self.hrow(row_id, cards, 8.0)).into_any_element();
             let more = self.show_all(all_id, id, cat, cx);
-            out.push(self.detail_section(hid, k, shapes, glyph, fill, title, plural(list.len(), one, many), Some(more), body));
+            out.push(self.detail_section(hid, k, shapes, glyph, fill, title, plural(list.len(), one, many), Some(more), body, lay.compact));
             k += 1;
         }
         if !a.tracks.is_empty() {
@@ -644,6 +749,7 @@ impl NoxxApp {
                 format!("{} · newest first", plural(total, "upload", "uploads")),
                 Some(more),
                 div().flex().flex_col().mx(px(-8.0)).children(rows).into_any_element(),
+                lay.compact,
             ));
             k += 1;
         }
@@ -652,19 +758,20 @@ impl NoxxApp {
             let cards: Vec<AnyElement> = a.related.iter().map(|x| self.lib_artist_card(x, aw, cx)).collect();
             let body = div().mx(px(-6.0)).child(self.hrow("ar-related", cards, 8.0)).into_any_element();
             let more = self.show_all("ar-all-related", id, ArtCat::Related, cx);
-            out.push(self.detail_section(hid, k, (FLOWER, COOKIE_12), IconName::Headphones, fill, "Fans also like", "Artists their listeners play".into(), Some(more), body));
+            out.push(self.detail_section(hid, k, (FLOWER, COOKIE_12), IconName::Headphones, fill, "Fans also like", "Artists their listeners play".into(), Some(more), body, lay.compact));
             k += 1;
         }
         if let Some(bio) = &a.bio {
             let body = div()
                 .flex()
                 .gap(px(18.0))
-                .child(div().flex_none().rounded_full().shadow(soft_shadow()).child(avatar(a.artist.avatar.as_deref(), 72.0)))
-                .child(div().flex_1().text_size(tx(14.0)).line_height(tx(21.0)).text_color(c(DIM)).child(bio.clone()))
+                // The hero shows the picture already; a phone gives the text the width.
+                .when(!lay.compact, |d| d.child(div().flex_none().rounded_full().shadow(soft_shadow()).child(avatar(a.artist.avatar.as_deref(), 72.0))))
+                .child(div().flex_1().when(lay.compact, |d| d.min_w_0()).text_size(tx(14.0)).line_height(tx(21.0)).text_color(c(DIM)).child(bio.clone()))
                 .into_any_element();
-            out.push(self.detail_section(hid, k, (SOFT_BURST, PUFFY_SQUARE), IconName::Info, fill, "About", a.artist.name.clone(), None, body));
+            out.push(self.detail_section(hid, k, (SOFT_BURST, PUFFY_SQUARE), IconName::Info, fill, "About", a.artist.name.clone(), None, body, lay.compact));
         }
-        self.page("artist", out)
+        self.lay_page(lay, "artist", out)
     }
 }
 

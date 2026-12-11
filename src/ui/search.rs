@@ -4,11 +4,12 @@
 
 use super::chrome::source_icon;
 use super::expressive::{CLOVER_4, CLOVER_8, COOKIE_9, COOKIE_12, FLOWER, SOFT_BURST, SUNNY, TILE_R, enter, shape_badge, tile};
-use super::home::{CARD_R, card_w, heading, per_row, rise};
+use super::home::{CARD_R, card_w, heading, per_row, rise, set_page_layout};
 use super::tracks::RowOpts;
-use super::widgets::{cover, empty_state, soft_shadow};
+use super::widgets::{cover, empty_state, probe, soft_shadow};
 use super::{Cmd, Layout, ListSrc, NoxxApp, Route};
 use crate::app_state::Load;
+use crate::assets::icon;
 use crate::model::{AlbumCard, Source, TrackRow, plural};
 use crate::theme::*;
 #[allow(unused_imports)]
@@ -38,18 +39,26 @@ impl NoxxApp {
     }
 
     pub(super) fn search_view(&mut self, lay: Layout, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        set_page_layout(&lay);
+        // Compact: the field is on this page's top bar, so clearing it goes back to the
+        // recent searches.
+        let cleared = lay.compact && self.search.read(cx).value().trim().is_empty();
         let st = self.state.read(cx);
         let cw = lay.content_w();
         let source = st.search_source;
         let page = match &st.search {
+            _ if cleared => {
+                let recent = if st.prefs.search_history { st.recent_searches.clone() } else { Vec::new() };
+                return self.recent_view(lay, recent, cx);
+            }
             None => {
                 let recent = st.recent_searches.clone();
-                return self.recent_view(recent, cx);
+                return self.recent_view(lay, recent, cx);
             }
             Some(Load::Ready(p)) => p.clone(),
             Some(other) => {
                 let el = Self::loading_state(other).unwrap_or_else(|| div().into_any_element());
-                let head = self.search_head("Searching…".into(), "Search".into(), source, cx);
+                let head = self.search_head(lay, "Searching…".into(), "Search".into(), source, cx);
                 return self.page("search", vec![head, el]);
             }
         };
@@ -67,14 +76,14 @@ impl NoxxApp {
         }
 
         let kicker = format!("{} · {}", plural(page.tracks.len(), "track", "tracks"), page.source.label());
-        let mut out: Vec<AnyElement> = vec![self.search_head(format!("“{}”", page.query), kicker, page.source, cx)];
+        let mut out: Vec<AnyElement> = vec![self.search_head(lay, format!("“{}”", page.query), kicker, page.source, cx)];
 
         // The top result as a hero, the artists beside it when there is room.
         let wide = cw >= 820.0;
-        let hero = page.tracks.first().map(|t| self.search_hero(t, wide, cx));
+        let hero = page.tracks.first().map(|t| self.search_hero(t, wide, lay.compact, cx));
         let artists = if artists_on && !page.artists.is_empty() {
             let cards: Vec<AnyElement> = page.artists.iter().map(|a| self.artist_card(a, 96.0, cx)).collect();
-            let row = self.hrow("search-artists", rise("search-artists", 2, cards), 16.0);
+            let row = self.hrow("search-artists", rise("search-artists", 2, cards), if lay.compact { 12.0 } else { 16.0 });
             Some(
                 tile(
                     shape_badge("search-artists-b", CLOVER_8, COOKIE_9, 48.0, c(ACCENT), IconName::MicVocal, c(ON_ACCENT), 20.0),
@@ -103,9 +112,14 @@ impl NoxxApp {
         }
 
         if albums_on && !page.albums.is_empty() {
-            let w = card_w(cw, per_row(cw, 130.0, 20.0), 20.0).min(160.0);
+            // Compact: about two and a half cards across, the next one peeking in.
+            let (w, gap) = if lay.compact {
+                (((cw - 2.0 * 14.0) / 2.4).floor(), 14.0)
+            } else {
+                (card_w(cw, per_row(cw, 130.0, 20.0), 20.0).min(160.0), 20.0)
+            };
             let cards: Vec<AnyElement> = page.albums.iter().map(|a| self.album_card(a, w, cx)).collect();
-            let body = self.hrow("search-albums", rise("search-albums", 4, cards), 20.0);
+            let body = self.shelf(lay, "search-albums", rise("search-albums", 4, cards), gap);
             out.push(self.home_section("search-albums", 3, IconName::Disc3, (FLOWER, CLOVER_4), "Albums", None, body));
         }
 
@@ -128,13 +142,40 @@ impl NoxxApp {
                         .child(super::widgets::spinner("search-more", 20.0, c(DIM))),
                 );
             }
+            let sub = format!("{} from {}", plural(page.tracks.len(), "song", "songs"), page.source.label());
+            if lay.compact {
+                // On a phone the rows take the full width, under a plain header.
+                let play = self
+                    .icon_btn("search-play-all", IconName::Play, 44.0, 18.0, true, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.play_all(&ListSrc::Search, false, cx)));
+                let head = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_size(tx(18.0)).text_color(c(TEXT)).child("Tracks"))
+                            .child(div().truncate().text_size(tx(13.0)).text_color(c(DIM)).child(sub)),
+                    )
+                    .child(play);
+                out.push(enter(
+                    div().w_full().flex().flex_col().gap(px(8.0)).child(head).child(list),
+                    "search-tracks-in",
+                    4,
+                ));
+                return self.page("search", out);
+            }
             let play = self
                 .pill("search-play-all", Some(IconName::Play), "Play all", false, 38.0, cx)
                 .on_click(cx.listener(|this, _, _, cx| this.play_all(&ListSrc::Search, false, cx)));
             let t = tile(
                 shape_badge("search-tracks-b", COOKIE_9, SOFT_BURST, 48.0, c(ACCENT), IconName::ListMusic, c(ON_ACCENT), 20.0),
                 "Tracks",
-                format!("{} from {}", plural(page.tracks.len(), "song", "songs"), page.source.label()),
+                sub,
                 list.into_any_element(),
             );
             out.push(enter(
@@ -146,19 +187,31 @@ impl NoxxApp {
         self.page("search", out)
     }
 
-    /// The results' heading, with the sources to search as pills.
-    fn search_head(&mut self, title: String, kicker: String, current: Source, cx: &mut Context<Self>) -> AnyElement {
-        let mut pills = div().flex().flex_wrap().gap(px(8.0));
+    /// The results' heading, with the sources to search as pills. Compact: the query is
+    /// in the top bar, so just the kicker over a row of source chips.
+    fn search_head(&mut self, lay: Layout, title: String, kicker: String, current: Source, cx: &mut Context<Self>) -> AnyElement {
+        let mut chips = Vec::new();
         for s in Source::SEARCHABLE {
-            pills = pills.child(
+            chips.push(
                 self.pill(&format!("search-src-{}", s.label()), Some(source_icon(s)), s.label(), s == current, 38.0, cx)
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if this.state.read(cx).search_source != s {
                             this.run(Cmd::SetSource(s), w, cx)
                         }
-                    })),
+                    }))
+                    .into_any_element(),
             );
         }
+        if lay.compact {
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(enter(div().truncate().text_size(tx(14.0)).text_color(c(DIM)).child(kicker), "search-head", 0))
+                .child(enter(div().child(self.shelf(lay, "search-src", chips, 8.0)), "search-src", 1))
+                .into_any_element();
+        }
+        let pills = div().flex().flex_wrap().gap(px(8.0)).children(chips);
         div()
             .flex()
             .flex_wrap()
@@ -171,26 +224,50 @@ impl NoxxApp {
     }
 
     /// The top result: a big cover, the title in large light type, play and shuffle.
-    fn search_hero(&mut self, t: &TrackRow, wide: bool, cx: &mut Context<Self>) -> AnyElement {
-        let size = if wide { 148.0 } else { 112.0 };
+    /// Compact: tighter, with a "more" button for the menu a right-click opens.
+    fn search_hero(&mut self, t: &TrackRow, wide: bool, compact: bool, cx: &mut Context<Self>) -> AnyElement {
+        let size = if wide {
+            148.0
+        } else if compact {
+            96.0
+        } else {
+            112.0
+        };
         let tm = t.clone();
+        let more = compact.then(|| {
+            let cell = self.cell("search-hero-more");
+            let tm = t.clone();
+            self.icon_btn("search-hero-more", IconName::Ellipsis, 40.0, 18.0, false, cx)
+                .child(probe(&cell))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let b = cell.get();
+                    this.open_track_menu(&tm, None, point(b.left(), b.bottom()), cx)
+                }))
+        });
         let play = self
             .pill("search-hero-play", Some(IconName::Play), "Play", true, 42.0, cx)
             .on_click(cx.listener(|this, _, _, cx| this.play_from(&ListSrc::Search, 0, cx)));
         let shuffle = self
-            .pill("search-hero-shuffle", Some(IconName::Shuffle), "Shuffle all", false, 42.0, cx)
+            .pill("search-hero-shuffle", Some(IconName::Shuffle), if compact { "Shuffle" } else { "Shuffle all" }, false, 42.0, cx)
             .on_click(cx.listener(|this, _, _, cx| this.play_all(&ListSrc::Search, true, cx)));
-        let (ts, lh) = if wide { (32.0, 38.0) } else { (26.0, 32.0) };
+        let (ts, lh) = if wide {
+            (32.0, 38.0)
+        } else if compact {
+            (22.0, 28.0)
+        } else {
+            (26.0, 32.0)
+        };
+        let space = if compact { 16.0 } else { 24.0 };
         div()
             .id("search-hero")
             .flex_1()
             .min_w_0()
-            .p(px(24.0))
+            .p(px(space))
             .rounded(rx(TILE_R))
             .bg(c(RAISED))
             .flex()
             .items_center()
-            .gap(px(24.0))
+            .gap(px(space))
             .child(div().flex_none().rounded(rx(24.0)).shadow(soft_shadow()).child(cover(t.artwork.as_deref(), size, 24.0)))
             .child(
                 div()
@@ -205,7 +282,8 @@ impl NoxxApp {
                             .items_center()
                             .gap(px(10.0))
                             .child(shape_badge("search-hero-b", SUNNY, COOKIE_12, 30.0, c(ACCENT), IconName::Sparkles, c(ON_ACCENT), 14.0))
-                            .child(div().text_size(tx(13.5)).text_color(c(DIM)).child("Top result")),
+                            .child(div().flex_1().text_size(tx(13.5)).text_color(c(DIM)).child("Top result"))
+                            .children(more),
                     )
                     .child(div().truncate().text_size(tx(ts)).line_height(tx(lh)).text_color(c(TEXT)).child(t.title.clone()))
                     .child(div().truncate().text_size(tx(15.0)).text_color(c(DIM)).child(t.artist.clone()))
@@ -219,9 +297,13 @@ impl NoxxApp {
     }
 
     /// No search yet: recent searches as pills (or a hint).
-    fn recent_view(&mut self, recent: Vec<String>, cx: &mut Context<Self>) -> AnyElement {
+    fn recent_view(&mut self, lay: Layout, recent: Vec<String>, cx: &mut Context<Self>) -> AnyElement {
         let source = self.state.read(cx).search_source;
-        let mut out: Vec<AnyElement> = vec![self.search_head("Search".into(), "Find something to play".into(), source, cx)];
+        let mut out: Vec<AnyElement> = vec![self.search_head(lay, "Search".into(), "Find something to play".into(), source, cx)];
+        if lay.compact {
+            out.push(self.recent_list(recent, source, cx));
+            return self.page("search", out);
+        }
         if recent.is_empty() {
             out.push(empty_state(
                 IconName::Search,
@@ -254,6 +336,67 @@ impl NoxxApp {
             1,
         ));
         self.page("search", out)
+    }
+}
+
+impl NoxxApp {
+    /// Compact, empty field: the recent searches as full-width rows (or a prompt).
+    fn recent_list(&mut self, recent: Vec<String>, source: Source, cx: &mut Context<Self>) -> AnyElement {
+        if recent.is_empty() {
+            return enter(
+                div().w_full().child(empty_state(
+                    IconName::Search,
+                    "Find something to play",
+                    Some(format!("Type above to search {}, or pick another source.", source.label())),
+                )),
+                "rs-empty-in",
+                2,
+            );
+        }
+        let clear = self
+            .pill("rs-clear", None, "Clear", false, 36.0, cx)
+            .on_click(cx.listener(|this, _, w, cx| this.run(Cmd::ClearRecent, w, cx)));
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .mx(px(-8.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .pl(px(8.0))
+                    .pb(px(4.0))
+                    .child(div().text_size(tx(18.0)).text_color(c(TEXT)).child("Recent searches"))
+                    .child(clear),
+            );
+        for (i, q) in recent.iter().enumerate() {
+            let q2 = q.clone();
+            let row = self
+                .surface(format!("rs-{i}"), c(TEXT).opacity(0.0), c(TEXT).opacity(0.06), c(TEXT).opacity(0.12), 16.0, cx)
+                .h(px(52.0))
+                .px(px(8.0))
+                .flex()
+                .items_center()
+                .gap(px(14.0))
+                .cursor_pointer()
+                .child(
+                    div()
+                        .size(px(36.0))
+                        .flex_none()
+                        .rounded_full()
+                        .bg(c(TEXT).opacity(0.08))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(IconName::Clock, 16.0, c(DIM))),
+                )
+                .child(div().flex_1().min_w_0().truncate().text_size(tx(15.0)).text_color(c(TEXT)).child(q.clone()))
+                .child(icon(IconName::ChevronRight, 16.0, c(MUTE)))
+                .on_click(cx.listener(move |this, _, w, cx| this.run(Cmd::Search(q2.clone()), w, cx)));
+            col = col.child(enter(row, ("rs-in", i as u64), 2 + i.min(8)));
+        }
+        col.into_any_element()
     }
 }
 

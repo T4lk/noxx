@@ -21,6 +21,8 @@ use gpui_kit::*;
 
 const ROW_H: f32 = 44.0;
 const LIST_H: f32 = 300.0;
+/// The song list's height on a phone (the dialog scrolls past it).
+const LIST_H_COMPACT: f32 = 240.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum RowFilter {
@@ -181,15 +183,22 @@ impl NoxxApp {
             return None;
         }
         let epoch = self.import_dialog.epoch;
+        let vp = window.viewport_size();
+        let (vw, vh) = (f32::from(vp.width) / scale(), f32::from(vp.height) / scale());
+        let compact = super::compact_mode(vw);
         let has_job = self.state.read(cx).import.is_some();
-        let content = if has_job { self.import_progress(cx) } else { self.import_form(window, cx) };
-        let vh = f32::from(window.viewport_size().height) / scale();
+        let content = if has_job { self.import_progress(compact, cx) } else { self.import_form(compact, window, cx) };
+        // Phone: nearly the full width, inside the system bars, and it scrolls
+        // when taller than the screen.
+        let (inset_top, inset_bottom) = if compact { crate::system::insets() } else { (0.0, 0.0) };
+        let (width, max_h) = if compact { (vw - 2.0 * COMPACT_PAD, vh - inset_top - inset_bottom - 2.0 * COMPACT_PAD) } else { (580.0, vh * 0.88) };
         let panel = div()
             .id("import-dialog")
-            .max_h(px(vh * 0.88))
+            .max_h(px(max_h))
+            .when(compact, |d| d.overflow_y_scroll())
             .bg(c(PANEL))
             .rounded(rx(28.0))
-            .p(px(28.0))
+            .p(px(if compact { 20.0 } else { 28.0 }))
             .shadow(sheet_shadow())
             .flex()
             .flex_col()
@@ -197,7 +206,7 @@ impl NoxxApp {
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .children(content);
-        let panel = grow_in(panel, ("import-pop", epoch), 580.0);
+        let panel = grow_in(panel, ("import-pop", epoch), width);
         Some(
             div()
                 .id("import-scrim")
@@ -207,6 +216,7 @@ impl NoxxApp {
                 .size_full()
                 .occlude()
                 .bg(ca(SCRIM))
+                .when(compact, |d| d.pt(px(inset_top)).pb(px(inset_bottom)))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -227,7 +237,7 @@ impl NoxxApp {
 
     // ------------------------------------------------------------ form
 
-    fn import_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn import_form(&mut self, compact: bool, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let spotify_in = self.state.read(cx).integrations.spotify.as_ref().is_some_and(|s| s.signed_in());
         let picked = self.import_dialog.source;
         let mut out = Self::import_title(
@@ -245,7 +255,7 @@ impl NoxxApp {
             let on = picked == Some(s);
             let glyph = if s == ImportSource::SpotifyLikes { Some(IconName::Heart) } else { None };
             chips = chips.child(
-                self.button(format!("imp-src-{s:?}"), glyph, Some(s.label().into()), if on { Kind::Accent } else { Kind::OnRaised }, 34.0, cx)
+                self.button(format!("imp-src-{s:?}"), glyph, Some(s.label().into()), if on { Kind::Accent } else { Kind::OnRaised }, if compact { 40.0 } else { 34.0 }, cx)
                     .on_click(cx.listener(move |this, _, w, cx| this.pick_import_source(s, w, cx))),
             );
         }
@@ -290,7 +300,7 @@ impl NoxxApp {
         for t in targets {
             choices.push((t.1.clone(), Cmd::ImportTarget(Some(t))));
         }
-        let dd = self.dropdown("imp-target", current, choices, 220.0, cx);
+        let dd = self.dropdown("imp-target", current, choices, if compact { 150.0 } else { 220.0 }, cx);
         out.push(
             div()
                 .p(px(12.0))
@@ -315,13 +325,13 @@ impl NoxxApp {
             .button("imp-go", Some(IconName::Import), Some("Import".into()), if ready { Kind::Accent } else { Kind::OnRaised }, 40.0, cx)
             .when(!ready, |d| d.opacity(0.5))
             .on_click(cx.listener(|this, _, w, cx| this.submit_import(w, cx)));
-        out.push(div().mt(px(8.0)).flex().justify_end().gap(px(10.0)).child(cancel).child(go).into_any_element());
+        out.push(div().mt(px(8.0)).flex().flex_wrap().justify_end().gap(px(10.0)).child(cancel).child(go).into_any_element());
         out
     }
 
     // ------------------------------------------------------------ progress
 
-    fn import_progress(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn import_progress(&mut self, compact: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(j) = self.state.read(cx).import.clone() else { return Vec::new() };
         let mut out = Vec::new();
 
@@ -423,27 +433,29 @@ impl NoxxApp {
                 this.import_dialog.list.scroll_to_item(0, ScrollStrategy::Top);
                 cx.notify();
             }, cx);
+            // Phone: the counts wrap under the filter.
             out.push(
                 div()
                     .flex()
+                    .when(compact, |d| d.flex_wrap())
                     .items_center()
                     .gap(px(10.0))
                     .child(seg)
                     .child(
                         div()
                             .flex_1()
-                            .text_right()
+                            .when(!compact, |d| d.text_right())
                             .text_size(tx(12.0))
                             .text_color(c(MUTE))
                             .child(format!("{found} found · {missing} not found · {skipped} skipped")),
                     )
                     .into_any_element(),
             );
-            out.push(self.import_rows_list(&j, cx));
+            out.push(self.import_rows_list(&j, compact, cx));
         }
 
         // ---- buttons
-        let mut buttons = div().mt(px(6.0)).flex().justify_end().gap(px(10.0));
+        let mut buttons = div().mt(px(6.0)).flex().flex_wrap().justify_end().gap(px(10.0));
         if busy {
             let hide = self
                 .button("imp-hide", None, Some("Hide".into()), Kind::OnRaised, 40.0, cx)
@@ -475,7 +487,7 @@ impl NoxxApp {
         out
     }
 
-    fn import_rows_list(&mut self, j: &ImportJob, cx: &mut Context<Self>) -> AnyElement {
+    fn import_rows_list(&mut self, j: &ImportJob, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let filter = self.import_dialog.filter;
         let shown: Vec<usize> = (0..j.rows.len()).filter(|&i| filter.keep(&j.rows[i].status)).collect();
         if shown.is_empty() {
@@ -490,7 +502,7 @@ impl NoxxApp {
                 .into_any_element();
         }
         let n = shown.len();
-        let h = (n as f32 * ROW_H).min(LIST_H);
+        let h = (n as f32 * ROW_H).min(if compact { LIST_H_COMPACT } else { LIST_H });
         div()
             .h(px(h))
             .rounded(rx(20.0))
@@ -506,7 +518,7 @@ impl NoxxApp {
                         range
                             .filter_map(|k| shown.get(k).copied())
                             .filter_map(|i| j.rows.get(i).map(|r| (i, r.clone())))
-                            .map(|(i, r)| this.import_row(i, &r.track, &r.status, cx))
+                            .map(|(i, r)| this.import_row(i, &r.track, &r.status, compact, cx))
                             .collect::<Vec<_>>()
                     }),
                 )
@@ -516,7 +528,7 @@ impl NoxxApp {
             .into_any_element()
     }
 
-    fn import_row(&mut self, i: usize, t: &crate::imports::ImportTrack, s: &RowStatus, cx: &mut Context<Self>) -> AnyElement {
+    fn import_row(&mut self, i: usize, t: &crate::imports::ImportTrack, s: &RowStatus, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let (glyph, color) = match s {
             RowStatus::Found { .. } => (IconName::CircleCheck, c(OK)),
             RowStatus::NotFound | RowStatus::Failed(_) => (IconName::CircleX, c(DANGER)),
@@ -551,7 +563,7 @@ impl NoxxApp {
             )
             .children(detail.map(|d| {
                 div()
-                    .max_w(px(190.0))
+                    .max_w(px(if compact { 110.0 } else { 190.0 }))
                     .truncate()
                     .text_size(tx(11.5))
                     .text_color(if s.is_found() { c(DIM) } else { color })
@@ -560,7 +572,7 @@ impl NoxxApp {
         if s.is_missing() {
             let q = format!("{} {}", t.artist, t.title).trim().to_string();
             row = row.child(
-                self.icon_btn(format!("imp-q-{i}"), IconName::Search, 28.0, 14.0, false, cx)
+                self.icon_btn(format!("imp-q-{i}"), IconName::Search, if compact { 40.0 } else { 28.0 }, 14.0, false, cx)
                     .tooltip(tip("Search for it"))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         this.close_import(w, cx);

@@ -808,7 +808,15 @@ impl NoxxApp {
         let pill = self.cell("pb-sound-anchor").get();
         let pill_center = (f32::from(pill.size.width) > 0.0).then(|| f32::from(pill.origin.x) + f32::from(pill.size.width) / 2.0);
         let bar_top = vh - (NOW_H + 12.0) * k;
-        let (left, top, w, h) = place(vw, k, pill_center, bar_top);
+        // Compact: a full-width sheet up from the bottom edge, below the status bar.
+        let compact = super::compact_mode(vw / k);
+        let (inset_top, inset_bottom) = crate::system::insets();
+        let (left, top, w, h) = if compact {
+            let h = (vh - (inset_top + 24.0) * k).min(640.0 * k).max(0.0);
+            (0.0, vh - h, vw, h)
+        } else {
+            place(vw, k, pill_center, bar_top)
+        };
         let narrow = w < 560.0 * k;
         let (epoch, tab, closing) = (self.sound_panel.epoch, self.sound_panel.tab, self.sound_panel.closing);
 
@@ -818,12 +826,14 @@ impl NoxxApp {
         let mut rail = div()
             .relative()
             .flex()
-            .flex_col()
             .gap(px(4.0))
-            .p(px(10.0))
             .flex_none()
-            .w(px(if narrow { 64.0 } else { 188.0 }))
             .child(pill_el);
+        rail = if compact {
+            rail.w_full().justify_between().px(px(16.0)).pt(px(14.0))
+        } else {
+            rail.flex_col().p(px(10.0)).w(px(if narrow { 64.0 } else { 188.0 }))
+        };
         for (i, (t, label, _, glyph)) in TABS.into_iter().enumerate() {
             let key = format!("sr-{i}");
             let on = t == tab;
@@ -841,7 +851,7 @@ impl NoxxApp {
                 .cursor_pointer()
                 .child(icon(glyph, 17.0, fg))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_sound_tab(t, cx)));
-            b = if narrow {
+            b = if narrow || compact {
                 b.w(px(44.0)).justify_center().tooltip(super::widgets::tip(label))
             } else {
                 b.px(px(16.0)).child(
@@ -883,7 +893,14 @@ impl NoxxApp {
                     .child(div().text_size(tx(12.5)).text_color(c(DIM)).child(sub)),
             )
             .child(close);
-        let content_w = w / k - if narrow { 64.0 } else { 188.0 } - 40.0 - 40.0 - 40.0;
+        let rail_w = if compact {
+            0.0
+        } else if narrow {
+            64.0
+        } else {
+            188.0
+        };
+        let content_w = w / k - rail_w - 40.0 - 40.0 - 40.0;
         let focused = self.preset_input.read(cx).focus_handle(cx).is_focused(window);
         let sections = self.sound_section(tab, "sp", content_w.max(240.0), focused, cx);
         let body = div()
@@ -910,6 +927,7 @@ impl NoxxApp {
         let footer = div()
             .m(px(12.0))
             .mt(px(0.0))
+            .when(compact, |d| d.mb(px(12.0 + inset_bottom)))
             .flex()
             .items_center()
             .gap(px(12.0))
@@ -945,7 +963,7 @@ impl NoxxApp {
             .left(p(left))
             .w(p(w))
             .h(p(h))
-            .rounded(rx(28.0))
+            .map(|d| if compact { d.rounded_t(rx(28.0)).flex_col() } else { d.rounded(rx(28.0)) })
             .bg(crate::theme::solid(PANEL))
             .shadow(vec![
                 BoxShadow { color: ca(RING), offset: point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(1.0), inset: true },
@@ -960,13 +978,15 @@ impl NoxxApp {
             .child(rail)
             .child(main);
         // Rises 10 px out of the bar while fading in; sinks back fading out (≤ 200 ms).
+        // The compact sheet slides further.
+        let (rise, sink) = if compact { (48.0, 32.0) } else { (18.0, 8.0) };
         let panel = if closing {
             panel
-                .with_animation(("sp-out", epoch), motion::anim(CLOSE_MS), move |d, t| d.opacity(1.0 - t).top(p(top + 8.0 * k * t)))
+                .with_animation(("sp-out", epoch), motion::anim(CLOSE_MS), move |d, t| d.opacity(1.0 - t).top(p(top + sink * k * t)))
                 .into_any_element()
         } else {
             panel
-                .with_animation(("sp-in", epoch), motion::anim(motion::MODAL_MS + 40), move |d, t| d.opacity((t * 1.4).min(1.0)).top(p(top + 18.0 * k * (1.0 - t))))
+                .with_animation(("sp-in", epoch), motion::anim(motion::MODAL_MS + 40), move |d, t| d.opacity((t * 1.4).min(1.0)).top(p(top + rise * k * (1.0 - t))))
                 .into_any_element()
         };
         Some(
@@ -976,6 +996,7 @@ impl NoxxApp {
                 .top_0()
                 .left_0()
                 .size_full()
+                .when(compact && !closing, |d| d.bg(c(0x000000).opacity(0.35)))
                 .when(!closing, |d| {
                     d.on_mouse_down(
                         MouseButton::Left,

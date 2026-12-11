@@ -40,6 +40,7 @@ impl NoxxApp {
             Some(other) => return Self::loading_state(other).unwrap_or_else(|| div().into_any_element()),
             None => return super::widgets::centered_spinner("artist-cat-spin"),
         };
+        super::tracks::set_compact_rows(lay.compact);
         let back = self
             .icon_btn("ac-back", IconName::ChevronLeft, 42.0, 20.0, false, cx)
             .rounded(rx(21.0))
@@ -90,24 +91,31 @@ impl NoxxApp {
                 );
             }
         }
+        // A phone's top bar has the back button already.
+        let compact = lay.compact;
         let head = div()
             .flex_none()
-            .px(px(28.0))
-            .pt(px(24.0))
+            .px(px(lay.pad()))
+            .pt(px(if compact { 8.0 } else { 24.0 }))
             .pb(px(12.0))
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(16.0))
-            .child(enter(div().flex_none().child(back), "ac-back-in", 0))
+            .gap(px(if compact { 12.0 } else { 16.0 }))
+            .when(!compact, |d| d.child(enter(div().flex_none().child(back), "ac-back-in", 0)))
             .child(enter(
                 div()
                     .flex_1()
-                    .min_w(px(200.0))
+                    .when(compact, |d| d.w_full())
+                    .when(!compact, |d| d.min_w(px(200.0)))
                     .flex()
                     .items_center()
                     .gap(px(14.0))
-                    .child(shape_badge("ac-badge", glyph_shapes.0, glyph_shapes.1, 48.0, c(ACCENT), glyph, c(ON_ACCENT), 20.0))
+                    .child(if compact {
+                        shape_badge("ac-badge", glyph_shapes.0, glyph_shapes.1, 40.0, c(ACCENT), glyph, c(ON_ACCENT), 17.0)
+                    } else {
+                        shape_badge("ac-badge", glyph_shapes.0, glyph_shapes.1, 48.0, c(ACCENT), glyph, c(ON_ACCENT), 20.0)
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -118,8 +126,8 @@ impl NoxxApp {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(tx(34.0))
-                                    .line_height(tx(40.0))
+                                    .text_size(tx(if compact { 26.0 } else { 34.0 }))
+                                    .line_height(tx(if compact { 31.0 } else { 40.0 }))
                                     .font_weight(FontWeight::NORMAL)
                                     .text_color(c(TEXT))
                                     .child(cat.title()),
@@ -149,24 +157,27 @@ impl NoxxApp {
         }
 
         let cw = lay.content_w();
-        let w = card_w(cw, per_row(cw, 150.0, 18.0), 18.0).min(190.0);
+        // Two columns on a phone, artists included.
+        let gap = if compact { 12.0 } else { 18.0 };
+        let w = if compact { card_w(cw, 2, gap) } else { card_w(cw, per_row(cw, 150.0, gap), gap).min(190.0) };
+        let aw = if compact { w } else { 132.0 };
         let cards: Vec<AnyElement> = match cat {
             ArtCat::Albums => a.albums.iter().map(|x| self.album_card(x, w, cx)).collect(),
             ArtCat::Singles => a.singles.iter().map(|x| self.album_card(x, w, cx)).collect(),
             ArtCat::Playlists => a.playlists.iter().map(|x| self.album_card(x, w, cx)).collect(),
-            _ => a.related.iter().map(|x| self.artist_card(x, 132.0, cx)).collect(),
+            _ => a.related.iter().map(|x| self.artist_card(x, aw, cx)).collect(),
         };
         let body = if cards.is_empty() {
             super::widgets::empty_state(IconName::Music, "Nothing here yet", None)
         } else {
-            self.grid(rise("ac-grid", 2, cards), 18.0)
+            self.grid(rise("ac-grid", 2, cards), gap)
         };
         div()
             .size_full()
             .flex()
             .flex_col()
             .child(head)
-            .child(div().flex_1().min_h_0().child(self.page("artist-cat", vec![body])))
+            .child(div().flex_1().min_h_0().child(self.lay_page(lay, "artist-cat", vec![body])))
             .into_any_element()
     }
 

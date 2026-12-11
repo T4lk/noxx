@@ -423,7 +423,10 @@ impl NoxxApp {
             .into_any_element()
     }
 
-    pub(super) fn playbar(&mut self, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn playbar(&mut self, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if lay.compact {
+            return self.mini_bar(cx);
+        }
         let st = self.state.read(cx);
         let cur = st.player.current.clone();
         let liked = cur.as_ref().is_some_and(|t| st.is_liked(&t.key));
@@ -623,6 +626,88 @@ impl NoxxApp {
             .child(left)
             .child(center)
             .child(right)
+            .into_any_element()
+    }
+
+    /// The compact mini player: cover, title and artist, play/pause and next over a thin
+    /// progress line. A tap anywhere but the buttons opens Now Playing (or leaves it).
+    fn mini_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let st = self.state.read(cx);
+        let cur = st.player.current.clone();
+        let dur = st.player.duration_ms;
+        let pos = self
+            .seek_preview
+            .map(|f| (f * dur as f32) as u64)
+            .unwrap_or_else(|| st.player.position_now());
+        let frac = if dur > 0 && cur.is_some() { (pos as f32 / dur as f32).clamp(0.0, 1.0) } else { 0.0 };
+        let text = match &cur {
+            Some(t) => div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(1.0))
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(tx(14.5))
+                        .line_height(tx(18.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(c(TEXT))
+                        .child(t.title.clone()),
+                )
+                .child(div().truncate().text_size(tx(12.5)).text_color(c(DIM)).child(t.artist.clone())),
+            None => div().flex_1().min_w_0().text_size(tx(13.5)).text_color(c(MUTE)).child("Nothing playing"),
+        };
+        // The buttons keep their taps to themselves (the bar behind opens Now Playing).
+        let controls = cur.is_some().then(|| {
+            let play = self.play_button("mb-play", 44.0, cx);
+            let next = self
+                .pb_btn("mb-next", IconName::SkipForward, 44.0, 20.0, false, cx)
+                .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.next(cx))));
+            div()
+                .id("mb-ctrls")
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(2.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(play)
+                .child(next)
+        });
+        let line = div()
+            .absolute()
+            .bottom(px(3.0))
+            .left(px(14.0))
+            .right(px(14.0))
+            .h(px(2.5))
+            .rounded(rx(1.25))
+            .bg(c(TEXT).opacity(0.1))
+            .child(div().h_full().w(relative(frac)).rounded(rx(1.25)).bg(c(ACCENT)));
+        let bar = self
+            .surface("mb", c(RAISED), c(RAISED), c(HIGHEST), 16.0, cx)
+            .size_full()
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .pl(px(6.0))
+            .pr(px(4.0))
+            .cursor_pointer()
+            .shadow(super::widgets::soft_shadow())
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_now_playing(cx)))
+            .child(cover(cur.as_ref().and_then(|t| t.artwork.as_deref()), 44.0, 12.0))
+            .child(text)
+            .children(controls)
+            .when(cur.is_some(), |d| d.child(line));
+        div()
+            .flex_none()
+            .h(px(COMPACT_NOW_H))
+            .px(px(8.0))
+            .py(px(4.0))
+            .child(bar)
+            .into_any_element()
     }
 }
 

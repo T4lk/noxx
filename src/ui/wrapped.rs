@@ -321,6 +321,8 @@ impl NoxxApp {
         for old in self.wrap.old.drain(..) {
             let _ = window.drop_image(old);
         }
+        super::home::set_page_layout(&lay);
+        let small = lay.compact;
         let (period, back) = (self.wrap.period, self.wrap.back);
         let load = self.state.read(cx).wrapped.get(&(period, back)).cloned().unwrap_or(Load::Loading);
         let title = match &load {
@@ -362,23 +364,26 @@ impl NoxxApp {
                     .flex()
                     .items_center()
                     .gap(px(14.0))
+                    .when(small, |d| d.w_full().min_w_0())
                     .child(shape_badge("wrap-head-badge", COOKIE_12, SUNNY, 52.0, c(ACCENT), IconName::Sparkles, c(ON_ACCENT), 22.0))
                     .child(
                         div()
                             .flex()
                             .flex_col()
+                            .when(small, |d| d.flex_1().min_w_0())
                             .child(div().text_size(tx(13.0)).text_color(c(DIM)).child("noxx Wrapped"))
                             .child(
                                 div()
-                                    .text_size(tx(30.0))
-                                    .line_height(tx(34.0))
+                                    .when(small, |d| d.truncate())
+                                    .text_size(tx(if small { 24.0 } else { 30.0 }))
+                                    .line_height(tx(if small { 30.0 } else { 34.0 }))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(c(TEXT))
                                     .child(if title.is_empty() { "Wrapped".to_string() } else { title.clone() }),
                             ),
                     ),
             )
-            .child(div().flex().items_center().gap(px(6.0)).child(older).child(seg).child(newer))
+            .child(div().flex().items_center().gap(px(6.0)).when(small, |d| d.w_full().justify_between()).child(older).child(seg).child(newer))
             .into_any_element();
 
         let w = match load {
@@ -404,9 +409,9 @@ impl NoxxApp {
         let pkey = (period as u64) << 32 | back as u64;
         let cw = lay.content_w();
         let wide = cw >= 760.0;
-        let mut out = vec![header, self.wrap_hero(&w, cw, hero_art.clone(), accent, on_acc, window, cx)];
+        let mut out = vec![header, self.wrap_hero(&w, lay, hero_art.clone(), accent, on_acc, window, cx)];
 
-        let songs = self.wrap_top_songs(&w, accent, on_acc, cx);
+        let songs = self.wrap_top_songs(&w, small, accent, on_acc, cx);
         let artists = self.wrap_top_artists(&w, accent, on_acc, cx);
         out.push(
             div()
@@ -456,7 +461,7 @@ impl NoxxApp {
             div()
                 .flex()
                 .justify_center()
-                .py(px(26.0))
+                .py(px(if small { 14.0 } else { 26.0 }))
                 .child(radial_clock(("wrap-clock", pkey), &w.hours, 180.0, accent, c(HIGHEST), c(MUTE)))
                 .into_any_element(),
         );
@@ -524,7 +529,8 @@ impl NoxxApp {
                 enter(
                     div()
                         .flex_1()
-                        .min_w(px(220.0))
+                        .min_w(px(if small { 0.0 } else { 220.0 }))
+                        .when(small, |d| d.w_full())
                         .p(px(18.0))
                         .rounded(rx(TILE_R))
                         .bg(c(RAISED))
@@ -576,7 +582,9 @@ impl NoxxApp {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn wrap_hero(&mut self, w: &Wrapped, cw: f32, art: Option<Arc<Art>>, accent: Hsla, on_acc: Hsla, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn wrap_hero(&mut self, w: &Wrapped, lay: Layout, art: Option<Arc<Art>>, accent: Hsla, on_acc: Hsla, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let cw = lay.content_w();
+        let small = lay.compact;
         let pkey = (w.period as u64) << 32 | self.wrap.back as u64;
         let range = if w.from.is_empty() {
             String::new()
@@ -590,7 +598,14 @@ impl NoxxApp {
         let cell = self.cell("wrap-hero");
         let measured = f32::from(cell.get().size.height);
         let h = if measured > 0.0 { measured } else if wide { 380.0 } else { 700.0 };
-        let fan_size = if wide { 156.0 } else { 120.0 };
+        let fan_size = if wide {
+            156.0
+        } else if small {
+            // Five covers fan out to about 3.1 times one.
+            ((cw - 36.0) / 3.2).min(120.0).floor()
+        } else {
+            120.0
+        };
         let covers: Vec<Option<String>> = w.top_songs.iter().take(5).map(|t| t.artwork.clone()).collect();
         let centre = if wide { (cw * 0.75, h * 0.42, fan_size * 1.4) } else { (cw * 0.5, h * 0.8, fan_size * 1.4) };
         let glow = art.as_ref().and_then(|a| self.wrap_glow("hero", (cw, h), centre, a.pair, 0.6, 28.0, window, cx));
@@ -605,7 +620,7 @@ impl NoxxApp {
                 .flex()
                 .items_center()
                 .gap(px(10.0))
-                .child(gauge(("wrap-g", pkey << 4 | k), frac, 50.0, 5.0, accent, c(TEXT).opacity(0.14), Some((glyph, c(TEXT)))))
+                .child(gauge(("wrap-g", pkey << 4 | k), frac, if small { 44.0 } else { 50.0 }, 5.0, accent, c(TEXT).opacity(0.14), Some((glyph, c(TEXT)))))
                 .child(
                     div()
                         .flex()
@@ -617,7 +632,7 @@ impl NoxxApp {
         let mut gauges = div()
             .flex()
             .flex_wrap()
-            .gap(px(22.0))
+            .gap(px(if small { 16.0 } else { 22.0 }))
             .child(gauge_row(0, through, IconName::Play, "played through".into()))
             .child(gauge_row(1, night, IconName::Moon, "after dark".into()));
         if let Some((f, name)) = genre {
@@ -664,7 +679,7 @@ impl NoxxApp {
                     .flex_wrap()
                     .items_end()
                     .gap_x(px(12.0))
-                    .child(count_up(("wrap-min", pkey), w.minutes, 84.0, FontWeight::MEDIUM, c(TEXT)))
+                    .child(count_up(("wrap-min", pkey), w.minutes, if small { 60.0 } else { 84.0 }, FontWeight::MEDIUM, c(TEXT)))
                     .child(
                         div()
                             .pb(px(12.0))
@@ -698,10 +713,10 @@ impl NoxxApp {
                 div()
                     .relative()
                     .w_full()
-                    .p(px(32.0))
+                    .p(px(if small { 18.0 } else { 32.0 }))
                     .flex()
                     .when(!wide, |d| d.flex_col())
-                    .gap(px(28.0))
+                    .gap(px(if small { 22.0 } else { 28.0 }))
                     .justify_between()
                     .items_center()
                     .child(text)
@@ -718,7 +733,7 @@ impl NoxxApp {
             .into_any_element()
     }
 
-    fn wrap_top_songs(&mut self, w: &Wrapped, accent: Hsla, on_acc: Hsla, cx: &mut Context<Self>) -> AnyElement {
+    fn wrap_top_songs(&mut self, w: &Wrapped, small: bool, accent: Hsla, on_acc: Hsla, cx: &mut Context<Self>) -> AnyElement {
         let src = ListSrc::Wrapped(w.period, self.wrap.back);
         let pkey = (w.period as u64) << 32 | self.wrap.back as u64;
         let max = w.top_counts.first().map(|c| c.0).unwrap_or(1).max(1);
@@ -770,7 +785,7 @@ impl NoxxApp {
                                 ),
                         ),
                 )
-                .child(div().flex_none().w(px(72.0)).text_right().text_size(tx(13.0)).text_color(c(DIM)).child(plural(plays as usize, "play", "plays")))
+                .child(div().flex_none().w(px(if small { 58.0 } else { 72.0 })).text_right().text_size(tx(13.0)).text_color(c(DIM)).child(plural(plays as usize, "play", "plays")))
                 .on_click(cx.listener(move |this, _, _, cx| this.play_from(&src, i, cx)))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.open_track_menu(&tm, None, ev.position, cx)));
             list = list.child(enter(row, ("wrap-song-in", pkey << 8 | i as u64), i + 1));
@@ -835,8 +850,9 @@ impl NoxxApp {
 
     /// Home in Wrapped season (December, and early January for the year before): a
     /// banner over the blurred cover of the year's #1 song that opens the story.
-    pub(super) fn wrapped_banner(&mut self, cw: f32, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let roomy = cw >= 900.0;
+    pub(super) fn wrapped_banner(&mut self, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let roomy = !lay.compact && lay.content_w() >= 900.0;
+        let small = lay.compact;
         use chrono::Datelike;
         let today = chrono::Local::now().date_naive();
         let back = match (today.month(), today.day()) {
@@ -875,7 +891,7 @@ impl NoxxApp {
             div()
                 .id("wrap-banner")
                 .w_full()
-                .h(px(112.0))
+                .h(px(if small { 96.0 } else { 112.0 }))
                 .relative()
                 .rounded(rx(TILE_R))
                 .overflow_hidden()
@@ -888,19 +904,23 @@ impl NoxxApp {
                         .top_0()
                         .left_0()
                         .size_full()
-                        .px(px(22.0))
+                        .px(px(if small { 16.0 } else { 22.0 }))
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(16.0))
+                        .gap(px(if small { 12.0 } else { 16.0 }))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .flex()
                                 .items_center()
-                                .gap(px(18.0))
-                                .child(shape_badge("wrap-banner-b", COOKIE_12, SUNNY, 60.0, accent, IconName::Sparkles, on_acc, 24.0))
+                                .gap(px(if small { 12.0 } else { 18.0 }))
+                                .child(if small {
+                                    shape_badge("wrap-banner-b", COOKIE_12, SUNNY, 44.0, accent, IconName::Sparkles, on_acc, 18.0)
+                                } else {
+                                    shape_badge("wrap-banner-b", COOKIE_12, SUNNY, 60.0, accent, IconName::Sparkles, on_acc, 24.0)
+                                })
                                 .child(
                                     div()
                                         .flex_1()
@@ -909,7 +929,7 @@ impl NoxxApp {
                                         .flex_col()
                                         .gap(px(2.0))
                                         .child(div().text_size(tx(12.5)).text_color(accent).child("noxx Wrapped"))
-                                        .child(div().truncate().text_size(tx(22.0)).text_color(c(TEXT)).child(format!("Your {year} in music")))
+                                        .child(div().truncate().text_size(tx(if small { 18.0 } else { 22.0 })).text_color(c(TEXT)).child(format!("Your {year} in music")))
                                         .child(div().truncate().text_size(tx(13.5)).text_color(c(DIM)).child(sub)),
                                 ),
                         )
@@ -1026,8 +1046,8 @@ impl NoxxApp {
         let top = div()
             .absolute()
             .top(px(18.0))
-            .left(px(24.0))
-            .right(px(24.0))
+            .left(px(if lay.compact { 16.0 } else { 24.0 }))
+            .right(px(if lay.compact { 16.0 } else { 24.0 }))
             .flex()
             .flex_col()
             .gap(px(12.0))
@@ -1043,7 +1063,8 @@ impl NoxxApp {
                             .items_center()
                             .gap(px(10.0))
                             .child(shape_badge("wrap-story-logo", COOKIE_12, SUNNY, 30.0, accent, IconName::Sparkles, on_acc, 14.0))
-                            .child(div().text_size(tx(14.0)).text_color(c(TEXT)).child(format!("noxx Wrapped · {}", w.title))),
+                            .min_w_0()
+                            .child(div().min_w_0().truncate().text_size(tx(14.0)).text_color(c(TEXT)).child(format!("noxx Wrapped · {}", w.title))),
                     )
                     .child(close),
             );
@@ -1051,9 +1072,14 @@ impl NoxxApp {
         let body = self.wrap_slide_body(w, slide, lay, accent, on_acc);
         let body = div()
             .size_full()
-            .px(px(40.0))
-            .pt(px(90.0))
-            .pb(px(if slide == Slide::Summary { 96.0 } else { 46.0 }))
+            .px(px(if lay.compact { 20.0 } else { 40.0 }))
+            .pt(px(if lay.compact { 80.0 } else { 90.0 }))
+            .pb(px(match (slide == Slide::Summary, lay.compact) {
+                (true, true) => 136.0,
+                (true, false) => 96.0,
+                (false, true) => 32.0,
+                (false, false) => 46.0,
+            }))
             .flex()
             .flex_col()
             .items_center()
@@ -1094,20 +1120,24 @@ impl NoxxApp {
             .overflow_hidden()
             .bg(c(PANEL))
             .occlude()
-            .on_hover(cx.listener(|this, on: &bool, _, _| this.wrap.held = *on))
+            // A phone has no pointer to rest on the story; a tap there could leave it held.
+            .when(!lay.compact, |d| d.on_hover(cx.listener(|this, on: &bool, _, _| this.wrap.held = *on)))
             .children(backdrop)
             .children(glow)
             .child(body)
             .child(back_zone)
             .child(next_zone)
             .child(top);
+        if lay.compact {
+            self.wrap.held = false;
+        }
         if last {
-            root = root.child(self.wrap_summary_actions(cx));
+            root = root.child(self.wrap_summary_actions(lay.compact, cx));
         }
         root.with_animation("wrap-story-in", motion::anim(200), |d, t| d.opacity(t)).into_any_element()
     }
 
-    fn wrap_summary_actions(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn wrap_summary_actions(&mut self, small: bool, cx: &mut Context<Self>) -> AnyElement {
         let play = self
             .pill("wrap-sum-play", Some(IconName::Play), "Play your top songs", true, 46.0, cx)
             .on_click(cx.listener(|this, _, _, cx| {
@@ -1121,10 +1151,11 @@ impl NoxxApp {
         let done = self.pill("wrap-sum-done", None, "Done", false, 46.0, cx).on_click(cx.listener(|this, _, _, cx| this.wrap_slide(None, cx)));
         div()
             .absolute()
-            .bottom(px(30.0))
+            .bottom(px(if small { 18.0 } else { 30.0 }))
             .left_0()
             .right_0()
             .flex()
+            .when(small, |d| d.flex_wrap().px(px(16.0)))
             .justify_center()
             .gap(px(10.0))
             .child(play)
@@ -1137,8 +1168,11 @@ impl NoxxApp {
     fn wrap_slide_body(&mut self, w: &Wrapped, slide: Slide, lay: Layout, accent: Hsla, on_acc: Hsla) -> AnyElement {
         let g = self.wrap.slide_gen;
         let id = |k: u64| ("wrap-s", g << 8 | k);
-        let maxw = lay.main_w - 80.0;
-        let kicker = |s: &str| div().text_size(tx(18.0)).text_color(c(DIM)).text_center().child(s.to_string());
+        let small = lay.compact;
+        let maxw = lay.main_w - if small { 40.0 } else { 80.0 };
+        // A phone: the big type and art scaled down to fit its width.
+        let k = if small { 0.55 } else { 1.0 };
+        let kicker = |s: &str| div().text_size(tx(if small { 16.0 } else { 18.0 })).text_color(c(DIM)).text_center().child(s.to_string());
         let big = |s: String, size: f32, color: Hsla| {
             div()
                 .max_w(px(maxw))
@@ -1149,9 +1183,16 @@ impl NoxxApp {
                 .text_center()
                 .child(s)
         };
-        let note = |s: String| div().max_w(px(560.0_f32.min(maxw))).text_size(tx(17.0)).line_height(tx(25.0)).text_color(c(DIM)).text_center().child(s);
+        let note = |s: String| {
+            div()
+                .max_w(px(560.0_f32.min(maxw)))
+                .text_size(tx(if small { 15.0 } else { 17.0 }))
+                .line_height(tx(if small { 22.0 } else { 25.0 })).text_color(c(DIM))
+                .text_center()
+                .child(s)
+        };
         let col = || div().flex().flex_col().items_center().gap(px(16.0));
-        let art = (lay.body_h * 0.3).clamp(120.0, 250.0);
+        let art = if small { (lay.body_h * 0.24).clamp(100.0, 160.0) } else { (lay.body_h * 0.3).clamp(120.0, 250.0) };
         // Two soft rings breathing out from the art.
         let rings = |inner: f32, round: bool, child: AnyElement, k: u64| {
             let ring = |n: u64, delay: f32| {
@@ -1191,9 +1232,9 @@ impl NoxxApp {
                 };
                 col()
                     .gap(px(24.0))
-                    .child(fan(&covers, art * 0.85, ("wrap-intro-fan", g)))
+                    .child(fan(&covers, (art * 0.85).min(maxw / 3.2), ("wrap-intro-fan", g)))
                     .child(enter(kicker("noxx Wrapped"), id(1), 3))
-                    .child(enter(big(w.title.clone(), 92.0, c(TEXT)), id(2), 4))
+                    .child(enter(big(w.title.clone(), 92.0 * k, c(TEXT)), id(2), 4))
                     .child(enter(note(format!("{sub} Ready?")), id(3), 5))
                     .into_any_element()
             }
@@ -1223,8 +1264,8 @@ impl NoxxApp {
                 let per_song = if w.songs > 0 { w.plays as f32 / w.songs as f32 / 4.0 } else { 0.0 };
                 col()
                     .child(enter(kicker("You listened for"), id(1), 0))
-                    .child(count_up(id(2), w.minutes, 132.0, FontWeight::MEDIUM, accent))
-                    .child(enter(div().text_size(tx(30.0)).text_color(c(TEXT)).child("minutes"), id(3), 1))
+                    .child(count_up(id(2), w.minutes, 132.0 * k, FontWeight::MEDIUM, accent))
+                    .child(enter(div().text_size(tx(30.0 * k.sqrt())).text_color(c(TEXT)).child("minutes"), id(3), 1))
                     .child(enter(note(tail), id(4), 2))
                     .child(
                         div()
@@ -1244,7 +1285,7 @@ impl NoxxApp {
                 col()
                     .child(enter(kicker("It all started with"), id(1), 0))
                     .child(enter(rings(art, false, cover(t.artwork.as_deref(), art, art * 0.12), 0), id(2), 1))
-                    .child(enter(big(t.title.clone(), 44.0, c(TEXT)), id(3), 2))
+                    .child(enter(big(t.title.clone(), 44.0 * k.sqrt(), c(TEXT)), id(3), 2))
                     .child(enter(note(t.artist.clone()), id(4), 3))
                     .into_any_element()
             }
@@ -1252,9 +1293,9 @@ impl NoxxApp {
                 let (top, pct) = w.genres[0].clone();
                 let mut c0 = col()
                     .gap(px(8.0))
-                    .child(enter(div().child(shape_badge(id(9), FLOWER, CLOVER_8, 96.0, accent, IconName::AudioLines, on_acc, 40.0)), id(8), 0))
+                    .child(enter(div().child(shape_badge(id(9), FLOWER, CLOVER_8, 96.0 * k.sqrt(), accent, IconName::AudioLines, on_acc, 40.0 * k.sqrt())), id(8), 0))
                     .child(enter(kicker("Your sound was"), id(1), 1))
-                    .child(enter(big(top, 92.0, accent), id(2), 2))
+                    .child(enter(big(top, 92.0 * k, accent), id(2), 2))
                     .child(enter(note(format!("{pct}% of everything you played")), id(3), 3));
                 // The rest, smaller and quieter each step down.
                 let mut rest = div().flex().flex_wrap().justify_center().gap(px(10.0)).pt(px(14.0));
@@ -1278,16 +1319,17 @@ impl NoxxApp {
             }
             Slide::Artist => {
                 let a = w.top_artists[0].clone();
-                let mut others = div().flex().gap(px(18.0)).pt(px(12.0));
+                let (ow, oa) = if small { (64.0, 46.0) } else { (88.0, 56.0) };
+                let mut others = div().flex().gap(px(if small { 10.0 } else { 18.0 })).pt(px(12.0));
                 for (k, o) in w.top_artists.iter().enumerate().skip(1) {
                     others = others.child(enter(
                         div()
-                            .w(px(88.0))
+                            .w(px(ow))
                             .flex()
                             .flex_col()
                             .items_center()
                             .gap(px(8.0))
-                            .child(avatar(o.artwork.as_deref(), 56.0))
+                            .child(avatar(o.artwork.as_deref(), oa))
                             .child(div().w_full().truncate().text_center().text_size(tx(13.0)).text_color(c(DIM)).child(format!("{}. {}", k + 1, o.name))),
                         id(10 + k as u64),
                         3 + k,
@@ -1296,12 +1338,14 @@ impl NoxxApp {
                 col()
                     .child(enter(kicker("Your top artist"), id(1), 0))
                     .child(enter(rings(art, true, avatar(a.artwork.as_deref(), art), 0), id(2), 1))
-                    .child(enter(big(a.name.clone(), 64.0, c(TEXT)), id(3), 2))
+                    .child(enter(big(a.name.clone(), 64.0 * k, c(TEXT)), id(3), 2))
                     .child(enter(
                         div()
                             .flex()
+                            .flex_wrap()
+                            .justify_center()
                             .gap(px(8.0))
-                            .text_size(tx(17.0))
+                            .text_size(tx(if small { 15.0 } else { 17.0 }))
                             .child(div().text_color(accent).child(format!("{} minutes", fmt_thousands(a.minutes))))
                             .child(div().text_color(c(MUTE)).child("·"))
                             .child(div().text_color(c(DIM)).child(plural(a.plays as usize, "play", "plays"))),
@@ -1315,19 +1359,21 @@ impl NoxxApp {
                 let wid = 660.0_f32.min(maxw);
                 let first = w.top_songs[0].clone();
                 let plays0 = w.top_counts.first().map(|c| c.0).unwrap_or(0);
-                let big_art = (art * 0.95).min(wid * 0.42);
-                let mut rest = div().flex_1().min_w_0().flex().flex_col().gap(px(10.0));
+                // A phone: the #1 above the rest, smaller.
+                let big_art = if small { (art * 0.7).floor() } else { (art * 0.95).min(wid * 0.42) };
+                let row_art = if small { 40.0 } else { 48.0 };
+                let mut rest = div().flex_1().min_w_0().when(small, |d| d.w_full()).flex().flex_col().gap(px(if small { 8.0 } else { 10.0 }));
                 for (k, t) in w.top_songs.iter().enumerate().skip(1) {
                     let plays = w.top_counts.get(k).map(|c| c.0).unwrap_or(0);
                     rest = rest.child(enter(
                         glass()
                             .rounded(rx(18.0))
-                            .p(px(8.0))
+                            .p(px(if small { 6.0 } else { 8.0 }))
                             .pr(px(14.0))
                             .flex()
                             .items_center()
                             .gap(px(12.0))
-                            .child(div().rounded(rx(10.0)).child(cover(t.artwork.as_deref(), 48.0, 10.0)))
+                            .child(div().rounded(rx(10.0)).child(cover(t.artwork.as_deref(), row_art, 10.0)))
                             .child(
                                 div()
                                     .flex_1()
@@ -1343,17 +1389,19 @@ impl NoxxApp {
                     ));
                 }
                 col()
-                    .gap(px(24.0))
+                    .gap(px(if small { 16.0 } else { 24.0 }))
                     .child(enter(kicker("Your top songs"), id(1), 0))
                     .child(
                         div()
                             .w(px(wid))
                             .flex()
+                            .when(small, |d| d.flex_col())
                             .items_center()
-                            .gap(px(26.0))
+                            .gap(px(if small { 16.0 } else { 26.0 }))
                             .child(enter(
                                 div()
-                                    .w(px(big_art))
+                                    .w(px(if small { wid.min(260.0) } else { big_art }))
+                                    .when(small, |d| d.items_center())
                                     .flex_none()
                                     .flex()
                                     .flex_col()
@@ -1373,8 +1421,8 @@ impl NoxxApp {
                                                 22.0,
                                             ))),
                                     )
-                                    .child(div().truncate().text_size(tx(19.0)).text_color(c(TEXT)).child(first.title.clone()))
-                                    .child(div().truncate().text_size(tx(13.5)).text_color(c(DIM)).child(format!("{} · {}", first.artist, plural(plays0 as usize, "play", "plays")))),
+                                    .child(div().max_w_full().truncate().text_size(tx(19.0)).text_color(c(TEXT)).child(first.title.clone()))
+                                    .child(div().max_w_full().truncate().text_size(tx(13.5)).text_color(c(DIM)).child(format!("{} · {}", first.artist, plural(plays0 as usize, "play", "plays")))),
                                 id(2),
                                 1,
                             ))
@@ -1384,18 +1432,38 @@ impl NoxxApp {
             }
             Slide::Clock => {
                 let h = peak_hour(w).unwrap_or(0);
-                let size = (lay.body_h * 0.36).clamp(180.0, 300.0);
+                let size = if small { (lay.body_h * 0.3).clamp(160.0, 240.0).min(maxw) } else { (lay.body_h * 0.36).clamp(180.0, 300.0) };
                 col()
                     .gap(px(14.0))
                     .child(enter(kicker("Your favourite hour"), id(1), 0))
-                    .child(enter(big(fmt_hour(h), 92.0, accent), id(2), 1))
+                    .child(enter(big(fmt_hour(h), 92.0 * k, accent), id(2), 1))
                     .child(enter(note(format!("A true {} listener.", time_of_day(h))), id(3), 2))
-                    .child(div().pt(px(30.0)).child(radial_clock(("wrap-s-clock", g), &w.hours, size, accent, c(TEXT).opacity(0.18), c(MUTE))))
+                    .child(div().pt(px(if small { 16.0 } else { 30.0 })).child(radial_clock(("wrap-s-clock", g), &w.hours, size, accent, c(TEXT).opacity(0.18), c(MUTE))))
                     .into_any_element()
             }
             Slide::Records => {
                 let mut tiles: Vec<AnyElement> = Vec::new();
                 let rec = |k: u64, a: usize, b: usize, glyph: IconName, label: &str, value: String, sub: String| {
+                    // A phone: full-width rows, the badge beside the text.
+                    if small {
+                        return glass()
+                            .w(px(maxw.min(360.0)))
+                            .p(px(14.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(14.0))
+                            .child(shape_badge(id(40 + k), a, b, 44.0, accent, glyph, on_acc, 18.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(div().text_size(tx(12.5)).text_color(c(DIM)).child(label.to_string()))
+                                    .child(div().text_size(tx(20.0)).text_color(c(TEXT)).truncate().child(value))
+                                    .child(div().text_size(tx(12.5)).text_color(c(MUTE)).truncate().child(sub)),
+                            );
+                    }
                     glass()
                         .w(px(220.0))
                         .p(px(20.0))
@@ -1417,10 +1485,10 @@ impl NoxxApp {
                     tiles.push(enter(rec(2, COOKIE_12, CLOVER_8, IconName::CalendarDays, "Longest streak", plural(w.streak as usize, "day", "days"), "in a row".into()), id(12), 4));
                 }
                 col()
-                    .gap(px(26.0))
+                    .gap(px(if small { 18.0 } else { 26.0 }))
                     .child(enter(kicker("A few records"), id(1), 0))
-                    .child(enter(big("You were on one.".into(), 60.0, c(TEXT)), id(2), 1))
-                    .child(div().flex().flex_wrap().justify_center().gap(px(14.0)).children(tiles))
+                    .child(enter(big("You were on one.".into(), 60.0 * k, c(TEXT)), id(2), 1))
+                    .child(div().flex().flex_wrap().justify_center().gap(px(if small { 10.0 } else { 14.0 })).children(tiles))
                     .into_any_element()
             }
             Slide::Type => {
@@ -1428,8 +1496,8 @@ impl NoxxApp {
                 col()
                     .gap(px(18.0))
                     .child(enter(kicker("Your listening type"), id(1), 0))
-                    .child(enter(div().child(shape_badge(id(5), SOFT_BURST, FLOWER, 170.0, accent, type_icon(key), on_acc, 72.0)), id(2), 1))
-                    .child(enter(big(name.clone(), 72.0, c(TEXT)), id(3), 2))
+                    .child(enter(div().child(shape_badge(id(5), SOFT_BURST, FLOWER, 170.0 * k.sqrt(), accent, type_icon(key), on_acc, 72.0 * k.sqrt())), id(2), 1))
+                    .child(enter(big(name.clone(), 72.0 * k, c(TEXT)), id(3), 2))
                     .child(enter(note(blurb.clone()), id(4), 3))
                     .into_any_element()
             }
@@ -1440,7 +1508,8 @@ impl NoxxApp {
     /// The last slide: everything on one card.
     fn wrap_summary_card(&self, w: &Wrapped, lay: Layout, accent: Hsla, on_acc: Hsla) -> AnyElement {
         let g = self.wrap.slide_gen;
-        let cw = 620.0_f32.min(lay.main_w - 60.0);
+        let small = lay.compact;
+        let cw = 620.0_f32.min(lay.main_w - if small { 32.0 } else { 60.0 });
         let line = |k: usize, s: &str, sub: &str, art: Option<&str>, round: bool| {
             div()
                 .flex()
@@ -1470,21 +1539,21 @@ impl NoxxApp {
             div()
                 .flex_1()
                 .min_w_0()
-                .p(px(14.0))
+                .p(px(if small { 10.0 } else { 14.0 }))
                 .rounded(rx(18.0))
                 .bg(c(TEXT).opacity(0.05))
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
                 .child(div().text_size(tx(12.0)).text_color(c(DIM)).child(label.to_string()))
-                .child(div().truncate().text_size(tx(24.0)).text_color(color).child(v))
+                .child(div().truncate().text_size(tx(if small { 18.0 } else { 24.0 })).text_color(color).child(v))
         };
         let covers: Vec<Option<String>> = w.top_songs.iter().take(3).map(|t| t.artwork.clone()).collect();
         let (key, name, _) = &w.personality;
         enter(
             glass()
                 .w(px(cw))
-                .p(px(24.0))
+                .p(px(if small { 16.0 } else { 24.0 }))
                 .rounded(rx(30.0))
                 .bg(c(PANEL).opacity(0.75))
                 .shadow(super::widgets::pop_shadow())
@@ -1501,18 +1570,20 @@ impl NoxxApp {
                                 .flex()
                                 .items_center()
                                 .gap(px(14.0))
+                                .min_w_0()
                                 .child(shape_badge(("wrap-sum-b", g), SOFT_BURST, FLOWER, 58.0, accent, type_icon(key), on_acc, 24.0))
                                 .child(
                                     div()
                                         .flex()
                                         .flex_col()
-                                        .child(div().text_size(tx(13.0)).text_color(c(DIM)).child(format!("noxx Wrapped · {}", w.title)))
-                                        .child(div().text_size(tx(28.0)).text_color(c(TEXT)).child(name.clone())),
+                                        .min_w_0()
+                                        .child(div().truncate().text_size(tx(13.0)).text_color(c(DIM)).child(format!("noxx Wrapped · {}", w.title)))
+                                        .child(div().truncate().text_size(tx(if small { 22.0 } else { 28.0 })).text_color(c(TEXT)).child(name.clone())),
                                 ),
                         )
-                        .child(fan(&covers, 64.0, ("wrap-sum-fan", g))),
+                        .when(!small, |d| d.child(fan(&covers, 64.0, ("wrap-sum-fan", g)))),
                 )
-                .child(div().flex().gap(px(24.0)).child(artists).child(songs))
+                .child(div().flex().gap(px(if small { 14.0 } else { 24.0 })).child(artists).child(songs))
                 .child(
                     div()
                         .flex()

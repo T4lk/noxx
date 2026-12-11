@@ -20,6 +20,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 const ITEM_H: f32 = 38.0;
+/// Menu rows on a touch screen (the compact bottom sheet).
+const TOUCH_ITEM_H: f32 = 48.0;
 const SEP_H: f32 = 11.0;
 const HEAD_H: f32 = 30.0;
 const PAD: f32 = 8.0;
@@ -27,6 +29,8 @@ const PAD: f32 = 8.0;
 const MENU_R: f32 = 20.0;
 const ITEM_R: f32 = 14.0;
 const MODAL_R: f32 = 28.0;
+/// Compact: the gap between a modal and the screen's sides.
+const MODAL_MARGIN: f32 = 16.0;
 
 pub enum Item {
     Act {
@@ -150,14 +154,17 @@ enum Side {
 }
 
 impl NoxxApp {
+    /// A menu's rows. `touch`: taller rows and no hover (a tap opens a submenu).
     fn menu_rows(
         &mut self,
         items: &[Item],
         level: usize,
         hi: Option<usize>,
         open_sub: Option<usize>,
+        touch: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let row_h = if touch { TOUCH_ITEM_H } else { ITEM_H };
         let mut out = Vec::new();
         for (i, it) in items.iter().enumerate() {
             match it {
@@ -194,21 +201,23 @@ impl NoxxApp {
                     let mut row = self
                         .menu_fill(&key, on)
                         .id(SharedString::from(key))
-                        .h(px(ITEM_H))
+                        .h(px(row_h))
                         .px(px(14.0))
                         .flex()
                         .items_center()
                         .gap(px(12.0))
                         .cursor_pointer()
-                        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                            if *h && let Some(m) = &mut this.menu {
-                                if level == 0 {
-                                    m.hi = Some(i);
-                                    m.sub = None;
+                        .when(!touch, |d| {
+                            d.on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                if *h && let Some(m) = &mut this.menu {
+                                    if level == 0 {
+                                        m.hi = Some(i);
+                                        m.sub = None;
+                                    }
+                                    cx.notify();
                                 }
-                                cx.notify();
-                            }
-                        }))
+                            }))
+                        })
                         .on_click(cx.listener(move |this, _, w, cx| this.run(cmd.clone(), w, cx)));
                     if let Some(g) = glyph {
                         row = row.child(icon(*g, 16.0, if *danger { c(DANGER) } else if on { c(TEXT) } else { c(DIM) }));
@@ -230,25 +239,34 @@ impl NoxxApp {
                 Item::Sub { label, icon: glyph, .. } => {
                     let on = hi == Some(i) || open_sub == Some(i);
                     let key = format!("mi-{level}-{i}");
+                    let open = move |this: &mut Self, cx: &mut Context<Self>| {
+                        if let Some(m) = &mut this.menu {
+                            m.hi = Some(i);
+                            if m.sub != Some(i) {
+                                m.sub = Some(i);
+                                m.sub_gen += 1;
+                            }
+                            cx.notify();
+                        }
+                    };
+                    // Hover opens it; a click (or a tap, where nothing hovers) too.
                     let mut row = self
                         .menu_fill(&key, on)
                         .id(SharedString::from(key))
-                        .h(px(ITEM_H))
+                        .h(px(row_h))
                         .px(px(14.0))
                         .flex()
                         .items_center()
                         .gap(px(12.0))
                         .cursor_pointer()
-                        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                            if *h && let Some(m) = &mut this.menu {
-                                m.hi = Some(i);
-                                if m.sub != Some(i) {
-                                    m.sub = Some(i);
-                                    m.sub_gen += 1;
+                        .when(!touch, |d| {
+                            d.on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                if *h {
+                                    open(this, cx)
                                 }
-                                cx.notify();
-                            }
-                        }));
+                            }))
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| open(this, cx)));
                     if let Some(g) = glyph {
                         row = row.child(icon(*g, 16.0, if on { c(TEXT) } else { c(DIM) }));
                     }
@@ -286,7 +304,7 @@ impl NoxxApp {
                 let (hi, sub) = (m.hi, m.sub);
                 let epoch = SharedString::from(format!("menu-{}", m.epoch));
                 let items = std::mem::take(&mut self.menu.as_mut().expect("menu").items);
-                let rows = self.menu_rows(&items, 0, hi, sub, cx);
+                let rows = self.menu_rows(&items, 0, hi, sub, false, cx);
                 self.menu.as_mut().expect("menu").items = items;
                 (epoch, rows)
             }
@@ -296,7 +314,7 @@ impl NoxxApp {
                 if let Some(Item::Sub { items: sub, .. }) = self.menu.as_mut().expect("menu").items.get_mut(s) {
                     items = std::mem::take(sub);
                 }
-                let rows = self.menu_rows(&items, 1, None, None, cx);
+                let rows = self.menu_rows(&items, 1, None, None, false, cx);
                 if let Some(Item::Sub { items: sub, .. }) = self.menu.as_mut().expect("menu").items.get_mut(s) {
                     *sub = items;
                 }
@@ -330,6 +348,11 @@ impl NoxxApp {
     }
 
     pub(super) fn menu_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.menu.as_ref()?;
+        let lay = self.layout(window, cx);
+        if lay.compact {
+            return Some(self.menu_sheet(lay, window, cx));
+        }
         let m = self.menu.as_ref()?;
         let vp = window.viewport_size();
         let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
@@ -384,6 +407,126 @@ impl NoxxApp {
                 .children(subp)
                 .into_any_element(),
         )
+    }
+
+    /// Compact: the menu as a bottom sheet over a scrim, with touch-sized rows. A
+    /// submenu replaces the list, under a row that goes back.
+    fn menu_sheet(&mut self, lay: super::Layout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(m) = self.menu.as_mut() else {
+            return div().into_any_element();
+        };
+        let (epoch, sub_gen, sub) = (m.epoch, m.sub_gen, m.sub);
+        let mut items = std::mem::take(&mut m.items);
+        let sub_label = sub.and_then(|s| match items.get(s) {
+            Some(Item::Sub { label, .. }) => Some(label.clone()),
+            _ => None,
+        });
+        let mut rows = Vec::new();
+        match (sub, &sub_label) {
+            (Some(s), Some(label)) => {
+                let back = self
+                    .menu_fill("mi-back", false)
+                    .id("mi-back")
+                    .h(px(TOUCH_ITEM_H))
+                    .px(px(14.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(m) = &mut this.menu {
+                            m.sub = None;
+                            m.hi = None;
+                            m.sub_gen += 1;
+                            cx.notify();
+                        }
+                    }))
+                    .child(icon(IconName::ChevronLeft, 18.0, c(DIM)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(tx(15.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(c(TEXT))
+                            .child(label.clone()),
+                    );
+                rows.push(back.into_any_element());
+                rows.push(div().h(px(SEP_H)).flex().items_center().px(px(12.0)).child(div().h(px(1.0)).w_full().bg(ca(SEP))).into_any_element());
+                if let Some(Item::Sub { items: list, .. }) = items.get_mut(s) {
+                    let list_items = std::mem::take(list);
+                    rows.extend(self.menu_rows(&list_items, 1, None, None, true, cx));
+                    if let Some(Item::Sub { items: list, .. }) = items.get_mut(s) {
+                        *list = list_items;
+                    }
+                }
+            }
+            _ => rows = self.menu_rows(&items, 0, None, None, true, cx),
+        }
+        if let Some(m) = self.menu.as_mut() {
+            m.items = items;
+        }
+        let vh = f32::from(window.viewport_size().height);
+        let sheet = div()
+            .id(SharedString::from(format!("sheet-{epoch}")))
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .max_h(gpui_kit::px(vh * 0.8))
+            .pt(px(10.0))
+            .px(px(8.0))
+            .pb(px(lay.inset_bottom + 10.0))
+            .rounded_t(rx(MODAL_R))
+            .bg(c(POP))
+            .shadow(pop_shadow())
+            .flex()
+            .flex_col()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // The grab handle.
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .justify_center()
+                    .pb(px(8.0))
+                    .child(div().w(px(36.0)).h(px(4.0)).rounded(rx(2.0)).bg(c(TEXT).opacity(0.24))),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("sheet-rows-{epoch}-{sub_gen}")))
+                    .flex_shrink_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .children(rows)
+                    .with_animation(("sheet-rows", sub_gen), motion::anim(motion::FADE_MS), |d, t| d.opacity(t)),
+            )
+            // Slides up from the bottom edge.
+            .with_animation(("sheet-in", epoch), motion::anim(motion::MODAL_MS + 80), |d, t| {
+                d.opacity((t * 1.6).min(1.0)).bottom(px(-48.0 * (1.0 - t)))
+            });
+        div()
+            .id("menu-layer")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .bg(ca(SCRIM))
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.menu = None;
+                    cx.notify();
+                }),
+            )
+            .child(sheet)
+            .with_animation(("sheet-scrim", epoch), motion::anim(120), |d, t| d.opacity(t))
+            .into_any_element()
     }
 
     // ------------------------------------------------------------ modals
@@ -544,12 +687,16 @@ impl NoxxApp {
             ModalKind::DiscordText(_) => (IconName::Pencil, CLOVER_4, FLOWER),
         };
         let focused = self.modal_input.read(cx).focus_handle(cx).is_focused(window);
+        // Compact: near the full width, and above where the keyboard comes up when the
+        // modal has a field.
+        let lay = self.layout(window, cx);
+        let width = if lay.compact { width.min(lay.vw - 2.0 * MODAL_MARGIN) } else { width };
         let mut panel = div()
             .id("modal")
             .max_h(px(f32::from(window.viewport_size().height) / scale() * 0.84))
             .bg(c(PANEL))
             .rounded(rx(MODAL_R))
-            .p(px(28.0))
+            .p(px(if lay.compact { 22.0 } else { 28.0 }))
             .shadow(sheet_shadow())
             .flex()
             .flex_col()
@@ -596,8 +743,14 @@ impl NoxxApp {
                 .occlude()
                 .bg(ca(SCRIM))
                 .flex()
-                .items_center()
                 .justify_center()
+                .map(|d| {
+                    if lay.compact && input {
+                        d.items_start().pt(px(lay.inset_top + COMPACT_TOPBAR_H + 16.0))
+                    } else {
+                        d.items_center()
+                    }
+                })
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close_modal(w, cx)))
                 .child(panel)
                 .with_animation(("modal-scrim", epoch), motion::anim(120), |d, t| d.opacity(t))
@@ -694,10 +847,22 @@ impl NoxxApp {
     // ------------------------------------------------------------ toasts
 
     pub(super) fn toasts_layer(&self) -> Option<AnyElement> {
+        // Compact draws a tab bar (it records its bounds each frame): sit above it and
+        // the mini player. Cleared here so a window grown out of compact forgets it.
+        let compact = self.cells.get(super::mobile::NAV_CELL).is_some_and(|cell| {
+            let on = f32::from(cell.get().size.height) > 0.0;
+            cell.set(Bounds::default());
+            on
+        });
         if self.toasts.is_empty() {
             return None;
         }
-        let mut col = div().flex().flex_col().items_center().gap(px(8.0));
+        let bottom = if compact {
+            COMPACT_NOW_H + COMPACT_NAV_H + crate::system::insets().1 + 12.0
+        } else {
+            NOW_H + 30.0
+        };
+        let mut col = div().flex().flex_col().items_center().gap(px(8.0)).when(compact, |d| d.px(px(MODAL_MARGIN)));
         for t in &self.toasts {
             let err = t.kind == ToastKind::Error;
             let body = div()
@@ -750,7 +915,7 @@ impl NoxxApp {
                 .absolute()
                 .left_0()
                 .right_0()
-                .bottom(px(NOW_H + 30.0))
+                .bottom(px(bottom))
                 .flex()
                 .justify_center()
                 .child(col)

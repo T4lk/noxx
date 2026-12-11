@@ -24,6 +24,21 @@ const ROW_CARD: f32 = 184.0;
 const ARTIST_CARD: f32 = 150.0;
 const SMALL_CARD: f32 = 150.0;
 
+thread_local! {
+    /// Side padding of `page`: the layout's (`Layout::pad`), set each frame.
+    static PAGE_X: std::cell::Cell<f32> = const { std::cell::Cell::new(PAGE_PAD) };
+}
+
+/// Makes `page` pad its content like `lay` (16 on a phone, 28 otherwise).
+pub fn set_page_layout(lay: &Layout) {
+    PAGE_X.set(lay.pad());
+}
+
+/// Card width in a phone's scrolling row: `n` cards (and a bit of the next) across `w`.
+pub fn peek_w(w: f32, n: f32, gap: f32) -> f32 {
+    ((w - gap * n.floor()) / n).floor()
+}
+
 /// The Liked Songs art: a heart on the highest fill.
 pub fn liked_art(size: f32, radius: f32) -> AnyElement {
     div()
@@ -50,6 +65,8 @@ pub fn per_row(w: f32, min: f32, gap: f32) -> usize {
 
 /// A page's heading: a small kicker over the title in big light type.
 pub fn heading(kicker: impl Into<SharedString>, title: impl Into<SharedString>) -> Div {
+    // Smaller on a phone (see `set_page_layout`).
+    let (size, line) = if PAGE_X.get() < PAGE_PAD { (32.0, 38.0) } else { (40.0, 46.0) };
     div()
         .flex()
         .flex_col()
@@ -57,8 +74,8 @@ pub fn heading(kicker: impl Into<SharedString>, title: impl Into<SharedString>) 
         .child(div().text_size(tx(14.0)).text_color(c(DIM)).child(kicker.into()))
         .child(
             div()
-                .text_size(tx(40.0))
-                .line_height(tx(46.0))
+                .text_size(tx(size))
+                .line_height(tx(line))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(c(TEXT))
                 .child(title.into()),
@@ -132,6 +149,8 @@ struct WeekStats {
 impl NoxxApp {
     /// A scrolling page with the main panel's padding.
     pub fn page(&mut self, id: &'static str, children: Vec<AnyElement>) -> AnyElement {
+        let pad = PAGE_X.get();
+        let compact = pad < PAGE_PAD;
         div()
             .size_full()
             .relative()
@@ -143,12 +162,12 @@ impl NoxxApp {
                     .track_scroll(&self.page_scroll)
                     .child(
                         div()
-                            .px(px(28.0))
-                            .pt(px(24.0))
+                            .px(px(pad))
+                            .pt(px(if compact { 16.0 } else { 24.0 }))
                             .pb(px(32.0))
                             .flex()
                             .flex_col()
-                            .gap(px(28.0))
+                            .gap(px(if compact { 24.0 } else { 28.0 }))
                             .children(children),
                     ),
             )
@@ -425,6 +444,21 @@ impl NoxxApp {
             .into_any_element()
     }
 
+    /// `hrow` for a page's section: on a phone it runs to the screen's edges (past the
+    /// page padding) so the next card peeks in at the side.
+    pub fn shelf(&self, lay: Layout, id: &'static str, items: Vec<AnyElement>, gap: f32) -> AnyElement {
+        if !lay.compact {
+            return self.hrow(id, items, gap);
+        }
+        let pad = lay.pad();
+        div()
+            .id(id)
+            .mx(px(-pad))
+            .overflow_x_scroll()
+            .child(div().flex().gap(px(gap)).px(px(pad)).pb(px(6.0)).children(items))
+            .into_any_element()
+    }
+
     /// This week's listening (and last week's minutes), asked for once.
     fn home_week(&mut self, cx: &mut Context<Self>) -> Option<WeekStats> {
         let mut missing = Vec::new();
@@ -463,7 +497,7 @@ impl NoxxApp {
     }
 
     /// The greeting, the date and this week's gauges.
-    fn home_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn home_header(&mut self, lay: Layout, cx: &mut Context<Self>) -> AnyElement {
         let now = chrono::Local::now();
         use chrono::Timelike;
         let week = self.home_week(cx);
@@ -478,8 +512,8 @@ impl NoxxApp {
             .child(enter(div().text_size(tx(14.0)).text_color(c(DIM)).child(now.format("%A, %B %-d").to_string()), "home-h0", 0))
             .child(enter(
                 div()
-                    .text_size(tx(42.0))
-                    .line_height(tx(48.0))
+                    .text_size(tx(if lay.compact { 34.0 } else { 42.0 }))
+                    .line_height(tx(if lay.compact { 40.0 } else { 48.0 }))
                     .font_weight(FontWeight::NORMAL)
                     .text_color(c(TEXT))
                     .child(greeting(now.hour())),
@@ -488,11 +522,14 @@ impl NoxxApp {
             ))
             .child(enter(div().text_size(tx(15.0)).text_color(c(DIM)).child(sub), "home-h2", 1));
 
-        let mut gauges = div().flex().flex_wrap().gap(px(12.0));
+        let mut gauges = div().flex().flex_wrap().gap(px(12.0)).when(lay.compact, |d| d.w_full());
+        // A phone: two chips a row, each half the width.
+        let chip_w = lay.compact.then(|| card_w(lay.content_w(), 2, 12.0));
         if let Some(w) = week {
             let chip = |k: u64, frac: f32, glyph: IconName, value: AnyElement, label: String| {
                 enter(
                     div()
+                        .when_some(chip_w, |d, w| d.w(px(w)).min_w_0().pr(px(10.0)))
                         .flex()
                         .items_center()
                         .gap(px(10.0))
@@ -503,10 +540,12 @@ impl NoxxApp {
                         .child(gauge(("home-gauge", k), frac, 44.0, 4.5, c(ACCENT), c(TEXT).opacity(0.12), Some((glyph, c(TEXT)))))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
                                 .flex_col()
                                 .child(value)
-                                .child(div().text_size(tx(12.0)).text_color(c(DIM)).child(label)),
+                                .child(div().truncate().text_size(tx(12.0)).text_color(c(DIM)).child(label)),
                         ),
                     ("home-gauge-in", k),
                     2 + k as usize,
@@ -538,6 +577,7 @@ impl NoxxApp {
             .items_end()
             .justify_between()
             .gap(px(20.0))
+            .when(lay.compact, |d| d.flex_col().items_start())
             .child(greet)
             .child(gauges)
             .into_any_element()
@@ -608,7 +648,7 @@ impl NoxxApp {
                 .items_center()
                 .justify_between()
                 .gap(px(16.0))
-                .child(div().flex_1().min_w(px(240.0)).text_size(tx(14.0)).text_color(c(DIM)).child(
+                .child(div().flex_1().min_w(px(200.0)).text_size(tx(14.0)).text_color(c(DIM)).child(
                     "Like and play a few songs. noxx turns what you listen to into mixes made for you.",
                 ))
                 .child(action)
@@ -619,7 +659,8 @@ impl NoxxApp {
     }
 
     pub(super) fn home_view(&mut self, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let header = self.home_header(cx);
+        set_page_layout(&lay);
+        let header = self.home_header(lay, cx);
         let st = self.state.read(cx);
         let home = match &st.home {
             Load::Ready(h) => h.clone(),
@@ -631,7 +672,7 @@ impl NoxxApp {
         let jump = st.prefs.jump_back;
         let cw = lay.content_w();
         let mut out: Vec<AnyElement> = vec![header];
-        if let Some(banner) = self.wrapped_banner(cw, window, cx) {
+        if let Some(banner) = self.wrapped_banner(lay, window, cx) {
             out.push(enter(div().w_full().child(banner), "home-banner-in", 2));
         }
         if !home.quick_picks.is_empty() {
@@ -652,7 +693,9 @@ impl NoxxApp {
         // Fixed card sizes in the scrolling rows: fitted to the width they grew, then
         // shrank as one more fitted, so every section below bounced while a side panel
         // was dragged. Now a resize shows more or fewer cards and nothing moves.
-        let mw = ROW_CARD;
+        // A phone: sized to show two cards and a bit of the third.
+        let mw = if lay.compact { peek_w(cw, 2.3, 12.0) } else { ROW_CARD };
+        let gap = |g: f32| if lay.compact { 12.0 } else { g };
         for (title, id, kinds, glyph, shapes) in groups {
             let cards: Vec<AnyElement> = home
                 .made_for_you
@@ -663,7 +706,7 @@ impl NoxxApp {
                 .collect();
             if !cards.is_empty() {
                 let k = out.len().min(6);
-                let body = self.hrow(id, rise(id, k + 1, cards), 16.0);
+                let body = self.shelf(lay, id, rise(id, k + 1, cards), gap(16.0));
                 out.push(self.home_section(id, k, glyph, shapes, title, None, body));
             }
         }
@@ -671,20 +714,20 @@ impl NoxxApp {
         if !home.sc_mixes.is_empty() {
             let cards: Vec<AnyElement> = home.sc_mixes.iter().take(12).map(|p| self.playlist_card(p, mw, cx)).collect();
             let k = out.len().min(6);
-            let body = self.hrow("sc-mixes-row", rise("sc-mixes-row", k + 1, cards), 16.0);
+            let body = self.shelf(lay, "sc-mixes-row", rise("sc-mixes-row", k + 1, cards), gap(16.0));
             out.push(self.home_section("sc-mixes-row", k, IconName::Cloud, (COOKIE_9, SUNNY), "From SoundCloud", None, body));
         }
 
         if !home.artists.is_empty() {
-            let w = ARTIST_CARD;
+            let w = if lay.compact { peek_w(cw, 3.3, 12.0) } else { ARTIST_CARD };
             let cards: Vec<AnyElement> = home.artists.iter().map(|a| self.artist_card(a, w, cx)).collect();
             let k = out.len().min(6);
-            let body = self.hrow("artists-row", rise("artists-row", k + 1, cards), 18.0);
+            let body = self.shelf(lay, "artists-row", rise("artists-row", k + 1, cards), gap(18.0));
             out.push(self.home_section("artists-row", k, IconName::User, (CLOVER_8, COOKIE_9), "Your artists", None, body));
         }
 
         if !home.trending.is_empty() {
-            let w = ROW_CARD;
+            let w = mw;
             let cards: Vec<AnyElement> = home
                 .trending
                 .iter()
@@ -694,12 +737,12 @@ impl NoxxApp {
                 .collect();
             let title = if home.trending_title.is_empty() { "Trending now" } else { home.trending_title.as_str() };
             let k = out.len().min(6);
-            let body = self.hrow("trend-row", rise("trend-row", k + 1, cards), 16.0);
+            let body = self.shelf(lay, "trend-row", rise("trend-row", k + 1, cards), gap(16.0));
             out.push(self.home_section("trend-row", k, IconName::Flame, (SUNNY, SOFT_BURST), title, None, body));
         }
 
         if jump && !home.jump_back.is_empty() {
-            let w = SMALL_CARD;
+            let w = if lay.compact { peek_w(cw, 2.8, 12.0) } else { SMALL_CARD };
             let cards: Vec<AnyElement> = home
                 .jump_back
                 .iter()
@@ -708,7 +751,7 @@ impl NoxxApp {
                 .map(|(i, t)| self.track_card(t, i, ListSrc::JumpBack, w, cx))
                 .collect();
             let k = out.len().min(6);
-            let body = self.hrow("jump-row", rise("jump-row", k + 1, cards), 14.0);
+            let body = self.shelf(lay, "jump-row", rise("jump-row", k + 1, cards), gap(14.0));
             out.push(self.home_section("jump-row", k, IconName::RotateCcw, (CLOVER_4, PUFFY_SQUARE), "Jump back in", None, body));
         }
         self.page("home", out)

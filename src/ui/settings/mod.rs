@@ -74,6 +74,11 @@ fn tab_icon(t: SettingsTab) -> IconName {
     TABS.iter().find(|x| x.0 == t).map(|x| x.2).unwrap_or(IconName::Settings)
 }
 
+/// The tabs with rows on this platform.
+fn shown_tabs() -> impl Iterator<Item = &'static (SettingsTab, &'static str, IconName)> {
+    TABS.iter().filter(|t| tab_defs(t.0).next().is_some())
+}
+
 /// The badge shapes the tiles take turns with (Material 3 Expressive).
 const SHAPES: [usize; 8] = [COOKIE_9, FLOWER, CLOVER_4, SUNNY, COOKIE_12, CLOVER_8, PUFFY_SQUARE, SOFT_BURST];
 
@@ -515,6 +520,8 @@ impl NoxxApp {
     // ------------------------------------------------------------ page
 
     pub(in crate::ui) fn settings_view(&mut self, tab: SettingsTab, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // A tab with nothing on this platform (Advanced on Android) opens Interface.
+        let tab = if tab_defs(tab).next().is_some() { tab } else { SettingsTab::Interface };
         self.settings_tab = tab;
         // Remember the tab across restarts (Tauri `settingsCat`). Sound is the
         // player bar's Audio panel, not a place to come back to.
@@ -534,11 +541,12 @@ impl NoxxApp {
             cx.defer(move |cx| st.update(cx, |s, cx| s.refresh_integrations(true, cx)));
         }
         let narrow = lay.main_w < 700.0;
+        let compact = lay.compact;
         // Two tiles to a line where each still gets 280 px.
-        let pairs = lay.main_w - if narrow { 40.0 } else { NAV_TILE * 2.0 + NAV_GAP + 90.0 } >= 2.0 * 280.0 + 12.0;
+        let pairs = !compact && lay.main_w - if narrow { 40.0 } else { NAV_TILE * 2.0 + NAV_GAP + 90.0 } >= 2.0 * 280.0 + 12.0;
 
         // ---- the tiles: the open tab, or every tab with a match
-        let want: Vec<SettingsTab> = if searching { TABS.iter().map(|t| t.0).collect() } else { vec![tab] };
+        let want: Vec<SettingsTab> = if searching { shown_tabs().map(|t| t.0).collect() } else { vec![tab] };
         let mut body: Vec<AnyElement> = Vec::new();
         let mut hits: Vec<(SettingsTab, usize)> = Vec::new();
         let mut shared: Option<Ctls> = None;
@@ -555,12 +563,12 @@ impl NoxxApp {
                     shared = Some(self.shared_ctls(window, cx));
                 }
                 let mut ctls = shared.take().unwrap_or_default();
-                let g = self.draw_groups(t, &defs, &mut ctls, &q, searching, pairs, cx);
+                let g = self.draw_groups(t, &defs, &mut ctls, &q, searching, pairs, compact, cx);
                 shared = Some(ctls);
                 g
             } else {
                 let mut ctls = self.tab_ctls(t, lay, window, cx);
-                self.draw_groups(t, &defs, &mut ctls, &q, searching, pairs, cx)
+                self.draw_groups(t, &defs, &mut ctls, &q, searching, pairs, compact, cx)
             };
             if groups.is_empty() {
                 continue;
@@ -587,17 +595,18 @@ impl NoxxApp {
                     .child(icon(IconName::ChevronRight, 15.0, if hovered { c(TEXT) } else { c(MUTE) }))
                     .into_any_element()
             } else {
+                let (badge, glyph, size) = if compact { (44.0, 20.0, 22.0) } else { (60.0, 26.0, 28.0) };
                 div()
                     .flex()
                     .items_center()
                     .gap(px(16.0))
-                    .child(shape_badge(("set-tab-b", seed(name)), a, b, 60.0, c(ACCENT), tab_icon(t), c(ON_ACCENT), 26.0))
+                    .child(shape_badge(("set-tab-b", seed(name)), a, b, badge, c(ACCENT), tab_icon(t), c(ON_ACCENT), glyph))
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .gap(px(2.0))
-                            .child(div().text_size(tx(28.0)).line_height(tx(34.0)).font_weight(FontWeight::MEDIUM).text_color(c(TEXT)).child(name))
+                            .child(div().text_size(tx(size)).line_height(tx(size + 6.0)).font_weight(FontWeight::MEDIUM).text_color(c(TEXT)).child(name))
                             .child(div().text_size(tx(13.5)).text_color(c(DIM)).child(count_label(n))),
                     )
                     .into_any_element()
@@ -608,7 +617,7 @@ impl NoxxApp {
                     .pb(px(if searching { 18.0 } else { 8.0 }))
                     .flex()
                     .flex_col()
-                    .gap(px(24.0))
+                    .gap(px(if compact { 20.0 } else { 24.0 }))
                     .child(head)
                     .children(groups)
                     .into_any_element(),
@@ -637,7 +646,8 @@ impl NoxxApp {
         // how many and the rest fade back.
         let (tw, th) = if narrow { (56.0, 52.0) } else { (NAV_TILE, NAV_TILE - 8.0) };
         let mut nav = div().flex().flex_wrap().gap(px(NAV_GAP)).when(!narrow, |d| d.w(px(NAV_TILE * 2.0 + NAV_GAP + 2.0)));
-        for (t, label, glyph) in TABS {
+        // (Compact draws a chip row instead: `settings_chips`.)
+        for &(t, label, glyph) in shown_tabs().filter(|_| !compact) {
             let k = format!("set-tab-{}", tab_id(t));
             let on = t == tab && !searching;
             let count = hits.iter().find(|h| h.0 == t).map(|h| h.1).filter(|_| searching);
@@ -701,6 +711,7 @@ impl NoxxApp {
             .gap(px(12.0))
             .child(shape_badge("set-title-b", COOKIE_12, SUNNY, 44.0, c(ACCENT), IconName::Settings, c(ON_ACCENT), 20.0))
             .child(page_title("Settings"));
+        let nav = if compact { self.settings_chips(tab, searching, &hits, cx) } else { nav.into_any_element() };
         let side = div().flex_none().flex().flex_col().gap(px(16.0)).child(title).child(search).child(nav);
         let pane = div()
             .flex()
@@ -709,7 +720,7 @@ impl NoxxApp {
             .children(body)
             .with_animation(("set-pane", epoch), motion::anim(motion::PAGE_MS * 2), |d, t| d.opacity(t).mt(px(10.0 * (1.0 - t))));
         // Narrow: the title, search and tiles scroll away with the page.
-        let (side, top) = if narrow { (None, Some(side.pb(px(28.0)))) } else { (Some(side), None) };
+        let (side, top) = if narrow { (None, Some(side.pb(px(if compact { 20.0 } else { 28.0 })))) } else { (Some(side), None) };
         let scroller = div()
             .flex_1()
             .min_w_0()
@@ -721,8 +732,8 @@ impl NoxxApp {
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.page_scroll)
-                    .px(px(if narrow { 20.0 } else { 28.0 }))
-                    .pt(px(if narrow { 18.0 } else { 28.0 }))
+                    .px(px(if compact { lay.pad() } else if narrow { 20.0 } else { 28.0 }))
+                    .pt(px(if compact { 8.0 } else if narrow { 18.0 } else { 28.0 }))
                     .pb(px(48.0))
                     .children(top)
                     .child(pane),
@@ -742,6 +753,49 @@ impl NoxxApp {
                 .child(s)
         });
         div().size_full().flex().children(side).child(scroller).into_any_element()
+    }
+
+    /// Compact: the tabs as one row of labelled chips that scrolls sideways
+    /// (the open one filled with the accent; while searching, the match count).
+    fn settings_chips(&mut self, tab: SettingsTab, searching: bool, hits: &[(SettingsTab, usize)], cx: &mut Context<Self>) -> AnyElement {
+        let mut row = div().flex().flex_none().gap(px(8.0));
+        for &(t, label, glyph) in shown_tabs() {
+            let on = t == tab && !searching;
+            let count = hits.iter().find(|h| h.0 == t).map(|h| h.1).filter(|_| searching);
+            let (rest, hover, press) = if on { (c(ACCENT), c(ACCENT_HOVER), c(ACCENT_PRESS)) } else { (c(RAISED), c(HOVER), c(HIGHEST)) };
+            let fg = if on { c(ON_ACCENT) } else { c(TEXT) };
+            row = row.child(
+                self.surface(format!("set-chip-{}", tab_id(t)), rest, hover, press, 20.0, cx)
+                    .h(px(40.0))
+                    .flex_none()
+                    .pl(px(14.0))
+                    .pr(px(16.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .opacity(if searching && count.is_none() { 0.4 } else { 1.0 })
+                    .child(icon(glyph, 17.0, fg))
+                    .child(div().text_size(tx(13.5)).font_weight(FontWeight::MEDIUM).text_color(fg).child(label))
+                    .children(count.map(|n| {
+                        div()
+                            .min_w(px(20.0))
+                            .h(px(20.0))
+                            .px(px(6.0))
+                            .rounded(rx(10.0))
+                            .bg(c(ACCENT))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(tx(11.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(ON_ACCENT))
+                            .child(n.to_string())
+                    }))
+                    .on_click(cx.listener(move |this, _, w, cx| this.open_setting(t, None, w, cx))),
+            );
+        }
+        div().id("set-chips").w_full().overflow_x_scroll().restrict_scroll_to_axis().child(row).into_any_element()
     }
 
     fn settings_search_field(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -819,6 +873,7 @@ impl NoxxApp {
         q: &str,
         searching: bool,
         pairs: bool,
+        compact: bool,
         cx: &mut Context<Self>,
     ) -> (Vec<AnyElement>, usize) {
         let prefs = self.state.read(cx).prefs.clone();
@@ -843,7 +898,7 @@ impl NoxxApp {
                 if d.need != Need::None && was == Some(false) {
                     *self.settings_ui.appear.entry(d.id).or_default() += 1;
                 }
-                let (tile, wide) = self.draw_row(tab, d, ctl, !on, q, searching, cx);
+                let (tile, wide) = self.draw_row(tab, d, ctl, !on, q, searching, compact, cx);
                 let n = self.settings_ui.appear.get(d.id).copied().unwrap_or(0);
                 let cell = div()
                     .flex()
@@ -890,8 +945,20 @@ impl NoxxApp {
     /// title, the current value in dim text, what it does, and the control.
     /// Switches sit top-right and the whole tile flips them; sliders, chip
     /// lists and rows with lists under them take the full width (`true`).
+    /// Compact (phone): controls go under the text and scroll sideways when
+    /// wider than the tile.
     #[allow(clippy::too_many_arguments)]
-    fn draw_row(&mut self, tab: SettingsTab, d: &'static Def, ctl: Ctl, off: bool, q: &str, searching: bool, cx: &mut Context<Self>) -> (AnyElement, bool) {
+    fn draw_row(
+        &mut self,
+        tab: SettingsTab,
+        d: &'static Def,
+        ctl: Ctl,
+        off: bool,
+        q: &str,
+        searching: bool,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, bool) {
         let acc = c(ACCENT);
         let mark = |text: &str| {
             let ranges = highlight_ranges(text, q);
@@ -973,6 +1040,21 @@ impl NoxxApp {
         // A control keeps its press to itself (a click on a chip must not
         // also click the tile under it).
         let guard = |e: AnyElement| div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(e);
+        // Compact: a control wider than the tile scrolls sideways instead of
+        // spilling out (vertical swipes still scroll the page).
+        let fit = |e: AnyElement, part: &str| -> AnyElement {
+            if compact {
+                div()
+                    .id(SharedString::from(format!("sfit-{part}-{}", d.id)))
+                    .w_full()
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+                    .child(e)
+                    .into_any_element()
+            } else {
+                e
+            }
+        };
         let mut kids: Vec<AnyElement> = Vec::new();
         if switch {
             kids.push(div().flex().items_start().justify_between().child(badge).children(ctl.el.map(guard)).into_any_element());
@@ -1002,7 +1084,7 @@ impl NoxxApp {
             if let Some(el) = ctl.el {
                 // Controls sit at the foot, so a pair of tiles lines them up.
                 kids.push(div().flex_1().into_any_element());
-                kids.push(guard(el).flex().flex_wrap().items_center().gap(px(8.0)).into_any_element());
+                kids.push(guard(fit(el, "foot")).flex().flex_wrap().items_center().gap(px(8.0)).into_any_element());
             }
         } else {
             let value_chip = ctl.value.clone().map(|v| {
@@ -1019,7 +1101,7 @@ impl NoxxApp {
                     .text_color(c(TEXT))
                     .child(v)
             });
-            let (right, under) = if ctl.below { (None, ctl.el) } else { (ctl.el, None) };
+            let (right, under) = if ctl.below || compact { (None, ctl.el) } else { (ctl.el, None) };
             // Only the text takes the click here: lists and pickers sit under it.
             let text = div()
                 .id(SharedString::from(format!("stext-{}", d.id)))
@@ -1044,7 +1126,7 @@ impl NoxxApp {
                     .into_any_element(),
             );
             if let Some(el) = under {
-                kids.push(guard(el).pt(px(4.0)).into_any_element());
+                kids.push(guard(fit(el, "under")).pt(px(4.0)).into_any_element());
             }
             kids.extend(ctl.extra);
         }
@@ -1121,7 +1203,7 @@ impl NoxxApp {
         };
         let tile = tile
             .flex_1()
-            .p(px(18.0))
+            .p(px(if compact { 16.0 } else { 18.0 }))
             .flex()
             .flex_col()
             .gap(px(if switch { 14.0 } else { 12.0 }))

@@ -18,38 +18,45 @@ use std::time::Duration;
 
 const SPOTIFY_WEB: &str = "https://open.spotify.com/";
 
+/// Row buttons' height: 40 on a phone (a finger's tap target), 32 otherwise.
+fn btn_h(compact: bool) -> f32 {
+    if compact { 40.0 } else { 32.0 }
+}
+
 impl NoxxApp {
-    fn buttons(items: Vec<Stateful<Div>>) -> AnyElement {
-        div().flex().flex_wrap().justify_end().gap(px(6.0)).children(items).into_any_element()
+    /// A row's buttons: right of the text, or under it on a phone (compact).
+    fn buttons(items: Vec<Stateful<Div>>, compact: bool) -> AnyElement {
+        div().flex().flex_wrap().when(!compact, |d| d.justify_end()).gap(px(6.0)).children(items).into_any_element()
     }
 
-    fn soundcloud_ctl(&mut self, cx: &mut Context<Self>) -> Ctl {
+    fn soundcloud_ctl(&mut self, compact: bool, cx: &mut Context<Self>) -> Ctl {
+        let h = btn_h(compact);
         let st = self.state.read(cx);
         let acct = st.account.clone();
         let (syncing, last) = (st.integrations.sc_syncing, st.integrations.sc_last_sync);
         let sign_in = |this: &mut Self, label: &str, kind: Kind, cx: &mut Context<Self>| {
-            this.button(format!("sc-in-{label}"), Some(IconName::LogIn), Some(label.to_string().into()), kind, 32.0, cx)
+            this.button(format!("sc-in-{label}"), Some(IconName::LogIn), Some(label.to_string().into()), kind, h, cx)
                 .on_click(cx.listener(|this, _, w, cx| this.open_modal(ModalKind::SignIn, w, cx)))
         };
         let out = |this: &mut Self, cx: &mut Context<Self>| {
-            this.button("sc-out", Some(IconName::LogOut), Some("Disconnect".into()), Kind::OnRaised, 32.0, cx)
+            this.button("sc-out", Some(IconName::LogOut), Some("Disconnect".into()), Kind::OnRaised, h, cx)
                 .on_click(cx.listener(|this, _, w, cx| this.run(Cmd::SignOut, w, cx)))
         };
         if !acct.signed_in {
             let b = sign_in(self, "Connect", Kind::Accent, cx);
-            Ctl::right(Self::buttons(vec![b])).desc("Not connected. Connect to bring in your likes and playlists.").lead(avatar(None, 40.0))
+            Ctl::right(Self::buttons(vec![b], compact)).desc("Not connected. Connect to bring in your likes and playlists.").lead(avatar(None, 40.0))
         } else if acct.expired || acct.name.is_none() {
             // Expired, or a session whose account we couldn't read: no empty name.
             let b = sign_in(self, "Reconnect", Kind::Accent, cx);
             let o = out(self, cx);
             let who = acct.name.clone().unwrap_or_else(|| "SoundCloud".into());
-            Ctl::right(Self::buttons(vec![b, o]))
+            Ctl::right(Self::buttons(vec![b, o], compact))
                 .desc(format!("{who} · Session expired. Reconnect to load private playlists and likes."))
                 .warn(true)
                 .lead(avatar(acct.avatar.as_deref(), 40.0))
         } else {
             let sync = self
-                .button("sc-sync", Some(IconName::RefreshCw), Some(if syncing { "Syncing…" } else { "Sync likes" }.into()), Kind::OnRaised, 32.0, cx)
+                .button("sc-sync", Some(IconName::RefreshCw), Some(if syncing { "Syncing…" } else { "Sync likes" }.into()), Kind::OnRaised, h, cx)
                 .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.sync_likes(cx))));
             let again = sign_in(self, "Reconnect", Kind::OnRaised, cx);
             let o = out(self, cx);
@@ -58,11 +65,12 @@ impl NoxxApp {
                 Some(t) => format!("{who} · Connected. Likes sync on launch and every 30 minutes · last synced {}", ago(t)),
                 None => format!("{who} · Connected. Likes sync on launch and every 30 minutes."),
             };
-            Ctl::right(Self::buttons(vec![sync, again, o])).desc(desc).lead(avatar(acct.avatar.as_deref(), 40.0))
+            Ctl::right(Self::buttons(vec![sync, again, o], compact)).desc(desc).lead(avatar(acct.avatar.as_deref(), 40.0))
         }
     }
 
-    fn spotify_ctl(&mut self, cx: &mut Context<Self>) -> Ctl {
+    fn spotify_ctl(&mut self, compact: bool, cx: &mut Context<Self>) -> Ctl {
+        let h = btn_h(compact);
         let it = self.state.read(cx).integrations.clone();
         let Some(sp) = it.spotify.clone() else {
             return Ctl::text().desc(if it.loaded { "Checking…" } else { "" }).lead(avatar(None, 40.0));
@@ -78,15 +86,15 @@ impl NoxxApp {
         let likes_running = self.state.read(cx).import.as_ref().is_some_and(|j| j.running() && j.source == Some(ImportSource::SpotifyLikes));
         let control = if sp.signed_in() {
             let import = self
-                .button("sp-likes", Some(IconName::Heart), Some(if likes_running { "Importing…" } else { "Import Liked songs" }.into()), Kind::Accent, 32.0, cx)
+                .button("sp-likes", Some(IconName::Heart), Some(if likes_running { "Importing…" } else { "Import Liked songs" }.into()), Kind::Accent, h, cx)
                 .on_click(cx.listener(|this, _, w, cx| this.run(Cmd::ImportFrom(ImportSource::SpotifyLikes), w, cx)));
             let out = self
-                .button("sp-out", Some(IconName::LogOut), Some("Sign out".into()), Kind::OnRaised, 32.0, cx)
+                .button("sp-out", Some(IconName::LogOut), Some("Sign out".into()), Kind::OnRaised, h, cx)
                 .on_click(cx.listener(|this, _, w, cx| this.open_modal(ModalKind::SpotifySignOut, w, cx)));
-            Self::buttons(vec![import, out])
+            Self::buttons(vec![import, out], compact)
         } else {
             let web = self
-                .button("sp-web", Some(IconName::ExternalLink), Some("Open Spotify".into()), Kind::OnRaised, 32.0, cx)
+                .button("sp-web", Some(IconName::ExternalLink), Some("Open Spotify".into()), Kind::OnRaised, h, cx)
                 .tooltip(super::widgets::tip("Sign in at open.spotify.com, then copy its sp_dc cookie"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     if let Err(e) = crate::system::dialogs::open_url(SPOTIFY_WEB) {
@@ -95,9 +103,9 @@ impl NoxxApp {
                 }));
             let label = if sp.state == SpotifyState::Expired { "Sign in again" } else { "Sign in" };
             let sign = self
-                .button("sp-in", Some(IconName::LogIn), Some(label.into()), Kind::Accent, 32.0, cx)
+                .button("sp-in", Some(IconName::LogIn), Some(label.into()), Kind::Accent, h, cx)
                 .on_click(cx.listener(|this, _, w, cx| this.open_modal(ModalKind::SpotifySignIn, w, cx)));
-            Self::buttons(vec![web, sign])
+            Self::buttons(vec![web, sign], compact)
         };
         let picture = sp.signed_in().then(|| sp.avatar.clone()).flatten();
         Ctl::right(control).desc(desc).warn(sp.state == SpotifyState::Expired).lead(avatar(picture.as_deref(), 40.0))
@@ -186,13 +194,13 @@ impl NoxxApp {
     /// An import row's button: opens the import dialog on `src`. While a job
     /// from that source runs, the row says how far it got and the button shows
     /// the progress.
-    fn import_ctl(&mut self, key: &str, src: ImportSource, cx: &mut Context<Self>) -> Ctl {
+    fn import_ctl(&mut self, key: &str, src: ImportSource, compact: bool, cx: &mut Context<Self>) -> Ctl {
         let busy = self.state.read(cx).import.as_ref().filter(|j| j.running() && j.source == Some(src)).map(|j| match &j.phase {
             ImportPhase::Matching => format!("Importing: matched {} of {}", j.matched, j.searchable()),
             _ => "Importing: reading the playlist…".to_string(),
         });
         let b = self
-            .button(key.to_string(), None, Some(if busy.is_some() { "Show" } else { "Import" }.into()), Kind::Accent, 32.0, cx)
+            .button(key.to_string(), None, Some(if busy.is_some() { "Show" } else { "Import" }.into()), Kind::Accent, btn_h(compact), cx)
             .on_click(cx.listener(move |this, _, w, cx| this.run(Cmd::ImportFrom(src), w, cx)));
         let ctl = Ctl::right(b);
         match busy {
@@ -203,8 +211,9 @@ impl NoxxApp {
 
     pub(super) fn integrations_ctls(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Ctls {
         let it = self.state.read(cx).integrations.clone();
+        let compact = super::compact_mode(f32::from(window.viewport_size().width) / crate::theme::scale());
         let mut m = Ctls::new();
-        m.insert("sc", self.soundcloud_ctl(cx));
+        m.insert("sc", self.soundcloud_ctl(compact, cx));
         {
             let on = self.state.read(cx).prefs.discord_rpc;
             let status = match &it.discord {
@@ -235,14 +244,14 @@ impl NoxxApp {
         );
         m.insert("yt-tools", self.ytdlp_ctl("ytdlp", cx));
         m.insert("album-ver", self.sw("album-ver", |p| p.album_version, |p, v| p.album_version = v, cx));
-        m.insert("spotify", self.spotify_ctl(cx));
+        m.insert("spotify", self.spotify_ctl(compact, cx));
         {
             let sp_desc = match &it.spotify {
                 Some(s) if s.signed_in() => Some(format!("{}: playlists by link, plus your Liked songs", s.text())),
                 Some(s) if s.app_connected => Some("Developer app connected: playlists import in full, plus your liked songs".to_string()),
                 _ => None,
             };
-            let mut c = self.import_ctl("imp-spotify", ImportSource::Spotify, cx);
+            let mut c = self.import_ctl("imp-spotify", ImportSource::Spotify, compact, cx);
             if let (Some(d), None) = (sp_desc, &c.desc) {
                 c = c.desc(d);
             }
@@ -254,7 +263,7 @@ impl NoxxApp {
             ("imp-soundcloud", ImportSource::SoundCloud),
             ("imp-apple", ImportSource::Apple),
         ] {
-            let c = self.import_ctl(key, src, cx);
+            let c = self.import_ctl(key, src, compact, cx);
             m.insert(key, c);
         }
         m

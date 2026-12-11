@@ -408,7 +408,10 @@ impl NoxxApp {
             let n = p.blocked.len();
             let def = super::def("blocked").map(|d| d.desc).unwrap_or("");
             let ctl = if n == 0 {
-                Ctl::text().extra(div().text_size(tx(13.0)).text_color(c(MUTE)).child("Nothing yet. Right-click a song and pick “Don't play this song”."))
+                // A phone has no right-click: the song's menu button opens the same menu.
+                let compact = crate::ui::compact_mode(f32::from(window.viewport_size().width) / scale());
+                let how = if compact { "Open a song's menu" } else { "Right-click a song" };
+                Ctl::text().extra(div().text_size(tx(13.0)).text_color(c(MUTE)).child(format!("Nothing yet. {how} and pick “Don't play this song”.")))
             } else {
                 Ctl::text().desc(format!("{n} blocked. {def}")).extra(list)
             };

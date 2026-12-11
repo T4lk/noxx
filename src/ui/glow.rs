@@ -676,6 +676,10 @@ pub fn backdrop(p: &Prefs, has_glow: bool, has_bg: bool) -> Backdrop {
 /// Window rects (x, y, w, h; unscaled) of the cards that frost what is behind
 /// them: side bar (a card in the Full layout), main panel, right panel, player.
 pub fn card_rects(lay: &Layout, rail_card: bool) -> Vec<[f32; 4]> {
+    // Compact: the page is full-bleed under a plain top bar and tab bar, no floating cards.
+    if lay.compact {
+        return Vec::new();
+    }
     let y = TOPBAR_H;
     let mut out = Vec::with_capacity(4);
     if rail_card {
@@ -1832,7 +1836,7 @@ mod tests {
     }
 
     fn lay(right: bool) -> Layout {
-        Layout { vw: 1400.0, vh: 900.0, rail_w: 178.0, icons: false, right_w: if right { RIGHT_W } else { 0.0 }, main_w: 800.0, body_h: 900.0 - TOPBAR_H - NOW_H - 22.0 }
+        Layout { vw: 1400.0, vh: 900.0, rail_w: 178.0, icons: false, right_w: if right { RIGHT_W } else { 0.0 }, main_w: 800.0, body_h: 900.0 - TOPBAR_H - NOW_H - 22.0, compact: false, inset_top: 0.0, inset_bottom: 0.0 }
     }
 
     #[test]

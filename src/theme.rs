@@ -57,6 +57,19 @@ pub const RIGHT_MIN_W: f32 = 280.0;
 pub const RIGHT_MAX_W: f32 = 480.0;
 /// The right panel hides below this window width.
 pub const RIGHT_MIN_WINDOW: f32 = 1100.0;
+
+// Compact (phone) layout: below COMPACT_MAX_W logical px wide, or NOXX_COMPACT=1.
+/// Windows narrower than this use the compact layout.
+pub const COMPACT_MAX_W: f32 = 640.0;
+/// Compact top bar (search + menu), under the status bar.
+pub const COMPACT_TOPBAR_H: f32 = 52.0;
+/// Compact mini player (cover, title, play), above the tab bar.
+pub const COMPACT_NOW_H: f32 = 64.0;
+/// Compact bottom tab bar.
+pub const COMPACT_NAV_H: f32 = 60.0;
+/// Page side padding: compact, regular.
+pub const COMPACT_PAD: f32 = 16.0;
+pub const PAGE_PAD: f32 = 28.0;
 /// Uniform track row height (64 px row + 4 px gap at 0.9 zoom).
 pub const TRACK_ROW_H: f32 = 61.0;
 pub const GAP: f32 = 10.0;

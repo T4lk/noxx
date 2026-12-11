@@ -322,9 +322,23 @@ pub fn def(id: &str) -> Option<&'static Def> {
     DEFS.iter().find(|d| d.id == id)
 }
 
-/// The rows of one tab, in order.
+/// Rows about things a phone does not have (windows, the tray, the mouse,
+/// media keys, Discord, yt-dlp, opening folders, the desktop updater).
+const DESKTOP_ONLY: &[&str] = &[
+    "no-hand", "mini-open", "mini-pos", "mini-cover", "mini-viz", "mini-min", "awake",
+    "discord", "dc-shows", "dc-line1", "dc-line2", "dc-image", "dc-large-text", "dc-logo", "dc-time", "dc-listen",
+    "dc-custom-label", "dc-custom-url", "dc-paused", "dc-reset", "yt-tools", "tools", "logs",
+    "tray", "media-keys", "multi", "keys", "updates",
+];
+
+/// Whether the row exists on this platform (Android leaves the desktop ones out).
+pub fn available(d: &Def) -> bool {
+    !cfg!(target_os = "android") || !DESKTOP_ONLY.contains(&d.id)
+}
+
+/// The rows of one tab, in order (only the ones this platform has).
 pub fn tab_defs(tab: SettingsTab) -> impl Iterator<Item = &'static Def> {
-    DEFS.iter().filter(move |d| d.tab == tab)
+    DEFS.iter().filter(move |d| d.tab == tab && available(d))
 }
 
 /// Whether every word of `q` appears somewhere in the row (the switcher's
@@ -564,6 +578,13 @@ mod tests {
             if let Some(s) = d.see {
                 assert!(def(s).is_some(), "{} links to missing {s}", d.id);
             }
+        }
+    }
+
+    #[test]
+    fn desktop_only_rows_exist() {
+        for id in DESKTOP_ONLY {
+            assert!(DEFS.iter().any(|d| d.id == *id), "{id} is not a row");
         }
     }
 
