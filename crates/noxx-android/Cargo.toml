@@ -1,0 +1,19 @@
+[package]
+name = "noxx-android"
+version = "0.4.0"
+edition = "2024"
+description = "noxx on Android: the native library the APK loads (android_main)"
+license-file = "../../LICENSE"
+publish = false
+
+[lib]
+name = "noxx_android"
+crate-type = ["cdylib"]
+
+# Empty on other platforms, so `cargo build --workspace` still works on the desktop.
+[target.'cfg(target_os = "android")'.dependencies]
+noxx = { path = "../.." }
+gpui-mobile = { package = "gpui-pre-mobile", path = "../../../gpui-mobile", default-features = false }
+android-activity = { version = "0.6", features = ["native-activity"] }
+android_logger = "0.15"
+log.workspace = true

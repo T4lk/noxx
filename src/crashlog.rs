@@ -18,7 +18,8 @@ pub fn logs_dir() -> Option<PathBuf> {
 /// Starts logging and installs the panic hook.
 pub fn init() {
     let data = crate::system::paths::data_dir();
-    let filed = data.as_deref().is_some_and(noxx_core::logging::install_logger);
+    // Android: noxx-android already sent `log` to logcat.
+    let filed = cfg!(target_os = "android") || data.as_deref().is_some_and(noxx_core::logging::install_logger);
     if !filed {
         env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     }

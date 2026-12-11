@@ -2,3 +2,9 @@
 /dist/
 /target-*/
 /target/
+# Android build output (scripts/package-android.ps1)
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/app/src/main/jniLibs/
+/android/local.properties

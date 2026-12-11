@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- noxx's ground colour (theme.rs GROUND = 0x0C0C0D): splash and window background. -->
+    <color name="gpui_surface">#FF0C0C0D</color>
+</resources>
