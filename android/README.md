@@ -29,6 +29,33 @@ powershell -ExecutionPolicy Bypass -File scripts/package-android.ps1
 gives `dist/noxx_<version>_arm64-debug.apk` (debug-signed, arm64, Android 8.0+).
 Install with `adb install -r <apk>`; logs: `adb logcat -s noxx`.
 
+## Build on Linux
+
+The NDK, SDK and Rust target as above (e.g. NDK in `~/Android/android-ndk-r30`, SDK in
+`~/Android/sdk`, `sdk.dir` in `android/local.properties`), then:
+
+```sh
+ANDROID_NDK_HOME=~/Android/android-ndk-r30 cargo ndk -t arm64-v8a -P 26 -o android/app/src/main/jniLibs build -p noxx-android --release
+rm -f android/app/src/main/jniLibs/arm64-v8a/libgpui_mobile.so
+(cd android && ./gradlew --no-daemon assembleDebug)
+```
+
+The APK is `android/app/build/outputs/apk/debug/app-debug.apk`. Each PC signs debug builds with
+its own key, so switching PCs means uninstalling the app first.
+
+## gpui-mobile fix not in the fork yet
+
+`patches/gpui-mobile-flush-tasks-deadlock.patch` has to be in the gpui-mobile fork (branch
+`noxx/gpui-pre-0.3.16`): without it the app hangs on a black screen at start (the window opens
+from a main-thread task while `AndroidPlatform::flush_main_thread_tasks` holds its state lock,
+and `primary_display` takes the same lock). Until it is pushed, apply it to a local checkout and
+point Cargo at it:
+
+```toml
+[patch."https://github.com/T4lk/gpui-mobile"]
+gpui-pre-mobile = { path = "../gpui-mobile" }
+```
+
 ## Layout
 
 - `crates/noxx-android`: the native library the APK loads (`android_main`).

@@ -5036,6 +5036,7 @@ dependencies = [
  "android-activity",
  "android_logger",
  "gpui-pre-mobile",
+ "jni 0.22.4",
  "log",
  "noxx",
 ]

@@ -16,4 +16,6 @@ noxx = { path = "../.." }
 gpui-mobile = { package = "gpui-pre-mobile", git = "https://github.com/T4lk/gpui-mobile", branch = "noxx/gpui-pre-0.3.16", default-features = false }
 android-activity = { version = "0.6", features = ["native-activity"] }
 android_logger = "0.15"
+# The version android-activity and gpui-mobile already use.
+jni = "0.22"
 log.workspace = true

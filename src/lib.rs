@@ -48,6 +48,12 @@ fn application() -> gpui_kit::Application {
     gpui_kit::Application::with_platform(shared.into_rc())
 }
 
+/// The system bars the window draws under, in logical px (status bar on top, navigation /
+/// gesture bar at the bottom). `noxx-android` reports them; the compact layout keeps clear.
+pub fn set_system_insets(top: f32, bottom: f32) {
+    system::insets::set(top, bottom);
+}
+
 /// Runs noxx until it quits. On Android `noxx-android` calls it from `android_main`, after
 /// setting up the platform, logcat and `NOXX_DATA_DIR`.
 pub fn run() {
@@ -79,6 +85,12 @@ pub fn run() {
         {
             log::warn!("could not load Inter: {e:#}");
         }
+        // Before gpui_kit::init: its theme probes a missing font family, which panics
+        // without a fallback-stack font (see assets::NOTO_SANS).
+        #[cfg(target_os = "android")]
+        if let Err(e) = cx.text_system().add_fonts(vec![Cow::Borrowed(assets::NOTO_SANS)]) {
+            log::warn!("could not load Noto Sans: {e:#}");
+        }
         cx.set_http_client(http::ImageClient::new());
         gpui_kit::init(cx);
         gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);
@@ -87,6 +99,12 @@ pub fn run() {
             use crate::theme::{ACCENT, MUTE, TEXT, c};
             let t = gpui_kit::component::Theme::global_mut(cx);
             t.font_family = assets::INTER_FAMILY.into();
+            // Android has none of gpui-component's Linux mono defaults (DejaVu/Noto/Liberation
+            // Sans Mono); its probe would settle on the UI font. Droid Sans Mono is on every
+            // Android and gpui-mobile loads it.
+            if cfg!(target_os = "android") {
+                t.mono_font_family = "Droid Sans Mono".into();
+            }
             t.foreground = c(TEXT);
             t.muted_foreground = c(MUTE);
             t.caret = c(ACCENT);

@@ -177,6 +177,14 @@ pub const INTER: [&[u8]; 5] = [
 ];
 pub const INTER_FAMILY: &str = "Inter";
 
+/// Noto Sans Regular (SIL OFL 1.1, see assets/fonts/OFL-NotoSans.txt), Android only.
+/// GPUI resolves a missing family through a fixed fallback stack (Helvetica, Segoe UI,
+/// Noto Sans, DejaVu Sans, Arial, ...) and panics when none of it is installed. Recent
+/// Android (Pixel, Android 16) ships none of those, and gpui-component probes a missing
+/// family on start-up, so noxx brings the stack's "Noto Sans" itself.
+#[cfg(target_os = "android")]
+pub const NOTO_SANS: &[u8] = include_bytes!("../assets/fonts/NotoSans-Regular.ttf");
+
 /// The noxx mark (one path, `currentColor`).
 pub const MARK: &str = "brand/mark.svg";
 

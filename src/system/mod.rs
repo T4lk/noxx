@@ -21,6 +21,7 @@
 //! `NOXX_DATA_DIR` is set (an isolated dev run), see [`is_real`].
 
 pub mod dialogs;
+pub mod insets;
 #[cfg(not(target_os = "android"))]
 pub mod hotkeys;
 #[cfg(target_os = "android")]
@@ -38,6 +39,8 @@ pub mod window;
 mod win;
 
 use std::collections::BTreeMap;
+
+pub use insets::get as insets;
 use std::sync::{Arc, Mutex};
 
 #[allow(unused_imports)]

@@ -1446,7 +1446,8 @@ impl AppState {
 
     /// The start-up check: silent unless there is something new.
     pub fn check_update_quietly(&mut self, cx: &mut gpui_kit::Context<Self>) {
-        if self.sys.checking_update {
+        // The updater downloads desktop installers; Android updates come as an APK.
+        if cfg!(target_os = "android") || self.sys.checking_update {
             return;
         }
         self.sys.checking_update = true;
