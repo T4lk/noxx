@@ -1,0 +1,37 @@
+# noxx for Android
+
+Work in progress: noxx runs on GPUI's Android platform from
+[gpui-pre-mobile](https://github.com/T4lk/gpui-mobile) (T4lk fork, branch `noxx/gpui-pre-0.3.16`).
+
+## Set up a PC (Windows)
+
+1. Rust target and cargo-ndk:
+   ```powershell
+   rustup target add aarch64-linux-android
+   cargo install cargo-ndk --locked
+   ```
+2. A JDK (17 or newer).
+3. The Android NDK (r30 was used) and SDK command-line tools from
+   https://developer.android.com/studio#command-tools, then, with the SDK at `E:\Android\sdk`:
+   ```powershell
+   E:\Android\sdk\cmdline-tools\latest\bin\sdkmanager.bat --sdk_root=E:\Android\sdk platforms/android-35 build-tools/36.0.0 platform-tools
+   ```
+4. `scripts/package-android.ps1` looks for `E:\Android\sdk`, `E:\Android\android-ndk-r30` and the newest
+   JDK under `%LOCALAPPDATA%\Programs\Java`; set `ANDROID_HOME`, `ANDROID_NDK_HOME` or `JAVA_HOME` if
+   yours are elsewhere. Gradle keeps its downloads in `GRADLE_USER_HOME` (default `E:\Android\gradle-home`).
+
+## Build
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/package-android.ps1
+```
+
+gives `dist/noxx_<version>_arm64-debug.apk` (debug-signed, arm64, Android 8.0+).
+Install with `adb install -r <apk>`; logs: `adb logcat -s noxx`.
+
+## Layout
+
+- `crates/noxx-android`: the native library the APK loads (`android_main`).
+- `android/`: the Gradle project (gpui-mobile's NativeActivity host and Java helpers).
+- Desktop-only services (`src/system`) have Android stand-ins: no global shortcuts, media
+  controls, keep-awake, file pickers or link opening yet.
