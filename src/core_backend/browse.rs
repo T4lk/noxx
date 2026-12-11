@@ -180,6 +180,18 @@ fn use_yt(m: MusicSources) -> bool {
 
 // ------------------------------------------------------------------ home
 
+/// SoundCloud's mixes for the signed-in account; a failure leaves the rows out, but says why
+/// in the log instead of vanishing without a trace.
+async fn for_you_logged(c: &Arc<Core>) -> Option<Value> {
+    match c.discover().for_you(false).await {
+        Ok(v) => Some(v),
+        Err(e) => {
+            log::warn!("soundcloud mixes: {e:#}");
+            None
+        }
+    }
+}
+
 pub async fn home(c: &Arc<Core>, conv: &Conv, sources: MusicSources) -> anyhow::Result<HomeFeed> {
     let sc = c.soundcloud();
     let logged_in = sc.is_logged_in();
@@ -187,7 +199,7 @@ pub async fn home(c: &Arc<Core>, conv: &Conv, sources: MusicSources) -> anyhow::
         async { c.soundcloud().trending().await },
         async { c.mixes().list().await },
         async { c.history().list(Some(60)).await },
-        async { if logged_in { c.discover().for_you(false).await.ok() } else { None } },
+        async { if logged_in { for_you_logged(c).await } else { None } },
         async { if logged_in { c.soundcloud().playlists().await.ok() } else { None } },
     );
     let mixes = mixes.unwrap_or_else(|e| {
@@ -248,7 +260,10 @@ pub async fn home(c: &Arc<Core>, conv: &Conv, sources: MusicSources) -> anyhow::
     feed.mixes_pending = feed.made_for_you.is_empty();
     feed.mixes_building = mixes["building"].as_bool().unwrap_or(false) || mixes["builtAt"].as_u64().unwrap_or(0) == 0;
     feed.artists = arr(&mixes["artists"]).filter_map(artist_card).collect();
-    feed.sc_mixes = for_you.as_ref().map(|v| arr(v).filter_map(sc_mix_card).collect()).unwrap_or_default();
+    if let Some(list) = &for_you {
+        feed.sc_mixes = arr(list).filter(|p| s(p, "group") != "station").filter_map(sc_mix_card).collect();
+        feed.sc_stations = arr(list).filter(|p| s(p, "group") == "station").filter_map(sc_mix_card).collect();
+    }
 
     // Trending in your genres (SoundCloud + YouTube, new uploads), else the global chart.
     let genres: Vec<String> = all_mixes
@@ -312,7 +327,7 @@ pub async fn discover(c: &Arc<Core>, conv: &Conv, sources: MusicSources) -> anyh
     let logged_in = c.soundcloud().is_logged_in();
     let (wave, for_you, mixes) = tokio::join!(
         wave(c, false, sources, &[]),
-        async { if logged_in { c.discover().for_you(false).await.ok() } else { None } },
+        async { if logged_in { for_you_logged(c).await } else { None } },
         async { c.mixes().list().await.ok() }
     );
     let mut feed = DiscoverFeed::default();
