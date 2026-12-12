@@ -3,9 +3,8 @@
 
 use super::covers::stroke_line;
 use super::expressive::{COOKIE_9, SOFT_BURST, TILE_R, shape_badge};
-use super::widgets::{cover, probe, spinner, tip};
+use super::widgets::{Fill, Round, cover, probe, spinner, tip};
 use super::{Cmd, Layout, NoxxApp, RightMode, SliderDrag};
-use crate::assets::icon;
 use crate::model::{Repeat, fmt_time};
 use crate::theme::*;
 #[allow(unused_imports)]
@@ -62,53 +61,20 @@ pub(super) fn pill_bounds(x0: f32, x1: f32, mid: f32, w: f32) -> Bounds<Pixels> 
     Bounds::new(point(gpui_kit::px(x0), gpui_kit::px(mid - w / 2.0)), size(gpui_kit::px(x1 - x0), gpui_kit::px(w)))
 }
 
+/// The player bar's icon buttons: no fill until hovered; `on` = accent fill (a toggled
+/// Material icon button). `size` across, the glyph `glyph`.
+fn pb_round(size: f32, glyph: f32, on: bool) -> Round {
+    Round::new(size, glyph).fill(Fill::wash(0.0, 0.08, 0.14)).on(on)
+}
+
+/// A transport button: a tonal accent fill with the glyph in the accent when on
+/// (shuffle, repeat).
+fn ctrl_round(on: bool) -> Round {
+    let r = Round::new(40.0, 18.0);
+    if on { r.fill(Fill::ink(c(ACCENT), 0.16, 0.22, 0.3)).fg(c(ACCENT)) } else { r.fill(Fill::wash(0.0, 0.08, 0.14)) }
+}
+
 impl NoxxApp {
-    /// A round icon button: no fill until hovered; `on` = accent fill (a toggled
-    /// Material icon button). `size` across, the glyph `glyph_size`.
-    pub fn pb_btn(&mut self, key: &str, glyph: IconName, size: f32, glyph_size: f32, on: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let hovered = self.is_hover(key);
-        let (rest, hover, press, fg) = if on {
-            (c(ACCENT), c(ACCENT_HOVER), c(ACCENT_PRESS), c(ON_ACCENT))
-        } else {
-            (c(TEXT).opacity(0.0), c(TEXT).opacity(0.08), c(TEXT).opacity(0.14), if hovered { c(TEXT) } else { c(DIM) })
-        };
-        self.surface(key.to_string(), rest, hover, press, size / 2.0, cx)
-            .size(px(size))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .child(icon(glyph, glyph_size, fg))
-    }
-
-    /// A transport button: round; a tonal accent fill with the glyph in the accent
-    /// when on (shuffle, repeat).
-    fn ctrl_btn(&mut self, key: &str, glyph: IconName, on: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let size = 40.0;
-        let hovered = self.is_hover(key);
-        let (rest, hover, press) = if on {
-            (c(ACCENT).opacity(0.16), c(ACCENT).opacity(0.22), c(ACCENT).opacity(0.3))
-        } else {
-            (c(TEXT).opacity(0.0), c(TEXT).opacity(0.08), c(TEXT).opacity(0.14))
-        };
-        let fg = if on {
-            c(ACCENT)
-        } else if hovered {
-            c(TEXT)
-        } else {
-            c(DIM)
-        };
-        self.surface(key.to_string(), rest, hover, press, size / 2.0, cx)
-            .size(px(size))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .child(icon(glyph, 18.0, fg))
-    }
-
     /// The seek bar: solid played part, dotted rest, knob, hover time.
     pub fn seek_bar(&mut self, key: &'static str, width: Option<f32>, cx: &mut Context<Self>) -> AnyElement {
         let st = self.state.read(cx);
@@ -226,7 +192,7 @@ impl NoxxApp {
             .relative()
             .cursor_pointer()
             .child(probe(&cell))
-            .child(super::widgets::touch_slider(key.into(), move |this, cx| seek_drag(this, cx), cx))
+            .child(super::touch::touch_slider(key.into(), move |this, cx| seek_drag(this, cx), cx))
             .child(bar)
             .children(hover_tip)
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -306,25 +272,20 @@ impl NoxxApp {
             (p.shuffle, p.repeat)
         };
         let shuffle_b = self
-            .ctrl_btn(&format!("{prefix}-shuffle"), IconName::Shuffle, shuffle, cx)
+            .round_btn(format!("{prefix}-shuffle"), IconName::Shuffle, ctrl_round(shuffle), cx)
             .tooltip(tip("Shuffle (H)"))
             .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.toggle_shuffle(cx))));
         let prev = self
-            .ctrl_btn(&format!("{prefix}-prev"), IconName::SkipBack, false, cx)
+            .round_btn(format!("{prefix}-prev"), IconName::SkipBack, ctrl_round(false), cx)
             .tooltip(tip("Previous (Ctrl+←)"))
             .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.prev(cx))));
         let play = self.play_button(&format!("{prefix}-play"), play_size, cx);
         let next = self
-            .ctrl_btn(&format!("{prefix}-next"), IconName::SkipForward, false, cx)
+            .round_btn(format!("{prefix}-next"), IconName::SkipForward, ctrl_round(false), cx)
             .tooltip(tip("Next (Ctrl+→)"))
             .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.next(cx))));
         let repeat_b = self
-            .ctrl_btn(
-                &format!("{prefix}-repeat"),
-                if repeat == Repeat::One { IconName::Repeat1 } else { IconName::Repeat },
-                repeat != Repeat::Off,
-                cx,
-            )
+            .round_btn(format!("{prefix}-repeat"), if repeat == Repeat::One { IconName::Repeat1 } else { IconName::Repeat }, ctrl_round(repeat != Repeat::Off), cx)
             .tooltip(tip("Repeat (R)"))
             .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.cycle_repeat(cx))));
         div()
@@ -364,7 +325,7 @@ impl NoxxApp {
             .items_center()
             .cursor_pointer()
             .child(probe(&cell))
-            .child(super::widgets::touch_slider(KEY.into(), move |_, _| Some(vol_drag()), cx))
+            .child(super::touch::touch_slider(KEY.into(), move |_, _| Some(vol_drag()), cx))
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 if *h {
                     this.hover = Some(KEY.into());
@@ -511,7 +472,7 @@ impl NoxxApp {
                 let tm = t.clone();
                 row = row
                     .child(
-                        self.pb_btn("pb-like", IconName::Heart, 38.0, 18.0, false, cx)
+                        self.round_btn("pb-like", IconName::Heart, pb_round(38.0, 18.0, false), cx)
                             .when(liked, |d| d.child(div().absolute().size_full().flex().items_center().justify_center().child(crate::assets::heart(true, 18.0, c(ACCENT)))))
                             .tooltip(tip(if liked { "Remove from likes (L)" } else { "Add to likes (L)" }))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -520,7 +481,7 @@ impl NoxxApp {
                             })),
                     )
                     .when(wide, |d| d.child(
-                        self.pb_btn("pb-more", IconName::Ellipsis, 38.0, 18.0, false, cx)
+                        self.round_btn("pb-more", IconName::Ellipsis, pb_round(38.0, 18.0, false), cx)
                             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                                 let p = ev.position();
                                 this.open_track_menu(&tm, None, point(p.x, p.y - gpui_kit::px(330.0)), cx)
@@ -555,7 +516,7 @@ impl NoxxApp {
         let viz = self.bar_viz(cx);
         let right_mode = self.right;
         let sound = self
-            .pb_btn("pb-sound", IconName::SlidersHorizontal, 38.0, 18.0, false, cx)
+            .round_btn("pb-sound", IconName::SlidersHorizontal, pb_round(38.0, 18.0, false), cx)
             .when(sound_changed || sleeping, |d| {
                 d.child(div().absolute().top(px(6.0)).right(px(6.0)).size(px(7.0)).rounded_full().bg(c(ACCENT)))
             })
@@ -563,7 +524,7 @@ impl NoxxApp {
             .tooltip(tip("Sound"))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_sound_panel(cx)));
         let lyrics = self
-            .pb_btn("pb-lyrics", IconName::Music, 38.0, 18.0, right_mode == RightMode::Lyrics, cx)
+            .round_btn("pb-lyrics", IconName::Music, pb_round(38.0, 18.0, right_mode == RightMode::Lyrics), cx)
             .tooltip(tip("Lyrics"))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if this.layout(window, cx).right_w == 0.0 {
@@ -575,11 +536,11 @@ impl NoxxApp {
             }));
         let mini_open = super::mini::is_open(cx);
         let mini = self
-            .pb_btn("pb-mini", IconName::PictureInPicture2, 38.0, 18.0, mini_open, cx)
+            .round_btn("pb-mini", IconName::PictureInPicture2, pb_round(38.0, 18.0, mini_open), cx)
             .tooltip(tip(if mini_open { "Close mini player" } else { "Mini player" }))
             .on_click(cx.listener(|this, _, _, cx| super::mini::toggle(&this.state, cx)));
         let queue = self
-            .pb_btn("pb-queue", IconName::ListMusic, 38.0, 18.0, right_mode == RightMode::Queue, cx)
+            .round_btn("pb-queue", IconName::ListMusic, pb_round(38.0, 18.0, right_mode == RightMode::Queue), cx)
             .tooltip(tip("Queue"))
             .on_click(cx.listener(|this, _, _, cx| this.set_right(RightMode::Queue, cx)));
         let vol_icon = if volume <= 0.0 {
@@ -592,7 +553,7 @@ impl NoxxApp {
             IconName::Volume2
         };
         let mute = self
-            .pb_btn("pb-mute", vol_icon, 38.0, 18.0, false, cx)
+            .round_btn("pb-mute", vol_icon, pb_round(38.0, 18.0, false), cx)
             .tooltip(tip("Mute (M)"))
             .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.toggle_mute(cx))));
         let vol = wide.then(|| self.volume_pill(volume, if roomy { 96.0 } else { 72.0 }, cx));
@@ -664,7 +625,7 @@ impl NoxxApp {
         let controls = cur.is_some().then(|| {
             let play = self.play_button("mb-play", 44.0, cx);
             let next = self
-                .pb_btn("mb-next", IconName::SkipForward, 44.0, 20.0, false, cx)
+                .round_btn("mb-next", IconName::SkipForward, pb_round(44.0, 20.0, false), cx)
                 .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.next(cx))));
             div()
                 .id("mb-ctrls")

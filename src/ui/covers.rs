@@ -164,34 +164,6 @@ pub fn bar_heights(levels: &[f32; BINS], bars: usize, h: f32) -> Vec<f32> {
     (0..bars).map(|i| (levels[(i * 2).min(BINS - 1)] * (h - 4.0)).max(2.0)).collect()
 }
 
-/// Karaoke visualizer: bar `i` averages bins `2i` and `2i+1`; height
-/// `4 + norm^1.3 · 0.78 · usable` (lyrics.js).
-pub fn tv_heights(levels: &[f32; BINS], bars: usize, h: f32) -> Vec<f32> {
-    (0..bars)
-        .map(|i| {
-            let a = levels[(i * 2).min(BINS - 1)];
-            let b = levels[(i * 2 + 1).min(BINS - 1)];
-            let norm = ((a + b) / 2.0).clamp(0.0, 1.0);
-            4.0 + norm.powf(1.3) * 0.78 * (h - 4.0)
-        })
-        .collect()
-}
-
-/// Card scale, opacity and sideways shift (in card widths) at continuous distance `d`
-/// from the focused My Wave card (the coverflow, eased between its steps).
-pub fn flow_at(d: f32) -> (f32, f32, f32) {
-    let d = d.abs();
-    let lerp = |a: f32, b: f32, t: f32| a * (1.0 - t) + b * t;
-    if d <= 1.0 {
-        (lerp(1.0, 0.72, d), lerp(1.0, 0.6, d), lerp(0.0, 0.78, d))
-    } else if d <= 2.0 {
-        (0.72, 0.6, lerp(0.78, 1.36, d - 1.0))
-    } else {
-        let t = (d - 2.0).min(1.0);
-        (lerp(0.72, 0.5, t), lerp(0.6, 0.0, t), lerp(1.36, 1.8, t))
-    }
-}
-
 impl CoverFx {
     /// Start of a frame: move the clocks, read the spectrum.
     pub fn begin(&mut self, dt: f32, playing: bool, prefs: &Prefs, spectrum: impl FnOnce() -> Vec<f32>) {
@@ -691,60 +663,6 @@ impl NoxxApp {
         )
     }
 
-    /// The karaoke visualizer: 28 white bars along the bottom (lyrics.js), shown
-    /// without lyrics when "Visualizer in full karaoke mode" is on, and with them when
-    /// "Visualizer with lyrics" is.
-    pub fn tv_viz(&mut self, vw: f32, vh: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let st = self.state.read(cx);
-        let p = &st.prefs;
-        let has_lyrics = st
-            .player
-            .current
-            .as_ref()
-            .and_then(|t| st.lyrics.get(&t.key))
-            .and_then(|l| l.ready())
-            .is_some_and(|l| l.found() && !l.instrumental);
-        if !(if has_lyrics { p.tvk_viz_lyrics } else { p.tvk_viz }) || p.perf_mode {
-            return None;
-        }
-        let opacity = (p.viz_opacity / 100.0).clamp(0.1, 1.0);
-        self.fx.use_audio();
-        let w = (vw * 0.64).clamp(360.0, 760.0);
-        let h = (vh * 0.085).clamp(52.0, 84.0);
-        let gap = (vw / 115.0).clamp(3.0, 6.0);
-        let heights = tv_heights(&self.fx.levels, 28, h);
-        let color = c(0xFFFFFF).opacity(opacity);
-        Some(
-            div()
-                .absolute()
-                .bottom_0()
-                .left_0()
-                .w_full()
-                .flex()
-                .justify_center()
-                .child(
-                    canvas(
-                        |_, _, _| (),
-                        move |b, _, window, _| {
-                            let k = scale();
-                            let (x0, y1) = (f32::from(b.origin.x), f32::from(b.origin.y) + f32::from(b.size.height));
-                            let bw = (w - gap * 27.0) / 28.0;
-                            for (i, bh) in heights.iter().enumerate() {
-                                let x = x0 + (i as f32 * (bw + gap)) * k;
-                                window.paint_quad(
-                                    fill(Bounds::new(pt(x, y1 - bh * k), size(gpui_kit::px(bw * k), gpui_kit::px(bh * k))), color)
-                                        .corner_radii(gpui_kit::px((bw * k / 2.0).min(bh * k / 2.0))),
-                                );
-                            }
-                        },
-                    )
-                    .w(px(w))
-                    .h(px(h)),
-                )
-                .into_any_element(),
-        )
-    }
-
     /// End of a frame: if anything asked for another, schedule exactly one on the
     /// next frame slot (app.js:2600-2622): at the active rate while a hover or drag
     /// eases, at the playback rate while things play, or once when a hold ends.
@@ -852,7 +770,7 @@ pub fn blur_ambient(w: u32, h: u32, bgra: Vec<u8>) -> Option<(u32, u32, Vec<u8>)
 
 #[cfg(test)]
 mod tests {
-    use super::{BINS, bar_heights, blur_ambient, flow_at, smooth_step, tv_heights};
+    use super::{BINS, bar_heights, blur_ambient, smooth_step};
 
     #[test]
     fn smoothing_follows_riffs_curve_at_30_fps() {
@@ -874,22 +792,6 @@ mod tests {
         assert!(h.iter().all(|v| *v == 2.0));
         l[4] = 1.0;
         assert_eq!(bar_heights(&l, 12, 24.0)[2], 20.0);
-        let t = tv_heights(&l, 28, 60.0);
-        assert_eq!(t[0], 4.0);
-        assert!(t[2] > 4.0 && t[2] < 60.0);
-    }
-
-    #[test]
-    fn coverflow_steps_match_the_discrete_look() {
-        for d in 0..3usize {
-            let (s, o, _) = flow_at(d as f32);
-            assert_eq!((s, o), super::super::discover::flow_look(d));
-        }
-        assert_eq!(flow_at(1.0).2, 0.78);
-        assert_eq!(flow_at(2.0).2, 1.36);
-        let (s, o, x) = flow_at(0.5);
-        assert!(s < 1.0 && s > 0.72 && o < 1.0 && x > 0.0 && x < 0.78);
-        assert_eq!(flow_at(-1.0), flow_at(1.0));
     }
 
     #[test]

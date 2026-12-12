@@ -1,9 +1,10 @@
 //! Track rows and the virtualized track list (`uniform_list`): likes can be
 //! thousands of rows, only the visible ones are built.
 
-use super::widgets::{cover, tip};
+use super::touch::MenuExt;
+use super::widgets::{Round, cover, tip};
 use super::{Cmd, ListSrc, NoxxApp};
-use crate::app_state::{AppState, Load, PageKey};
+use crate::app_state::{AppState, Load};
 use crate::assets::icon;
 use crate::model::{TrackRow, fmt_time};
 use crate::theme::*;
@@ -12,30 +13,11 @@ use crate::theme::{px, rx, tx};
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use std::cell::Cell;
 
-thread_local! {
-    /// Rows lay out for the phone (see [`set_compact_rows`]).
-    static COMPACT_ROWS: Cell<bool> = const { Cell::new(false) };
-    /// Room above the next [`NoxxApp::track_list`]'s rows (window px; see [`set_list_top`]).
-    static LIST_TOP: Cell<f32> = const { Cell::new(0.0) };
-}
-
-/// Starts the next [`NoxxApp::track_list`]'s rows `top` window px down: the room for a
-/// header laid over the list that scrolls away with it (a phone's detail hero). The
-/// rows scroll up through that room; used once, then back to 0.
-pub fn set_list_top(top: f32) {
-    LIST_TOP.with(|c| c.set(top.max(0.0)));
-}
-
-/// Lays track rows out for the phone (`Layout::compact`): cover, title/artist and a
-/// visible ⋯ button, no hover actions or columns. Set once per frame.
-pub fn set_compact_rows(on: bool) {
-    COMPACT_ROWS.with(|c| c.set(on));
-}
-
+/// Track rows lay out for the phone (`Layout::compact`): cover, title/artist and a
+/// visible ⋯ button, no hover actions or columns.
 pub(super) fn compact_rows() -> bool {
-    COMPACT_ROWS.with(Cell::get)
+    super::frame_layout().compact
 }
 
 /// A track row's height: [`row_h`], at least 60 on a phone (a comfortable tap target).
@@ -110,36 +92,23 @@ pub struct RowOpts {
     pub hide_fav: bool,
     /// Small badges naming the services a song is liked on (the Likes list).
     pub like_badges: bool,
+    /// Room above a [`NoxxApp::track_list`]'s rows (window px) for a header laid over
+    /// the list that scrolls away with it (a phone's detail hero).
+    pub top: f32,
 }
 
 impl NoxxApp {
-    /// A listener for a header above the track list (a hero, a page head): vertical
-    /// scrolls and touch pans that start on it scroll the list, so the page moves from
-    /// anywhere, not only from the rows.
-    pub fn scroll_list_from_header(&self, cx: &mut Context<Self>) -> impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static {
-        let list = self.list_scroll.clone();
+    /// A listener for a header above a track list ([`Self::track_list`], `list`) or a
+    /// [`Self::page`]: vertical scrolls and touch pans that start on it scroll what is
+    /// under it, so the page moves from anywhere, not only from the rows.
+    pub fn scroll_from_header(&self, list: bool, cx: &mut Context<Self>) -> impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static {
+        let (rows, page) = (self.list_scroll.clone(), self.page_scroll.clone());
         cx.listener(move |_, ev: &ScrollEvent, window, cx| {
-            let handle = list.0.borrow().base_handle.clone();
+            let handle = if list { rows.0.borrow().base_handle.clone() } else { page.clone() };
             if nudge_scroll(&handle, ev, window) {
                 cx.notify();
             }
         })
-    }
-
-    /// Like [`Self::scroll_list_from_header`], for a header above a [`Self::page`].
-    pub fn scroll_page_from_header(&self, cx: &mut Context<Self>) -> impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static {
-        let handle = self.page_scroll.clone();
-        cx.listener(move |_, ev: &ScrollEvent, window, cx| {
-            if nudge_scroll(&handle, ev, window) {
-                cx.notify();
-            }
-        })
-    }
-
-    /// A finished secondary click: a long press on touch, or a right click. Opens a
-    /// menu only if none is open (a right button's press may have opened it already).
-    pub fn wants_aux_menu(&self, ev: &ClickEvent) -> bool {
-        ev.is_secondary() && self.menu.is_none()
     }
 
     pub fn play_from(&mut self, src: &ListSrc, ix: usize, cx: &mut Context<Self>) {
@@ -160,13 +129,7 @@ impl NoxxApp {
 
     /// A row's hover action: a round button whose tonal fill fades in.
     fn row_act(&mut self, cx: &mut Context<Self>, key: String, glyph: IconName, on: bool) -> Stateful<Div> {
-        self.surface(key, c(TEXT).opacity(0.0), c(TEXT).opacity(0.1), c(TEXT).opacity(0.16), 16.0, cx)
-            .size(px(32.0))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
+        self.round_surface(key, Round::new(32.0, 16.0), cx)
             .child(if on && glyph == IconName::Heart {
                 crate::assets::heart(true, 16.0, c(ACCENT))
             } else {
@@ -201,9 +164,7 @@ impl NoxxApp {
         let src2 = src.clone();
         let src3 = src.clone();
         let src4 = src.clone();
-        let src5 = src.clone();
         let t_menu = t.clone();
-        let t_aux = t.clone();
         let t_like = t.clone();
         let t_queue = t.clone();
         let t_menu2 = t.clone();
@@ -276,17 +237,7 @@ impl NoxxApp {
                 let _ = ev;
                 this.play_from(&src2, ix, cx);
             }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    this.open_row_menu(&t_menu, &src4, ev.position, cx);
-                }),
-            )
-            .on_aux_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                if this.wants_aux_menu(ev) {
-                    this.open_row_menu(&t_aux, &src5, ev.position(), cx);
-                }
-            }))
+            .on_menu(move |this, pos, cx| this.open_row_menu(&t_menu, &src4, pos, cx), cx)
             .child(div().w(px(28.0)).flex_none().flex().justify_center().child(index))
             .child(cover(t.artwork.as_deref(), art, art_r))
             .child(
@@ -343,8 +294,8 @@ impl NoxxApp {
         let playing = st.player.current.as_ref().is_some_and(|c| c.key == t.key);
         let liked = st.is_liked(&t.key);
         let id = SharedString::from(format!("tr-{:?}-{ix}", std::mem::discriminant(src)));
-        let (src_play, src_menu, src_right, src_aux) = (src.clone(), src.clone(), src.clone(), src.clone());
-        let (t_menu, t_right, t_aux) = (t.clone(), t.clone(), t.clone());
+        let (src_play, src_menu, src_right) = (src.clone(), src.clone(), src.clone());
+        let (t_menu, t_right) = (t.clone(), t.clone());
         // A neutral tonal fill: an accent tint all but vanishes on the mono themes.
         let (rest, hover, press) = if playing {
             (c(TEXT).opacity(0.08), c(TEXT).opacity(0.12), c(TEXT).opacity(0.16))
@@ -352,13 +303,7 @@ impl NoxxApp {
             (c(TEXT).opacity(0.0), c(TEXT).opacity(0.07), c(TEXT).opacity(0.12))
         };
         let more = self
-            .surface(format!("{id}-more"), c(TEXT).opacity(0.0), c(TEXT).opacity(0.1), c(TEXT).opacity(0.16), 20.0, cx)
-            .size(px(40.0))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(icon(IconName::Ellipsis, 18.0, c(DIM)))
+            .round_btn(format!("{id}-more"), IconName::Ellipsis, Round::new(40.0, 18.0).fg(c(DIM)), cx)
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 this.open_row_menu(&t_menu, &src_menu, ev.position(), cx);
@@ -375,15 +320,7 @@ impl NoxxApp {
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| this.play_from(&src_play, ix, cx)))
             // A long press (or a right click in the desktop preview) opens the menu.
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.open_row_menu(&t_right, &src_right, ev.position, cx)),
-            )
-            .on_aux_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                if this.wants_aux_menu(ev) {
-                    this.open_row_menu(&t_aux, &src_aux, ev.position(), cx);
-                }
-            }))
+            .on_menu(move |this, pos, cx| this.open_row_menu(&t_right, &src_right, pos, cx), cx)
             .child(cover(t.artwork.as_deref(), art, 10.0))
             .child(
                 div()
@@ -423,7 +360,7 @@ impl NoxxApp {
         // On a phone the rows' highlight lines up with the content edge, like the cards
         // and search field above (the cover sits 8 px inside it).
         let side = if compact_rows() { COMPACT_PAD } else { 20.0 };
-        let top = LIST_TOP.with(|c| c.replace(0.0));
+        let top = opts.top.max(0.0);
         div()
             .flex_1()
             .min_h_0()
@@ -508,9 +445,4 @@ fn like_badges(sources: &[crate::model::LikeSource]) -> AnyElement {
                 .child(s.label())
         }))
         .into_any_element()
-}
-
-#[allow(dead_code)]
-fn _page_key_is_hashable(k: PageKey) -> PageKey {
-    k
 }

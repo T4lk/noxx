@@ -4,9 +4,10 @@
 //! one slide at a time, each over its own cover's blur and glow, moving on by itself.
 //! Icon badges are Material shapes (shapes.rs) that slowly turn and morph.
 
+use super::touch::MenuExt;
 use super::ambient::{Orb, OrbState, orb_canvas, orb_pixels, orbs, shade};
 use super::expressive::*;
-use super::widgets::{avatar, cover, empty_state, soft_shadow, stretched_image, tiny};
+use super::widgets::{Fill, Round, avatar, cover, empty_state, load_state, soft_shadow, stretched_image, tiny};
 use super::{Layout, ListSrc, NoxxApp, Route};
 use crate::app_state::Load;
 use crate::assets::icon;
@@ -316,7 +317,6 @@ impl NoxxApp {
         for old in self.wrap.old.drain(..) {
             let _ = window.drop_image(old);
         }
-        super::home::set_page_layout(&lay);
         let small = lay.compact;
         let (period, back) = (self.wrap.period, self.wrap.back);
         let load = self.state.read(cx).wrapped.get(&(period, back)).cloned().unwrap_or(Load::Loading);
@@ -329,10 +329,9 @@ impl NoxxApp {
         let seg = self.segmented("wrap-period", &PERIODS, period, |this, p, _, cx| this.wrap_pick(p, 0, cx), cx);
         // A phone: 40 px tonal circles, a clear tap target beside the segments.
         let arrow = if small { 40.0 } else { 34.0 };
+        let arrow_fill = if small { Fill { rest: c(TEXT).opacity(0.08), ..Fill::quiet() } } else { Fill::quiet() };
         let older = self
-            .icon_btn("wrap-older", IconName::ChevronLeft, arrow, 18.0, false, cx)
-            .rounded(rx(arrow / 2.0))
-            .when(small, |d| d.bg(c(TEXT).opacity(0.08)))
+            .round_btn("wrap-older", IconName::ChevronLeft, Round::new(arrow, 18.0).fill(arrow_fill), cx)
             .when(period == WrapPeriod::All, |d| d.opacity(0.0))
             .tooltip(super::widgets::tip("Earlier"))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -341,9 +340,7 @@ impl NoxxApp {
                 }
             }));
         let newer = self
-            .icon_btn("wrap-newer", IconName::ChevronRight, arrow, 18.0, false, cx)
-            .rounded(rx(arrow / 2.0))
-            .when(small, |d| d.bg(c(TEXT).opacity(0.08)))
+            .round_btn("wrap-newer", IconName::ChevronRight, Round::new(arrow, 18.0).fill(arrow_fill), cx)
             .when(back == 0, |d| d.opacity(0.3))
             .tooltip(super::widgets::tip("Later"))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -386,12 +383,8 @@ impl NoxxApp {
 
         let w = match load {
             Load::Ready(w) => w,
-            Load::Failed(e) => {
-                let el = super::widgets::failed_state(&e, cx.listener(move |this, _, _, cx| this.state.update(cx, |s, cx| s.load_wrapped(period, back, cx))));
-                return self.page("wrapped", vec![header, el]);
-            }
             other => {
-                let el = Self::loading_state(&other).unwrap_or_else(|| div().into_any_element());
+                let el = load_state(other.failed(), false, move |this, cx| this.state.update(cx, |s, cx| s.load_wrapped(period, back, cx)), cx);
                 return self.page("wrapped", vec![header, el]);
             }
         };
@@ -673,7 +666,7 @@ impl NoxxApp {
             .flex()
             .flex_col()
             .gap(px(18.0))
-            .child(enter(div().w_full().truncate().text_size(tx(14.0)).text_color(c(DIM)).child(range), ("wrap-h0", pkey), 0))
+            .child(enter(super::home::kicker(range).w_full().truncate(), ("wrap-h0", pkey), 0))
             .child(enter(
                 div()
                     .flex()
@@ -743,7 +736,6 @@ impl NoxxApp {
             let (plays, _) = w.top_counts.get(i).copied().unwrap_or_default();
             let src = src.clone();
             let tm = t.clone();
-            let tm2 = t.clone();
             let frac = plays as f32 / max as f32;
             let row = self
                 .surface(format!("wrap-song-{i}"), c(RAISED).opacity(0.0), c(HOVER), c(HIGHEST), 16.0, cx)
@@ -789,12 +781,7 @@ impl NoxxApp {
                 )
                 .child(div().flex_none().w(px(if small { 58.0 } else { 72.0 })).text_right().text_size(tx(13.0)).text_color(c(DIM)).child(plural(plays as usize, "play", "plays")))
                 .on_click(cx.listener(move |this, _, _, cx| this.play_from(&src, i, cx)))
-                .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.open_track_menu(&tm, None, ev.position, cx)))
-                .on_aux_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                    if this.wants_aux_menu(ev) {
-                        this.open_track_menu(&tm2, None, ev.position(), cx)
-                    }
-                }));
+                .on_menu(move |this, pos, cx| this.open_track_menu(&tm, None, pos, cx), cx);
             list = list.child(enter(row, ("wrap-song-in", pkey << 8 | i as u64), i + 1));
         }
         tile(
@@ -1042,8 +1029,7 @@ impl NoxxApp {
             progress = progress.child(seg);
         }
         let close = self
-            .icon_btn("wrap-close", IconName::X, 36.0, 18.0, false, cx)
-            .rounded(rx(18.0))
+            .round_btn("wrap-close", IconName::X, Round::new(36.0, 18.0).fill(Fill::quiet()), cx)
             .tooltip(super::widgets::tip("Close (Esc)"))
             .on_click(cx.listener(|this, _, _, cx| this.wrap_slide(None, cx)));
         let top = div()

@@ -6,7 +6,7 @@
 
 use super::expressive::{CLOVER_8, COOKIE_12, FLOWER, SUNNY};
 use super::overlay::{field, grow_in, sheet_head, sheet_shadow};
-use super::widgets::{cover, spinner, tip, Kind};
+use super::widgets::{Fill, Kind, Round, cover, spinner, tip};
 use super::{Cmd, NoxxApp, Route};
 use crate::assets::icon;
 use crate::imports::{split_links, ImportJob, ImportLink, ImportPhase, ImportSource, RowStatus};
@@ -185,7 +185,7 @@ impl NoxxApp {
         let epoch = self.import_dialog.epoch;
         let vp = window.viewport_size();
         let (vw, vh) = (f32::from(vp.width) / scale(), f32::from(vp.height) / scale());
-        let compact = super::compact_mode(vw);
+        let compact = super::frame_layout().compact;
         let has_job = self.state.read(cx).import.is_some();
         let content = if has_job { self.import_progress(compact, cx) } else { self.import_form(compact, window, cx) };
         // Phone: nearly the full width, inside the system bars, and it scrolls
@@ -583,7 +583,7 @@ impl NoxxApp {
         if s.is_missing() {
             let q = format!("{} {}", t.artist, t.title).trim().to_string();
             row = row.child(
-                self.icon_btn(format!("imp-q-{i}"), IconName::Search, if compact { 40.0 } else { 28.0 }, 14.0, false, cx)
+                self.round_btn(format!("imp-q-{i}"), IconName::Search, Round::new(if compact { 40.0 } else { 28.0 }, 14.0).fill(Fill::quiet()), cx)
                     .tooltip(tip("Search for it"))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         this.close_import(w, cx);

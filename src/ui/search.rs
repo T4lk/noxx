@@ -2,11 +2,12 @@
 //! sources as pills, the top result as a hero next to the artists, YouTube Music
 //! albums, then the tracks with infinite scroll. With no search yet: the recent searches.
 
+use super::touch::MenuExt;
 use super::chrome::source_icon;
 use super::expressive::{CLOVER_4, CLOVER_8, COOKIE_9, COOKIE_12, FLOWER, SOFT_BURST, SUNNY, TILE_R, enter, shape_badge, tile};
-use super::home::{CARD_R, card_w, heading, per_row, rise, set_page_layout};
+use super::home::{CARD_R, card_w, heading, per_row, rise};
 use super::tracks::RowOpts;
-use super::widgets::{cover, empty_state, probe, soft_shadow};
+use super::widgets::{Fill, Round, cover, empty_state, probe, shelf, soft_shadow};
 use super::{Cmd, Layout, ListSrc, NoxxApp, Route};
 use crate::app_state::Load;
 use crate::assets::icon;
@@ -39,7 +40,6 @@ impl NoxxApp {
     }
 
     pub(super) fn search_view(&mut self, lay: Layout, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        set_page_layout(&lay);
         // Compact: the field is on this page's top bar, so clearing it goes back to the
         // recent searches.
         let cleared = lay.compact && self.search.read(cx).value().trim().is_empty();
@@ -70,15 +70,14 @@ impl NoxxApp {
                 );
                 return self.page("search", vec![head, el]);
             }
-            Some(other) => {
+            Some(_) => {
                 // A phone: rows' outlines pulse where the results will land.
                 if lay.compact {
-                    super::tracks::set_compact_rows(true);
                     let head = self.search_head(lay, "Searching…".into(), format!("Searching {}…", source.label()), source, cx);
                     let rows = div().mx(px(-8.0)).child(super::widgets::skeleton_rows(8)).into_any_element();
                     return self.page("search", vec![head, rows]);
                 }
-                let el = Self::loading_state(other).unwrap_or_else(|| div().into_any_element());
+                let el = super::widgets::centered_spinner("page-spin");
                 let head = self.search_head(lay, "Searching…".into(), "Search".into(), source, cx);
                 return self.page("search", vec![head, el]);
             }
@@ -104,7 +103,7 @@ impl NoxxApp {
         let hero = page.tracks.first().map(|t| self.search_hero(t, wide, lay.compact, cx));
         let artists = if artists_on && !page.artists.is_empty() {
             let cards: Vec<AnyElement> = page.artists.iter().map(|a| self.artist_card(a, 96.0, cx)).collect();
-            let row = self.hrow("search-artists", rise("search-artists", 2, cards), if lay.compact { 12.0 } else { 16.0 });
+            let row = shelf("search-artists", 0.0, rise("search-artists", 2, cards), if lay.compact { 12.0 } else { 16.0 });
             Some(
                 tile(
                     shape_badge("search-artists-b", CLOVER_8, COOKIE_9, 48.0, c(ACCENT), IconName::MicVocal, c(ON_ACCENT), 20.0),
@@ -140,7 +139,7 @@ impl NoxxApp {
                 (card_w(cw, per_row(cw, 130.0, 20.0), 20.0).min(160.0), 20.0)
             };
             let cards: Vec<AnyElement> = page.albums.iter().map(|a| self.album_card(a, w, cx)).collect();
-            let body = self.shelf(lay, "search-albums", rise("search-albums", 4, cards), gap);
+            let body = shelf("search-albums", lay.bleed(), rise("search-albums", 4, cards), gap);
             out.push(self.home_section("search-albums", 3, IconName::Disc3, (FLOWER, CLOVER_4), "Albums", None, body));
         }
 
@@ -167,7 +166,7 @@ impl NoxxApp {
             if lay.compact {
                 // On a phone the rows take the full width, under a plain header.
                 let play = self
-                    .icon_btn("search-play-all", IconName::Play, 44.0, 18.0, true, cx)
+                    .round_btn("search-play-all", IconName::Play, Round::new(44.0, 18.0).on(true), cx)
                     .on_click(cx.listener(|this, _, _, cx| this.play_all(&ListSrc::Search, false, cx)));
                 let head = div()
                     .flex()
@@ -228,8 +227,8 @@ impl NoxxApp {
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
-                .child(enter(div().truncate().text_size(tx(14.0)).text_color(c(DIM)).child(kicker), "search-head", 0))
-                .child(enter(div().child(self.shelf(lay, "search-src", chips, 8.0)), "search-src", 1))
+                .child(enter(super::home::kicker(kicker).truncate(), "search-head", 0))
+                .child(enter(div().child(shelf("search-src", lay.bleed(), chips, 8.0)), "search-src", 1))
                 .into_any_element();
         }
         let pills = div().flex().flex_wrap().gap(px(8.0)).children(chips);
@@ -255,11 +254,10 @@ impl NoxxApp {
             112.0
         };
         let tm = t.clone();
-        let tm_aux = t.clone();
         let more = compact.then(|| {
             let cell = self.cell("search-hero-more");
             let tm = t.clone();
-            self.icon_btn("search-hero-more", IconName::Ellipsis, 40.0, 18.0, false, cx)
+            self.round_btn("search-hero-more", IconName::Ellipsis, Round::new(40.0, 18.0).fill(Fill::quiet()), cx)
                 .child(probe(&cell))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let b = cell.get();
@@ -311,15 +309,7 @@ impl NoxxApp {
                     .child(div().truncate().text_size(tx(15.0)).text_color(c(DIM)).child(t.artist.clone()))
                     .child(div().pt(px(10.0)).flex().flex_wrap().gap(px(10.0)).child(play).child(shuffle)),
             )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.open_track_menu(&tm, None, ev.position, cx)),
-            )
-            .on_aux_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                if this.wants_aux_menu(ev) {
-                    this.open_track_menu(&tm_aux, None, ev.position(), cx)
-                }
-            }))
+            .on_menu(move |this, pos, cx| this.open_track_menu(&tm, None, pos, cx), cx)
             .into_any_element()
     }
 
@@ -402,14 +392,8 @@ impl NoxxApp {
             let (q_fill, q_drop) = (q.clone(), q.clone());
             // Puts the query in the field to edit, without searching.
             let fill = self
-                .surface(format!("rs-{i}-fill"), c(TEXT).opacity(0.0), c(TEXT).opacity(0.1), c(TEXT).opacity(0.16), 20.0, cx)
-                .size(px(40.0))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
                 // An arrow pointing up-left, at the field.
-                .child(icon(IconName::ArrowUpLeft, 17.0, c(DIM)))
+                .round_btn(format!("rs-{i}-fill"), IconName::ArrowUpLeft, Round::new(40.0, 17.0).fg(c(DIM)), cx)
                 .tooltip(super::widgets::tip("Edit this search"))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
@@ -424,7 +408,7 @@ impl NoxxApp {
                     cx.notify();
                 }));
             let drop = self
-                .icon_btn(format!("rs-{i}-drop"), IconName::X, 40.0, 16.0, false, cx)
+                .round_btn(format!("rs-{i}-drop"), IconName::X, Round::new(40.0, 16.0).fill(Fill::quiet()), cx)
                 .tooltip(super::widgets::tip("Remove"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();

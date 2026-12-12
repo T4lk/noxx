@@ -3,10 +3,11 @@
 //! badge, the title in large light type, a caption and pill actions). Long lists are
 //! virtualized: the header stays put and only the visible rows are built.
 
+use super::touch::MenuExt;
 use super::expressive::*;
 use super::home::{card_w, per_row};
 use super::tracks::RowOpts;
-use super::widgets::{avatar, cover, empty_state};
+use super::widgets::{Fill, Round, avatar, cover, empty_state, hscroll, load_state};
 use super::{LibTab, Layout, ListSrc, NoxxApp, Route};
 use crate::assets::icon;
 use crate::likes::ListSearch;
@@ -18,8 +19,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use std::cell::RefCell;
-use std::collections::HashMap;
 
 /// Grid cards' corners.
 const CARD_R: f32 = 20.0;
@@ -29,39 +28,6 @@ const PILL_H: f32 = 42.0;
 pub(super) fn head_h(compact: bool) -> f32 {
     if compact { 48.0 } else { PILL_H }
 }
-thread_local! {
-    /// Phone tab chip rows (Library, Settings): each one's scroll and the chip it last opened on.
-    static CHIP_ROWS: RefCell<HashMap<&'static str, (ScrollHandle, usize)>> = RefCell::new(HashMap::new());
-}
-
-/// One line of phone chips that scrolls sideways out to the screen edges (like the
-/// home shelves). `open`: the open chip and how many there are; when it changes the
-/// row scrolls to it. These rows overflow by a chip or two, so a chip in the back half
-/// scrolls to the end, else to the start.
-pub(super) fn hscroll(id: &'static str, row: AnyElement, open: Option<(usize, usize)>) -> AnyElement {
-    let handle = open.map(|(ix, n)| {
-        CHIP_ROWS.with(|m| {
-            let mut m = m.borrow_mut();
-            let (h, last) = m.entry(id).or_insert_with(|| (ScrollHandle::new(), usize::MAX));
-            if *last != ix {
-                *last = ix;
-                let x = if 2 * ix >= n { -1.0e4 } else { 0.0 };
-                h.set_offset(point(gpui_kit::px(x), gpui_kit::px(0.0)));
-            }
-            h.clone()
-        })
-    });
-    div()
-        .id(id)
-        .mx(px(-COMPACT_PAD))
-        .flex()
-        .overflow_x_scroll()
-        .restrict_scroll_to_axis()
-        .when_some(handle, |d, h| d.track_scroll(&h))
-        .child(div().flex().flex_none().px(px(COMPACT_PAD)).child(row))
-        .into_any_element()
-}
-
 /// Rows that get an entrance (longer lists just appear).
 const ENTER_MAX: usize = 24;
 
@@ -76,64 +42,12 @@ fn lib_badge(tab: LibTab) -> (usize, usize, IconName) {
     }
 }
 
-impl NoxxApp {
-    /// noxx's tab chips: pills, the filled accent pill sliding to the picked one. They
-    /// wrap onto more lines, or (`wrap` false) stay on one, for a horizontal scroller.
-    pub fn chips<T: Copy + PartialEq + 'static>(
-        &mut self,
-        key: &str,
-        options: &[(T, String)],
-        current: T,
-        on_pick: impl Fn(&mut Self, T, &mut Context<Self>) + Clone + 'static,
-        wrap: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let sel = options.iter().position(|(v, _)| *v == current).map(|i| format!("{key}-{i}"));
-        let (thumb, grp) = self.group_pill(&format!("chips:{key}"), sel.as_deref(), c(ACCENT), 17.0, crate::motion::Path::Slide, crate::motion::FADE_MS);
-        let mut row = div().relative().flex().when(wrap, |d| d.flex_wrap()).items_center().gap(px(8.0)).child(thumb);
-        for (i, (val, label)) in options.iter().enumerate() {
-            let on = *val == current;
-            let k = format!("{key}-{i}");
-            let hovered = self.is_hover(&k);
-            let probe = self.pill_probe(&grp, &k);
-            let val = *val;
-            let pick = on_pick.clone();
-            let clear = c(TEXT).opacity(0.0);
-            row = row.child(
-                self.surface(
-                    k,
-                    if on { clear } else { c(TEXT).opacity(0.07) },
-                    if on { clear } else { c(TEXT).opacity(0.12) },
-                    if on { clear } else { c(TEXT).opacity(0.17) },
-                    17.0,
-                    cx,
-                )
-                .child(probe)
-                .flex_none()
-                .h(px(34.0))
-                .px(px(16.0))
-                .flex()
-                .items_center()
-                .text_size(tx(13.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if on {
-                    c(ON_ACCENT)
-                } else if hovered {
-                    c(TEXT)
-                } else {
-                    c(DIM)
-                })
-                .cursor_pointer()
-                .child(label.clone())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    pick(this, val, cx);
-                    cx.notify();
-                })),
-            );
-        }
-        row.into_any_element()
-    }
+/// A header's round tonal button (sync, ⋯, radio), `h` across.
+pub(super) fn lib_round(h: f32) -> Round {
+    Round::new(h, 18.0).fill(Fill::wash(0.1, 0.16, 0.22)).fg(c(TEXT))
+}
 
+impl NoxxApp {
     /// The page's title in its header tile (the minimal layout's tabs sit above it).
     fn lib_title(&self, tab: LibTab) -> &'static str {
         match tab {
@@ -164,17 +78,11 @@ impl NoxxApp {
         if compact {
             opts.push((LibTab::Downloads, "Downloads".to_string()));
         }
-        let chips = self.chips("lib-tab", &opts, tab, |this, t, cx| this.go(Route::Library(t), cx), !compact, cx);
+        let chips = self.chips("lib-tab", &opts, tab, |this, t, cx| this.go(Route::Library(t), cx), !compact, false, cx);
         let open = opts.iter().position(|o| o.0 == tab).map(|i| (i, opts.len()));
-        Some(if compact { hscroll("lib-tabs", chips, open) } else { chips })
+        Some(if compact { hscroll("lib-tabs", COMPACT_PAD, chips, open) } else { chips })
     }
 
-
-    /// [`Self::page`] with the layout's padding (narrower on a phone).
-    pub(super) fn lay_page(&mut self, lay: Layout, id: &'static str, children: Vec<AnyElement>) -> AnyElement {
-        super::home::set_page_layout(&lay);
-        self.page(id, children)
-    }
 
     /// A page's header: the tabs, then the tile with the badge, the title, a caption
     /// and the actions.
@@ -200,7 +108,7 @@ impl NoxxApp {
                 .into_any_element();
         }
         let (a, b, glyph) = lib_badge(tab);
-        let (badge, glyph_size, title_size, title_lh) = if compact { (44.0, 18.0, 26.0, 31.0) } else { (56.0, 23.0, 32.0, 38.0) };
+        let (badge, glyph_size, title_size, title_lh) = (56.0, 23.0, 32.0, 38.0);
         let tile = div()
             .relative()
             .w_full()
@@ -215,20 +123,19 @@ impl NoxxApp {
                 div()
                     .relative()
                     .w_full()
-                    .px(px(if compact { 16.0 } else { 20.0 }))
-                    .py(px(if compact { 14.0 } else { 16.0 }))
+                    .px(px(20.0))
+                    .py(px(16.0))
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(if compact { 14.0 } else { 16.0 }))
+                    .gap(px(16.0))
                     .child(
                         div()
                             .flex_1()
-                            .when(compact, |d| d.w_full())
-                            .when(!compact, |d| d.min_w(px(240.0)))
+                            .min_w(px(240.0))
                             .flex()
                             .items_center()
-                            .gap(px(if compact { 14.0 } else { 18.0 }))
+                            .gap(px(18.0))
                             .child(shape_badge(("lib-badge", tab as u64), a, b, badge, c(ACCENT), glyph, c(ON_ACCENT), glyph_size))
                             .child(
                                 div()
@@ -255,7 +162,7 @@ impl NoxxApp {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(if compact { 12.0 } else { 14.0 }))
+            .gap(px(14.0))
             .children(tabs)
             .child(enter(tile, ("lib-head", tab as u64), 0))
             .into_any_element()
@@ -271,18 +178,6 @@ impl NoxxApp {
             .pb(px(12.0))
             .child(self.lib_head(tab, title, tabs, sub, actions, lay.compact))
             .into_any_element()
-    }
-
-    /// A round tonal icon button (the header's sync, ⋯, radio).
-    pub(super) fn lib_round(&mut self, key: &str, glyph: IconName, h: f32, cx: &mut Context<Self>) -> Stateful<Div> {
-        self.surface(key.to_string(), c(TEXT).opacity(0.1), c(TEXT).opacity(0.16), c(TEXT).opacity(0.22), h / 2.0, cx)
-            .size(px(h))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .child(icon(glyph, 18.0, c(TEXT)))
     }
 
     /// Play (filled) + Shuffle (tonal) pills for a list ([`head_h`] tall).
@@ -476,20 +371,9 @@ impl NoxxApp {
     }
 
     pub(super) fn library_view(&mut self, tab: LibTab, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        super::tracks::set_compact_rows(lay.compact);
-        let failed = super::detail::failed_of(Some(&self.state.read(cx).library));
-        if let Some(e) = failed {
-            let tabs = self.lib_tabs(tab, lay.compact, cx);
-            let el = super::widgets::failed_state(&e, cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.reload_library(cx))));
-            return div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(self.list_head(lay, tab, self.lib_title(tab), tabs, String::new(), vec![]))
-                .child(el)
-                .into_any_element();
-        }
-        if let Some(el) = Self::loading_state(&self.state.read(cx).library) {
+        if self.state.read(cx).library.ready().is_none() {
+            let failed = self.state.read(cx).library.failed().map(str::to_string);
+            let el = load_state(failed.as_deref(), false, |this, cx| this.state.update(cx, |s, cx| s.reload_library(cx)), cx);
             let tabs = self.lib_tabs(tab, lay.compact, cx);
             return div()
                 .size_full()
@@ -567,15 +451,21 @@ impl NoxxApp {
         let mut actions = self.play_buttons("likes", ListSrc::Likes, lay.compact, cx);
         if sc || sp {
             actions.push(
-                self.lib_round("likes-sync", IconName::RefreshCw, head_h(lay.compact), cx)
+                self.round_btn("likes-sync", IconName::RefreshCw, lib_round(head_h(lay.compact)), cx)
                     .tooltip(super::widgets::tip("Sync likes now"))
                     .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.sync_all_likes(cx))))
                     .into_any_element(),
             );
         }
         let chips = (sources.len() >= 2 || (sources.len() == 1 && filter != LikesFilter::All))
-            .then(|| self.likes_chips(&counts, filter, !lay.compact, cx))
-            .map(|row| if lay.compact { hscroll("likes-src-row", row, None) } else { row });
+            .then(|| {
+                let pick = |this: &mut Self, f, cx: &mut Context<Self>| {
+                    this.list_scroll.0.borrow().base_handle.set_offset(point(gpui_kit::px(0.0), gpui_kit::px(0.0)));
+                    this.state.update(cx, |s, cx| s.set_likes_filter(f, cx));
+                };
+                self.chips("likes-src", &counts, filter, pick, !lay.compact, true, cx)
+            })
+            .map(|row| if lay.compact { hscroll("likes-src-row", COMPACT_PAD, row, None) } else { row });
         let head = self.list_head(lay, LibTab::Likes, self.lib_title(LibTab::Likes), tabs, sub, actions);
         let body = if n == 0 && any && !query.is_empty() {
             empty_state(IconName::Search, "No likes match", Some(format!("Nothing in your likes matches \u{201c}{query}\u{201d}.").into()))
@@ -593,7 +483,7 @@ impl NoxxApp {
                 Some("Tap the heart on any song. Connect SoundCloud or Spotify to bring your likes along.".into()),
             )
         } else {
-            self.track_list(ListSrc::Likes, RowOpts { hide_fav: true, like_badges: true }, cx)
+            self.track_list(ListSrc::Likes, RowOpts { hide_fav: true, like_badges: true, ..RowOpts::default() }, cx)
         };
         div()
             .size_full()
@@ -602,7 +492,7 @@ impl NoxxApp {
             .child(
                 div()
                     .flex_none()
-                    .on_scroll(self.scroll_list_from_header(cx))
+                    .on_scroll(self.scroll_from_header(true, cx))
                     .child(head)
                     .children(any.then(|| Self::tools_row(lay, chips, search))),
             )
@@ -635,7 +525,7 @@ impl NoxxApp {
         let h = 40.0;
         let clear = (!empty).then(|| {
             let input = input.clone();
-            self.lib_round(&format!("{}-search-clear", k.key()), IconName::X, 28.0, cx)
+            self.round_btn(format!("{}-search-clear", k.key()), IconName::X, lib_round(28.0), cx)
                 .on_click(cx.listener(move |_, _, window, cx| input.update(cx, |s, cx| s.set_value("", window, cx))))
         });
         div()
@@ -664,66 +554,6 @@ impl NoxxApp {
             .into_any_element()
     }
 
-    /// The source chips (All · noxx · SoundCloud · Spotify, with counts): the accent pill
-    /// slides to the picked one (≤ 200 ms).
-    fn likes_chips(&mut self, options: &[(LikesFilter, String)], current: LikesFilter, wrap: bool, cx: &mut Context<Self>) -> AnyElement {
-        let sel = options.iter().position(|(f, _)| *f == current).map(|i| format!("likes-src-{i}"));
-        let (thumb, grp) = self.group_pill("likes-src", sel.as_deref(), c(ACCENT), 16.0, crate::motion::Path::Slide, crate::motion::FADE_MS);
-        let mut row = div()
-            .relative()
-            .flex()
-            .when(wrap, |d| d.flex_wrap())
-            .items_center()
-            .gap(px(6.0))
-            .child(thumb);
-        for (i, (f, label)) in options.iter().enumerate() {
-            let on = *f == current;
-            let k = format!("likes-src-{i}");
-            let hovered = self.is_hover(&k);
-            let probe = self.pill_probe(&grp, &k);
-            let clear = c(TEXT).opacity(0.0);
-            let f = *f;
-            row = row.child(
-                self.surface(
-                    k,
-                    if on { clear } else { c(TEXT).opacity(0.07) },
-                    if on { clear } else { c(TEXT).opacity(0.12) },
-                    if on { clear } else { c(TEXT).opacity(0.17) },
-                    16.0,
-                    cx,
-                )
-                .relative()
-                .child(probe)
-                .flex_none()
-                .h(px(32.0))
-                .px(px(14.0))
-                .flex()
-                .items_center()
-                .text_size(tx(13.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if on {
-                    c(ON_ACCENT)
-                } else if hovered {
-                    c(TEXT)
-                } else {
-                    c(DIM)
-                })
-                .cursor_pointer()
-                .child(label.clone())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.list_scroll
-                        .0
-                        .borrow()
-                        .base_handle
-                        .set_offset(point(gpui_kit::px(0.0), gpui_kit::px(0.0)));
-                    this.state.update(cx, |s, cx| s.set_likes_filter(f, cx));
-                    cx.notify();
-                })),
-            );
-        }
-        row.into_any_element()
-    }
-
     fn history_tab(&mut self, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let search = self.search_field(ListSearch::History, lay.compact, window, cx);
         let query = self.state.read(cx).lib_query.history.clone();
@@ -735,7 +565,7 @@ impl NoxxApp {
         let tabs = self.lib_tabs(LibTab::History, lay.compact, cx);
         let mut actions = self.play_buttons("hist", ListSrc::History, lay.compact, cx);
         let wrapped = if lay.compact {
-            self.lib_round("hist-wrapped", IconName::Sparkles, head_h(true), cx)
+            self.round_btn("hist-wrapped", IconName::Sparkles, lib_round(head_h(true)), cx)
         } else {
             self.pill("hist-wrapped", Some(IconName::Sparkles), "Wrapped", false, PILL_H, cx)
         };
@@ -745,7 +575,7 @@ impl NoxxApp {
                 .into_any_element(),
         );
         actions.push(
-            self.lib_round("hist-clear", IconName::Trash, head_h(lay.compact), cx)
+            self.round_btn("hist-clear", IconName::Trash, lib_round(head_h(lay.compact)), cx)
                 .tooltip(super::widgets::tip("Clear history"))
                 .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.clear_history(cx))))
                 .into_any_element(),
@@ -770,7 +600,7 @@ impl NoxxApp {
             .child(
                 div()
                     .flex_none()
-                    .on_scroll(self.scroll_list_from_header(cx))
+                    .on_scroll(self.scroll_from_header(true, cx))
                     .child(head)
                     .children((n > 0).then(|| Self::tools_row(lay, None, search))),
             )
@@ -790,7 +620,7 @@ impl NoxxApp {
         let tabs = self.lib_tabs(LibTab::Files, lay.compact, cx);
         let mut actions = self.play_buttons("files", ListSrc::Files, lay.compact, cx);
         let folder_btn = if lay.compact {
-            self.lib_round("files-folder", IconName::FolderOpen, head_h(true), cx)
+            self.round_btn("files-folder", IconName::FolderOpen, lib_round(head_h(true)), cx)
         } else {
             self.pill("files-folder", Some(IconName::FolderOpen), "Music folder", false, PILL_H, cx)
         };
@@ -825,7 +655,7 @@ impl NoxxApp {
             .child(
                 div()
                     .flex_none()
-                    .on_scroll(self.scroll_list_from_header(cx))
+                    .on_scroll(self.scroll_from_header(true, cx))
                     .child(head)
                     .children((n > 0).then(|| Self::tools_row(lay, None, search))),
             )
@@ -851,7 +681,7 @@ impl NoxxApp {
             .on_click(cx.listener(|this, _, w, cx| this.run(super::Cmd::NewPlaylist(None), w, cx)));
         // A phone: Import as a round icon button beside "New playlist".
         let import_btn = if lay.compact {
-            self.lib_round("pl-import", IconName::Import, 44.0, cx).tooltip(super::widgets::tip("Import"))
+            self.round_btn("pl-import", IconName::Import, lib_round(44.0), cx).tooltip(super::widgets::tip("Import"))
         } else {
             self.pill("pl-import", Some(IconName::Import), "Import", false, head_h(lay.compact), cx)
         };
@@ -904,7 +734,7 @@ impl NoxxApp {
         if n_yours + n_sc == 0 {
             out.push(Self::no_match("your playlists", &query));
         }
-        self.lay_page(lay, "playlists", out)
+        self.page("playlists", out)
     }
 
     fn downloads_view(&mut self, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -918,7 +748,7 @@ impl NoxxApp {
             .count();
         let folder = self.state.read(cx).prefs.download_folder.clone();
         let folder_btn = if lay.compact {
-            self.lib_round("dl-folder", IconName::FolderOpen, head_h(true), cx)
+            self.round_btn("dl-folder", IconName::FolderOpen, lib_round(head_h(true)), cx)
         } else {
             self.pill("dl-folder", Some(IconName::FolderOpen), "Download folder", false, PILL_H, cx)
         };
@@ -939,13 +769,13 @@ impl NoxxApp {
                 "No downloads yet",
                 Some("Download songs from their ⋯ menu to play them offline.".into()),
             ));
-            return self.lay_page(lay, "downloads", out);
+            return self.page("downloads", out);
         }
         out.push(if lay.compact { search } else { Self::tools_row(lay, None, search) });
         let shown: Vec<_> = downloads.iter().filter(|d| words.is_empty() || crate::likes::matches_query(&d.track.title, &d.track.artist, &words)).collect();
         if shown.is_empty() {
             out.push(Self::no_match("your downloads", &query));
-            return self.lay_page(lay, "downloads", out);
+            return self.page("downloads", out);
         }
         let (art, art_r) = row_avatar();
         let mut rows = Vec::new();
@@ -962,16 +792,9 @@ impl NoxxApp {
             let t = d.track.clone();
             let tm = d.track.clone();
             let tm2 = d.track.clone();
-            let tm3 = d.track.clone();
             // No right-click on a phone: a ⋯ button opens the track menu.
             let more = lay.compact.then(|| {
-                self.surface(format!("dl-{i}-more"), c(TEXT).opacity(0.0), c(TEXT).opacity(0.1), c(TEXT).opacity(0.16), 20.0, cx)
-                    .size(px(40.0))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon(IconName::Ellipsis, 18.0, c(DIM)))
+                self.round_btn(format!("dl-{i}-more"), IconName::Ellipsis, Round::new(40.0, 18.0).fg(c(DIM)), cx)
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         this.open_track_menu(&tm2, None, ev.position(), cx)
@@ -990,15 +813,7 @@ impl NoxxApp {
                     let t = t.clone();
                     this.state.update(cx, |s, cx| s.play_list(vec![t], 0, None, cx))
                 }))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.open_track_menu(&tm, None, ev.position, cx)),
-                )
-                .on_aux_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                    if this.wants_aux_menu(ev) {
-                        this.open_track_menu(&tm3, None, ev.position(), cx)
-                    }
-                }))
+                .on_menu(move |this, pos, cx| this.open_track_menu(&tm, None, pos, cx), cx)
                 .child(cover(d.track.artwork.as_deref(), art, art_r))
                 .child(
                     div()
@@ -1048,7 +863,7 @@ impl NoxxApp {
                 .children(rows)
                 .into_any_element(),
         );
-        self.lay_page(lay, "downloads", out)
+        self.page("downloads", out)
     }
 
     /// Ask for a folder and keep it in the settings (the backend scans it).

@@ -2,7 +2,7 @@
 //! chrome and the side rail. See `Layout::compact`.
 
 use super::chrome::rail_active;
-use super::widgets::{avatar, probe};
+use super::widgets::{Fill, Round, avatar, probe};
 use crate::assets::icon;
 use super::*;
 use gpui_kit::assets::IconName;
@@ -70,31 +70,20 @@ fn page_title(route: &Route) -> &'static str {
     }
 }
 
+/// A round 40 px top bar button: a circle `rest` tonal (0: clear) that fills while
+/// pressed, the glyph `glyph` px in `fg`.
+fn bar_round(glyph: f32, fg: Hsla, rest: f32) -> Round {
+    Round::new(BTN, glyph).fill(Fill::wash(rest, rest + 0.06, rest + 0.12)).fg(fg)
+}
+
 impl NoxxApp {
-    /// A round 40 px top bar button: a clear circle that fills while pressed.
-    fn m_btn(&mut self, key: &str, glyph: IconName, size: f32, fg: Hsla, cx: &mut Context<Self>) -> Stateful<Div> {
-        self.m_btn_fill(key, glyph, size, fg, 0.0, cx)
-    }
-
-    /// `m_btn` on a tonal circle (`rest` opacity of TEXT), for the bar's standing buttons.
-    fn m_btn_fill(&mut self, key: &str, glyph: IconName, size: f32, fg: Hsla, rest: f32, cx: &mut Context<Self>) -> Stateful<Div> {
-        self.surface(key.to_string(), c(TEXT).opacity(rest), c(TEXT).opacity(rest + 0.06), c(TEXT).opacity(rest + 0.12), BTN / 2.0, cx)
-            .size(px(BTN))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .child(icon(glyph, size, fg))
-    }
-
     /// The compact top bar: back (on pages below the tabs), the page's title (the noxx
     /// mark on Home), the account and Settings. On Search it holds the search field.
     pub(super) fn compact_top_bar(&mut self, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let route = self.route.clone();
         // Without history (deep link, start route) back goes to the page's tab root.
         let back = (!top_level(&route)).then(|| {
-            self.m_btn("m-back", IconName::ChevronLeft, 22.0, c(TEXT), cx)
+            self.round_btn("m-back", IconName::ChevronLeft, bar_round(22.0, c(TEXT), 0.0), cx)
                 .on_click(cx.listener(|this, _, _, cx| {
                     if this.back.is_empty() {
                         let full = super::glow::full_layout(&this.state.read(cx).prefs);
@@ -158,7 +147,7 @@ impl NoxxApp {
             bar = bar.child(self.m_account(cx));
         }
         if !matches!(route, Route::Settings(_)) {
-            bar = bar.child(self.m_btn_fill("m-settings", IconName::Settings, 20.0, c(DIM), 0.08, cx).on_click(cx.listener(|this, _, _, cx| {
+            bar = bar.child(self.round_btn("m-settings", IconName::Settings, bar_round(20.0, c(DIM), 0.08), cx).on_click(cx.listener(|this, _, _, cx| {
                 let tab = this.settings_tab;
                 this.go(Route::Settings(tab), cx)
             })));
@@ -171,7 +160,7 @@ impl NoxxApp {
         let focused = self.search.read(cx).focus_handle(cx).is_focused(window);
         let empty = self.search.read(cx).value().is_empty();
         let clear = (!empty).then(|| {
-            self.m_btn("m-search-clear", IconName::X, 16.0, c(DIM), cx)
+            self.round_btn("m-search-clear", IconName::X, bar_round(16.0, c(DIM), 0.0), cx)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.search.update(cx, |s, cx| s.set_value("", window, cx));
                     this.focus_search(window, cx);
@@ -223,15 +212,8 @@ impl NoxxApp {
         } else {
             (c(TEXT).opacity(0.08), if acct.signed_in { IconName::User } else { IconName::Cloud }, c(DIM))
         };
-        let body = self
-            .surface("m-account", rest, rest.opacity(rest.a + 0.06), rest.opacity(rest.a + 0.12), BTN / 2.0, cx)
-            .size(px(BTN))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .child(probe(&cell));
+        let fill = Fill { rest, hover: rest.opacity(rest.a + 0.06), press: rest.opacity(rest.a + 0.12) };
+        let body = self.round_surface("m-account", Round::new(BTN, 18.0).fill(fill), cx).child(probe(&cell));
         let body = match photo {
             // The photo covers the state layer: dim it while pressed instead.
             Some(face) => body.child(face).when(pressed, |d| {
@@ -240,29 +222,7 @@ impl NoxxApp {
             None => body.child(icon(glyph, 18.0, fg)),
         };
         body
-            .on_click(cx.listener(move |this, _, window, cx| {
-                let (signed, expired, name) = {
-                    let a = &this.state.read(cx).account;
-                    (a.signed_in, a.expired, a.name.clone().unwrap_or_default())
-                };
-                if !signed || expired {
-                    this.open_modal(ModalKind::SignIn, window, cx);
-                    return;
-                }
-                let mut items = Vec::new();
-                if !name.trim().is_empty() {
-                    items.push(Item::Head(name.into()));
-                }
-                items.extend([
-                    Item::act("Your likes", Some(IconName::Heart), Cmd::Go(Route::Library(LibTab::Likes))),
-                    Item::act("Your Wrapped", Some(IconName::Sparkles), Cmd::Go(Route::Wrapped)),
-                    Item::act("Integrations", Some(IconName::Plug), Cmd::Go(Route::Settings(SettingsTab::Integrations))),
-                    Item::Sep,
-                    Item::act("Disconnect", Some(IconName::LogOut), Cmd::SignOut),
-                ]);
-                let b = cell.get();
-                this.open_menu(point(b.right() - gpui_kit::px(220.0), b.bottom()), items, 220.0, cx);
-            }))
+            .on_click(cx.listener(move |this, _, window, cx| this.account_tapped(cell.get(), 0.0, window, cx)))
             .into_any_element()
     }
 

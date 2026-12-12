@@ -209,6 +209,14 @@ impl<T> Load<T> {
             _ => None,
         }
     }
+
+    /// The error of a failed load.
+    pub fn failed(&self) -> Option<&str> {
+        match self {
+            Load::Failed(e) => Some(e),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -998,13 +1006,6 @@ impl AppState {
             }
         });
         self.toast(msg, cx);
-    }
-
-    pub fn is_blocked(&self, t: &TrackRow) -> bool {
-        self.prefs.blocked.iter().any(|b| match b {
-            Blocked::Song { key, .. } => *key == t.key,
-            Blocked::Artist { name } => name.eq_ignore_ascii_case(&t.artist),
-        })
     }
 
     // ------------------------------------------------------------ prefs

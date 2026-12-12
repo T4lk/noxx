@@ -7,7 +7,7 @@
 
 use super::lyrics_view::LyricsSize;
 use super::expressive::{CLOVER_4, CLOVER_8, COOKIE_9, COOKIE_12, FLOWER, PUFFY_SQUARE, SUNNY, TILE_R, enter, shape_badge};
-use super::widgets::{cover, soft_shadow};
+use super::widgets::{Fill, Round, cover, soft_shadow};
 use super::{Cmd, Layout, NoxxApp, RightMode, Route};
 use crate::assets::icon;
 use crate::model::{Source, TrackRow, fmt_count, fmt_time};
@@ -52,6 +52,11 @@ fn np_chip(glyph: Option<IconName>, text: String, color: Hsla) -> Div {
 /// The tiles' surface: a faint wash over the page and its backdrop.
 fn np_tile_bg() -> Div {
     div().rounded(rx(TILE_R)).bg(c(TEXT).opacity(0.05))
+}
+
+/// Now Playing's round buttons: tonal at rest, filled in the accent when `on`.
+fn np_round(size: f32, on: bool) -> Round {
+    Round::new(size, (size * 0.42).round()).fill(Fill::tonal()).on(on)
 }
 
 impl NoxxApp {
@@ -120,7 +125,7 @@ impl NoxxApp {
         let like = self.np_like_btn(&t, cx);
         let t_more = t.clone();
         let more = self
-            .np_round("np-more", IconName::Ellipsis, 44.0, false, cx)
+            .round_btn("np-more", IconName::Ellipsis, np_round(44.0, false), cx)
             .tooltip(super::widgets::tip("More"))
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 let p = ev.position();
@@ -235,14 +240,14 @@ impl NoxxApp {
             .rounded(rx(21.0))
             .bg(c(TEXT).opacity(0.06))
             .child(
-                self.np_round("np-tab-ly", IconName::MicVocal, 34.0, !tab_next, cx)
+                self.round_btn("np-tab-ly", IconName::MicVocal, np_round(34.0, !tab_next), cx)
                     .tooltip(super::widgets::tip("Lyrics"))
                     .on_click(cx.listener(|this, _, w, cx| {
                         this.run(Cmd::Prefs(std::rc::Rc::new(|p| p.lyrics_tab_next = false)), w, cx)
                     })),
             )
             .child(
-                self.np_round("np-tab-next", IconName::ListMusic, 34.0, tab_next, cx)
+                self.round_btn("np-tab-next", IconName::ListMusic, np_round(34.0, tab_next), cx)
                     .tooltip(super::widgets::tip("Up next"))
                     .on_click(cx.listener(|this, _, w, cx| {
                         this.run(Cmd::Prefs(std::rc::Rc::new(|p| p.lyrics_tab_next = true)), w, cx)
@@ -346,7 +351,7 @@ impl NoxxApp {
         let cover_only = mode == RightMode::NowPlaying;
 
         let collapse = self
-            .np_round("npc-down", IconName::ChevronDown, 40.0, false, cx)
+            .round_btn("npc-down", IconName::ChevronDown, np_round(40.0, false), cx)
             .on_click(cx.listener(|this, _, _, cx| {
                 if this.back.is_empty() {
                     this.go(Route::Home, cx);
@@ -356,7 +361,7 @@ impl NoxxApp {
             }));
         let t_more = t.clone();
         let more = self
-            .np_round("npc-more", IconName::Ellipsis, 40.0, false, cx)
+            .round_btn("npc-more", IconName::Ellipsis, np_round(40.0, false), cx)
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.open_track_menu(&t_more, None, ev.position(), cx)));
         let from = match (&radio, mode) {
             (_, RightMode::Lyrics) => "Lyrics".to_string(),
@@ -503,7 +508,7 @@ impl NoxxApp {
 
         // Sound, add to playlist, radio, lyrics, queue.
         let sound = self
-            .np_round("npc-sound", IconName::SlidersHorizontal, 44.0, false, cx)
+            .round_btn("npc-sound", IconName::SlidersHorizontal, np_round(44.0, false), cx)
             .when(sound_marked, |d| {
                 d.child(div().absolute().top(px(8.0)).right(px(8.0)).size(px(7.0)).rounded_full().bg(c(ACCENT)))
             })
@@ -511,25 +516,25 @@ impl NoxxApp {
             .on_click(cx.listener(|this, _, _, cx| this.toggle_sound_panel(cx)));
         let tp = t.clone();
         let add = self
-            .np_round("npc-add", IconName::ListPlus, 44.0, false, cx)
+            .round_btn("npc-add", IconName::ListPlus, np_round(44.0, false), cx)
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 let items = this.playlist_items(&tp, cx);
                 this.open_menu(ev.position(), items, 230.0, cx)
             }));
         let tr = t.clone();
         let radio_b = self
-            .np_round("npc-radio", IconName::Radio, 44.0, radio.is_some(), cx)
+            .round_btn("npc-radio", IconName::Radio, np_round(44.0, radio.is_some()), cx)
             .on_click(cx.listener(move |this, _, w, cx| this.run(Cmd::StartRadio(tr.clone()), w, cx)));
         let td = t.clone();
         let dl = (!local).then(|| {
-            self.np_round("npc-dl", IconName::Download, 44.0, false, cx)
+            self.round_btn("npc-dl", IconName::Download, np_round(44.0, false), cx)
                 .on_click(cx.listener(move |this, _, w, cx| this.run(Cmd::Download(td.clone()), w, cx)))
         });
         let lyrics = self
-            .np_round("npc-lyrics", IconName::MicVocal, 44.0, mode == RightMode::Lyrics, cx)
+            .round_btn("npc-lyrics", IconName::MicVocal, np_round(44.0, mode == RightMode::Lyrics), cx)
             .on_click(cx.listener(|this, _, _, cx| this.set_right(RightMode::Lyrics, cx)));
         let queue = self
-            .np_round("npc-queue", IconName::ListEnd, 44.0, mode == RightMode::Queue, cx)
+            .round_btn("npc-queue", IconName::ListEnd, np_round(44.0, mode == RightMode::Queue), cx)
             .on_click(cx.listener(|this, _, _, cx| this.set_right(RightMode::Queue, cx)));
         let actions = div()
             .w_full()
@@ -596,29 +601,11 @@ impl NoxxApp {
             .into_any_element()
     }
 
-    /// A round button: tonal at rest, filled in the accent when `on`.
-    fn np_round(&mut self, key: &str, glyph: IconName, size: f32, on: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let hovered = self.is_hover(key);
-        let (rest, hover, press, fg) = if on {
-            (c(ACCENT), c(ACCENT_HOVER), c(ACCENT_PRESS), c(ON_ACCENT))
-        } else {
-            (c(TEXT).opacity(0.08), c(TEXT).opacity(0.14), c(TEXT).opacity(0.2), if hovered { c(TEXT) } else { c(DIM) })
-        };
-        self.surface(key.to_string(), rest, hover, press, size / 2.0, cx)
-            .size(px(size))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .child(icon(glyph, (size * 0.42).round(), fg))
-    }
-
     /// Like / unlike the playing song (a round button, filled while liked).
     fn np_like_btn(&mut self, t: &TrackRow, cx: &mut Context<Self>) -> Stateful<Div> {
         let liked = self.state.read(cx).is_liked(&t.key);
         let tl = t.clone();
-        self.np_round("np-like", IconName::Heart, 44.0, liked, cx)
+        self.round_btn("np-like", IconName::Heart, np_round(44.0, liked), cx)
             .tooltip(super::widgets::tip(if liked { "Remove from likes" } else { "Add to likes" }))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let t = tl.clone();
@@ -669,7 +656,7 @@ impl NoxxApp {
         let local = t.source == Source::Local;
         let tp = t.clone();
         let add = self
-            .np_round("np-add", IconName::ListPlus, 40.0, false, cx)
+            .round_btn("np-add", IconName::ListPlus, np_round(40.0, false), cx)
             .tooltip(super::widgets::tip("Add to playlist"))
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 let items = this.playlist_items(&tp, cx);
@@ -677,27 +664,27 @@ impl NoxxApp {
             }));
         let tr = t.clone();
         let radio = self
-            .np_round("np-radio", IconName::Radio, 40.0, radio_on, cx)
+            .round_btn("np-radio", IconName::Radio, np_round(40.0, radio_on), cx)
             .tooltip(super::widgets::tip(if radio_on { "Radio is on: restart it from this song" } else { "Start radio" }))
             .on_click(cx.listener(move |this, _, w, cx| this.run(Cmd::StartRadio(tr.clone()), w, cx)));
         let tl = t.clone();
         let link = has_link.then(|| {
-            self.np_round("np-link", IconName::Link, 40.0, false, cx)
+            self.round_btn("np-link", IconName::Link, np_round(40.0, false), cx)
                 .tooltip(super::widgets::tip("Copy link"))
                 .on_click(cx.listener(move |this, _, w, cx| this.run(Cmd::CopyLink(tl.clone()), w, cx)))
         });
         let td = t.clone();
         let dl = (!local).then(|| {
-            self.np_round("np-dl", IconName::Download, 40.0, false, cx)
+            self.round_btn("np-dl", IconName::Download, np_round(40.0, false), cx)
                 .tooltip(super::widgets::tip("Download"))
                 .on_click(cx.listener(move |this, _, w, cx| this.run(Cmd::Download(td.clone()), w, cx)))
         });
         let queue = self
-            .np_round("np-queue", IconName::ListEnd, 40.0, false, cx)
+            .round_btn("np-queue", IconName::ListEnd, np_round(40.0, false), cx)
             .tooltip(super::widgets::tip("Open queue"))
             .on_click(cx.listener(|this, _, _, cx| this.open_queue(cx)));
         let tv = self
-            .np_round("np-tv", IconName::Expand, 40.0, false, cx)
+            .round_btn("np-tv", IconName::Expand, np_round(40.0, false), cx)
             .tooltip(super::widgets::tip("Full-screen lyrics (F)"))
             .on_click(cx.listener(|this, _, window, cx| this.set_tv(true, window, cx)));
         div()
@@ -881,7 +868,7 @@ impl NoxxApp {
                         .child(div().flex().child(self.artist_link("np-q-artist", &n, cx).text_size(tx(12.5)).text_color(c(DIM)))),
                 );
             let open = self
-                .np_round("np-q-open", IconName::ListEnd, 32.0, false, cx)
+                .round_btn("np-q-open", IconName::ListEnd, np_round(32.0, false), cx)
                 .tooltip(super::widgets::tip("Open queue"))
                 .on_click(cx.listener(|this, _, _, cx| this.open_queue(cx)))
                 .into_any_element();
@@ -908,15 +895,7 @@ impl NoxxApp {
     ) -> Div {
         let action = action.unwrap_or_else(|| {
             let key = format!("np-hide-{which}");
-            let hovered = self.is_hover(&key);
-            self.surface(key, c(TEXT).opacity(0.0), c(TEXT).opacity(0.1), c(TEXT).opacity(0.16), 14.0, cx)
-                .size(px(28.0))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .child(icon(IconName::X, 13.0, if hovered { c(TEXT) } else { c(MUTE) }))
+            self.round_btn(key, IconName::X, Round::new(28.0, 13.0).fg_hover(c(MUTE), c(TEXT)), cx)
                 .tooltip(super::widgets::tip("Hide this card"))
                 .on_click(cx.listener(move |this, _, w, cx| {
                     let f: std::rc::Rc<dyn Fn(&mut crate::model::Prefs)> = if which == "artist" {

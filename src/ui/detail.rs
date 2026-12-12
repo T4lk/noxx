@@ -3,15 +3,15 @@
 //! like and about as shape-badged tiles). The hero sits on a blurred copy of the cover
 //! with the noxx glow drifting over it, like the Wrapped hero.
 
+use super::library::lib_round;
 use super::ambient::{Orb, OrbState, orb_canvas, orb_pixels, orbs, shade};
 use super::expressive::*;
 use super::home::{card_w, per_row};
 use super::library::head_h;
 use super::tracks::RowOpts;
-use super::widgets::{avatar, cover, empty_state, soft_shadow, stretched_image};
+use super::widgets::{Round, avatar, cover, empty_state, load_state, shelf, soft_shadow, stretched_image};
 use super::{ArtCat, Cmd, Item, Layout, ListSrc, NoxxApp};
 use crate::app_state::{Load, PageKey};
-use crate::assets::icon;
 use crate::model::{PlaylistKind, TrackRow, fmt_count, fmt_total, plural};
 use crate::motion;
 use crate::theme::*;
@@ -118,14 +118,6 @@ fn page_hash(s: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     s.hash(&mut h);
     h.finish()
-}
-
-/// The error of a failed load.
-pub(super) fn failed_of<T>(l: Option<&Load<T>>) -> Option<String> {
-    match l {
-        Some(Load::Failed(e)) => Some(e.clone()),
-        _ => None,
-    }
 }
 
 /// "A · B · C" without empty or repeated parts.
@@ -443,23 +435,18 @@ impl NoxxApp {
                     .px(px(lay.pad()))
                     .pt(px(if lay.compact { 16.0 } else { 20.0 }))
                     .pb(px(if lay.compact { 10.0 } else { 14.0 }))
-                    .on_scroll(self.scroll_list_from_header(cx))
+                    .on_scroll(self.scroll_from_header(true, cx))
                     .child(hero),
             )
             .child(body)
             .into_any_element()
     }
 
-    /// A page still loading (track-list skeletons on a phone) or failed (with a retry).
-    fn detail_loading(&self, failed: Option<String>, lay: Layout, retry: impl Fn(&mut Self, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> AnyElement {
-        match failed {
-            Some(e) => super::widgets::failed_state(&e, cx.listener(move |this, _, _, cx| retry(this, cx))),
-            _ if lay.compact => {
-                super::tracks::set_compact_rows(true);
-                div().size_full().px(px(lay.pad())).pt(px(16.0)).child(super::widgets::skeleton_rows(8)).into_any_element()
-            }
-            _ => super::widgets::centered_spinner("page-spin"),
-        }
+    /// A page still loading or failed (with a retry): [`load_state`], its skeleton `rows`
+    /// padded `pad` from the sides.
+    pub(super) fn detail_loading(failed: Option<&str>, rows: bool, pad: f32, retry: impl Fn(&mut Self, &mut Context<Self>) + 'static, cx: &Context<Self>) -> AnyElement {
+        let el = load_state(failed, rows, retry, cx);
+        if failed.is_none() && rows { div().size_full().px(px(pad)).pt(px(16.0)).child(el).into_any_element() } else { el }
     }
 
     /// Phone: the rows' room above them for the hero laid over the list (window px),
@@ -520,13 +507,7 @@ impl NoxxApp {
     /// The folded hero: a small cover, the title and subtitle, and a round Play.
     fn detail_mini_head(&mut self, key: &str, art: AnyElement, title: String, sub: String, src: ListSrc, cx: &mut Context<Self>) -> AnyElement {
         let play = self
-            .surface(format!("{key}-mini-play"), c(ACCENT), c(ACCENT_HOVER), c(ACCENT_PRESS), 22.0, cx)
-            .size(px(44.0))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(icon(IconName::Play, 18.0, c(ON_ACCENT)))
+            .round_btn(format!("{key}-mini-play"), IconName::Play, Round::new(44.0, 18.0).on(true), cx)
             .on_click(cx.listener(move |this, _, _, cx| this.play_all(&src, false, cx)));
         div()
             .w_full()
@@ -563,17 +544,13 @@ impl NoxxApp {
         let n = likes.len();
         let first = likes.iter().find_map(|t| t.artwork.clone());
         let synced = crate::likes::synced_text(st.account.signed_in, st.likes_page.spotify_connected);
-        super::tracks::set_compact_rows(lay.compact);
         let sub = join_parts([plural(n, "song", "songs"), fmt_total(total), synced.to_string()]);
         let overlay = lay.compact && n > 0;
-        if overlay {
-            let top = self.overlay_top(lay);
-            super::tracks::set_list_top(top);
-        }
+        let top = if overlay { self.overlay_top(lay) } else { 0.0 };
         let body = if n == 0 {
             empty_state(IconName::Heart, "No liked songs yet", Some("Tap the heart on any song.".into()))
         } else {
-            self.track_list(ListSrc::Likes, RowOpts { hide_fav: true, like_badges: true }, cx)
+            self.track_list(ListSrc::Likes, RowOpts { hide_fav: true, like_badges: true, top }, cx)
         };
         let actions = self.play_buttons("lk", ListSrc::Likes, lay.compact, cx);
         let hero = self.detail_hero(
@@ -606,8 +583,7 @@ impl NoxxApp {
             Some(Load::Ready(p)) => p.clone(),
             other => {
                 let k = key.clone();
-                let failed = failed_of(other);
-                return self.detail_loading(failed, lay, move |this, cx| {
+                return Self::detail_loading(other.and_then(Load::failed), lay.compact, lay.pad(), move |this, cx| {
                     let k = k.clone();
                     this.state.update(cx, |s, cx| {
                         s.pages.remove(&k);
@@ -616,7 +592,6 @@ impl NoxxApp {
                 }, cx);
             }
         };
-        super::tracks::set_compact_rows(lay.compact);
         let src = ListSrc::Page(key.clone());
         let total: u64 = page.tracks.iter().map(|t| t.duration_ms).sum();
         let n = page.tracks.len();
@@ -624,10 +599,7 @@ impl NoxxApp {
         // The subtitle may already count the songs ("12 songs"): no repeats.
         let sub = join_parts(page.card.subtitle.split(" · ").map(str::to_string).chain([plural(n, "song", "songs"), fmt_total(total)]));
         let overlay = lay.compact && n > 0;
-        if overlay {
-            let top = self.overlay_top(lay);
-            super::tracks::set_list_top(top);
-        }
+        let top = if overlay { self.overlay_top(lay) } else { 0.0 };
         let body = if n == 0 {
             empty_state(
                 IconName::ListMusic,
@@ -635,7 +607,7 @@ impl NoxxApp {
                 Some("Add songs from their ⋯ menu: Add to playlist.".into()),
             )
         } else {
-            self.track_list(src.clone(), RowOpts::default(), cx)
+            self.track_list(src.clone(), RowOpts { top, ..RowOpts::default() }, cx)
         };
         let mini = overlay.then(|| {
             let art = Self::detail_cover(page.card.kind, art_src.as_deref(), 48.0);
@@ -645,7 +617,7 @@ impl NoxxApp {
         if lay.compact && n > 0 {
             let tracks = page.tracks.clone();
             actions.push(
-                self.lib_round("pg-dl", IconName::Download, head_h(true), cx)
+                self.round_btn("pg-dl", IconName::Download, lib_round(head_h(true)), cx)
                     .on_click(cx.listener(move |this, _, w, cx| this.run(Cmd::DownloadAll(tracks.clone()), w, cx)))
                     .into_any_element(),
             );
@@ -654,7 +626,7 @@ impl NoxxApp {
         let more_cell = self.cell("pg-more");
         let (pid, pname, tracks) = (page.card.id.clone(), page.card.title.clone(), page.tracks.clone());
         actions.push(
-            self.lib_round("pg-more", IconName::Ellipsis, head_h(lay.compact), cx)
+            self.round_btn("pg-more", IconName::Ellipsis, lib_round(head_h(lay.compact)), cx)
                 .child(super::widgets::probe(&more_cell))
                 .tooltip(super::widgets::tip("More"))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -745,8 +717,7 @@ impl NoxxApp {
             Some(Load::Ready(a)) => a.clone(),
             other => {
                 let aid = id.to_string();
-                let failed = failed_of(other);
-                return self.detail_loading(failed, lay, move |this, cx| {
+                return Self::detail_loading(other.and_then(Load::failed), lay.compact, lay.pad(), move |this, cx| {
                     let aid = aid.clone();
                     this.state.update(cx, |s, cx| {
                         s.artists.remove(&aid);
@@ -756,7 +727,6 @@ impl NoxxApp {
             }
         };
         let light = super::glow::is_light(&st.prefs, self.glow.auto);
-        super::tracks::set_compact_rows(lay.compact);
         let cw = lay.content_w();
         let hid = page_hash(&format!("artist:{id}"));
         let src = ListSrc::ArtistPopular(id.to_string());
@@ -769,7 +739,7 @@ impl NoxxApp {
             .on_click(cx.listener(move |this, _, _, cx| this.play_artist(&id1, false, cx)));
         // A phone fits Play, Shuffle, Follow and radio on one line with a round Shuffle.
         let shuffle = if lay.compact {
-            self.lib_round("ar-shuffle", IconName::Shuffle, h, cx)
+            self.round_btn("ar-shuffle", IconName::Shuffle, lib_round(h), cx)
         } else {
             self.pill("ar-shuffle", Some(IconName::Shuffle), "Shuffle", false, h, cx)
         };
@@ -790,7 +760,7 @@ impl NoxxApp {
             }));
         let seed = a.popular.first().cloned();
         let radio = self
-            .lib_round("ar-radio", IconName::Radio, h, cx)
+            .round_btn("ar-radio", IconName::Radio, lib_round(h), cx)
             .tooltip(super::widgets::tip("Artist radio"))
             .on_click(cx.listener(move |this, _, w, cx| {
                 if let Some(t) = seed.clone() {
@@ -866,7 +836,7 @@ impl NoxxApp {
                 continue;
             }
             let cards: Vec<AnyElement> = list.iter().map(|x| self.lib_album_card(x, w, cx)).collect();
-            let body = div().mx(px(-6.0)).child(self.hrow(row_id, cards, 8.0)).into_any_element();
+            let body = div().mx(px(-6.0)).child(shelf(row_id, 0.0, cards, 8.0)).into_any_element();
             let more = self.show_all(all_id, id, cat, cx);
             out.push(self.detail_section(hid, k, shapes, glyph, fill, title, plural(list.len(), one, many), Some(more), body, lay.compact));
             k += 1;
@@ -892,7 +862,7 @@ impl NoxxApp {
         if !a.related.is_empty() {
             let aw = w.min(150.0);
             let cards: Vec<AnyElement> = a.related.iter().map(|x| self.lib_artist_card(x, aw, cx)).collect();
-            let body = div().mx(px(-6.0)).child(self.hrow("ar-related", cards, 8.0)).into_any_element();
+            let body = div().mx(px(-6.0)).child(shelf("ar-related", 0.0, cards, 8.0)).into_any_element();
             let more = self.show_all("ar-all-related", id, ArtCat::Related, cx);
             out.push(self.detail_section(hid, k, (FLOWER, COOKIE_12), IconName::Headphones, fill, "Fans also like", "Artists their listeners play".into(), Some(more), body, lay.compact));
             k += 1;
@@ -907,7 +877,7 @@ impl NoxxApp {
                 .into_any_element();
             out.push(self.detail_section(hid, k, (SOFT_BURST, PUFFY_SQUARE), IconName::Info, fill, "About", a.artist.name.clone(), None, body, lay.compact));
         }
-        self.lay_page(lay, "artist", out)
+        self.page("artist", out)
     }
 }
 

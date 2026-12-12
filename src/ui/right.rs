@@ -4,7 +4,7 @@
 //! shape badge, rows as round hover pills that rise in when they appear.
 
 use super::expressive::{CLOVER_4, COOKIE_9, COOKIE_12, FLOWER, SUNNY, TILE_R, enter, shape_badge};
-use super::widgets::{DragGhost, cover, scrollbar};
+use super::widgets::{DragGhost, Fill, Round, cover, scrollbar};
 use super::{Cmd, Layout, NoxxApp, RightMode};
 use crate::assets::icon;
 use crate::model::{TrackRow, fmt_total};
@@ -92,26 +92,12 @@ fn row_ids(prefix: u64, rows: &[TrackRow]) -> Vec<u64> {
         .collect()
 }
 
-impl NoxxApp {
-    /// A fully round icon button: tonal at rest, accent-filled when `on`.
-    fn rp_btn(&mut self, key: &str, glyph: IconName, size: f32, tonal: bool, on: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let hovered = self.is_hover(key);
-        let (rest, hover, press, fg) = if on {
-            (c(ACCENT), c(ACCENT_HOVER), c(ACCENT_PRESS), c(ON_ACCENT))
-        } else {
-            let rest = if tonal { c(TEXT).opacity(0.07) } else { c(TEXT).opacity(0.0) };
-            (rest, c(TEXT).opacity(0.13), c(TEXT).opacity(0.19), if hovered { c(TEXT) } else { c(DIM) })
-        };
-        self.surface(key.to_string(), rest, hover, press, size / 2.0, cx)
-            .size(px(size))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .child(icon(glyph, (size * 0.44).round(), fg))
-    }
+/// The panel's round buttons: tonal (or clear) at rest, accent-filled when `on`.
+fn rp_round(size: f32, tonal: bool, on: bool) -> Round {
+    Round::new(size, (size * 0.44).round()).fill(Fill::wash(if tonal { 0.07 } else { 0.0 }, 0.13, 0.19)).on(on)
+}
 
+impl NoxxApp {
     /// One upcoming song: drag to reorder, click to play, × to remove; a
     /// round pill on hover. `touch` (compact): × and a menu button always show,
     /// and there is no drag (it would fight the list's scrolling).
@@ -121,7 +107,7 @@ impl NoxxApp {
         let drag = QueueDrag { ix, track: t.clone() };
         let group: SharedString = "q-row".into();
         let x_btn = removable.then(|| {
-            self.rp_btn(&format!("q-x-{ix}"), IconName::X, if touch { 40.0 } else { 28.0 }, false, false, cx)
+            self.round_btn(format!("q-x-{ix}"), IconName::X, rp_round(if touch { 40.0 } else { 28.0 }, false, false), cx)
                 .tooltip(super::widgets::tip("Remove from queue"))
                 .on_click(cx.listener(move |this, _, w, cx| {
                     cx.stop_propagation();
@@ -129,7 +115,7 @@ impl NoxxApp {
                 }))
         });
         let more = touch.then(|| {
-            self.rp_btn(&format!("q-more-{ix}"), IconName::Ellipsis, 40.0, false, false, cx)
+            self.round_btn(format!("q-more-{ix}"), IconName::Ellipsis, rp_round(40.0, false, false), cx)
                 .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     this.open_track_menu(&tmore, Some(ix), ev.position(), cx)
@@ -247,7 +233,7 @@ impl NoxxApp {
     fn np_like(&mut self, key: &str, t: &TrackRow, size: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let liked = self.state.read(cx).is_liked(&t.key);
         let tl = t.clone();
-        self.rp_btn(key, IconName::Heart, size, true, liked, cx)
+        self.round_btn(key, IconName::Heart, rp_round(size, true, liked), cx)
             .tooltip(super::widgets::tip(if liked { "Remove from likes" } else { "Add to likes" }))
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
@@ -258,7 +244,7 @@ impl NoxxApp {
 
     fn np_more(&mut self, key: &str, t: &TrackRow, size: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let tm = t.clone();
-        self.rp_btn(key, IconName::Ellipsis, size, true, false, cx)
+        self.round_btn(key, IconName::Ellipsis, rp_round(size, true, false), cx)
             .tooltip(super::widgets::tip("More"))
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 cx.stop_propagation();
@@ -743,7 +729,7 @@ impl NoxxApp {
                 }
             }));
         let open = self
-            .rp_btn("rp-tv", IconName::Expand, TAB + 6.0, true, false, cx)
+            .round_btn("rp-tv", IconName::Expand, rp_round(TAB + 6.0, true, false), cx)
             .tooltip(super::widgets::tip("Full-screen lyrics (F)"))
             .on_click(cx.listener(|this, _, window, cx| this.set_tv(true, window, cx)));
         let label = match mode {
@@ -790,25 +776,9 @@ impl NoxxApp {
     /// One option of an icon segmented control: clear when picked (the
     /// group's sliding thumb shows through), a fading round hover otherwise.
     fn seg_icon(&mut self, grp: &str, key: &str, glyph: IconName, on: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let hovered = self.is_hover(key);
-        let clear = c(TEXT).opacity(0.0);
-        let fg = if on {
-            c(ON_ACCENT)
-        } else if hovered {
-            c(TEXT)
-        } else {
-            c(DIM)
-        };
+        let look = if on { Round::new(TAB, 16.0).fill(Fill::wash(0.0, 0.0, 0.0)).fg(c(ON_ACCENT)) } else { Round::new(TAB, 16.0) };
         let probe = self.pill_probe(grp, key);
-        self.surface(key.to_string(), clear, if on { clear } else { c(TEXT).opacity(0.1) }, if on { clear } else { c(TEXT).opacity(0.16) }, TAB / 2.0, cx)
-            .child(probe)
-            .size(px(TAB))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .child(icon(glyph, 16.0, fg))
+        self.round_btn(key.to_string(), glyph, look, cx).child(probe)
     }
 
     /// The whole queue in tiles (the panel's Queue view; compact Now Playing's with `touch`).

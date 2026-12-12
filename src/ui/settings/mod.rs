@@ -12,7 +12,7 @@ mod tabs;
 pub use catalog::{Def, Need, def, highlight_ranges, matches, tab_defs};
 
 use super::expressive::{CLOVER_4, CLOVER_8, COOKIE_9, COOKIE_12, FLOWER, PUFFY_SQUARE, SOFT_BURST, SUNNY, TILE_R, shape_badge};
-use super::widgets::{Kind, page_title, scrollbar, tip};
+use super::widgets::{Fill, Kind, Round, page_title, scrollbar, tip};
 use super::{Cmd, Layout, NoxxApp, Route, SettingsTab};
 use crate::assets::icon;
 use crate::integrations::DiscordField;
@@ -801,14 +801,14 @@ impl NoxxApp {
         }
         let shown: Vec<SettingsTab> = shown_tabs().map(|t| t.0).collect();
         let open = shown.iter().position(|&t| t == tab).map(|i| (i, shown.len()));
-        super::library::hscroll("set-chips", row.into_any_element(), open)
+        super::widgets::hscroll("set-chips", COMPACT_PAD, row, open)
     }
 
     fn settings_search_field(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(input) = self.settings_ui.search.clone() else { return div().into_any_element() };
         let focused = input.read(cx).focus_handle(cx).is_focused(window);
         let clear = (!self.settings_ui.query.is_empty()).then(|| {
-            self.icon_btn("set-search-clear", IconName::X, 30.0, 14.0, false, cx)
+            self.round_btn("set-search-clear", IconName::X, Round::new(30.0, 14.0).fill(Fill::quiet()), cx)
                 .tooltip(tip("Clear"))
                 .on_click(cx.listener(|this, _, w, cx| {
                     if let Some(s) = this.settings_ui.search.clone() {

@@ -2,10 +2,11 @@
 //! quick picks, the mixes first-run tile or "Made for you", trending, jump back in,
 //! your artists. Also the shared page scaffolding and card helpers.
 
+use super::touch::MenuExt;
 use super::expressive::{
     CLOVER_4, CLOVER_8, COOKIE_9, COOKIE_12, FLOWER, PUFFY_SQUARE, SOFT_BURST, SUNNY, TILE_R, count_up, enter, gauge, shape_badge, tile,
 };
-use super::widgets::{avatar, cover, image_source, placeholder, scrollbar};
+use super::widgets::{avatar, cover, image_source, load_state, placeholder, scrollbar, shelf};
 use super::{Layout, ListSrc, NoxxApp, Route};
 use crate::app_state::Load;
 use crate::assets::icon;
@@ -23,16 +24,6 @@ pub const CARD_R: f32 = 20.0;
 const ROW_CARD: f32 = 184.0;
 const ARTIST_CARD: f32 = 150.0;
 const SMALL_CARD: f32 = 150.0;
-
-thread_local! {
-    /// Side padding of `page`: the layout's (`Layout::pad`), set each frame.
-    static PAGE_X: std::cell::Cell<f32> = const { std::cell::Cell::new(PAGE_PAD) };
-}
-
-/// Makes `page` pad its content like `lay` (16 on a phone, 28 otherwise).
-pub fn set_page_layout(lay: &Layout) {
-    PAGE_X.set(lay.pad());
-}
 
 /// Card width in a phone's scrolling row: `n` cards (and a bit of the next) across `w`.
 pub fn peek_w(w: f32, n: f32, gap: f32) -> f32 {
@@ -70,15 +61,21 @@ pub fn per_row(w: f32, min: f32, gap: f32) -> usize {
     (((w + gap) / (min + gap)).floor() as usize).max(1)
 }
 
-/// A page's heading: a small kicker over the title in big light type.
+/// The small dim line over a page's title (a date, a count; alone on a phone, where the
+/// top bar has the title).
+pub fn kicker(text: impl Into<SharedString>) -> Div {
+    div().text_size(tx(14.0)).text_color(c(DIM)).child(text.into())
+}
+
+/// A page's heading: a [`kicker`] over the title in big light type.
 pub fn heading(kicker: impl Into<SharedString>, title: impl Into<SharedString>) -> Div {
-    // Smaller on a phone (see `set_page_layout`).
-    let (size, line) = if PAGE_X.get() < PAGE_PAD { (32.0, 38.0) } else { (40.0, 46.0) };
+    // Smaller on a phone.
+    let (size, line) = if super::frame_layout().compact { (32.0, 38.0) } else { (40.0, 46.0) };
     div()
         .flex()
         .flex_col()
         .gap(px(2.0))
-        .child(div().text_size(tx(14.0)).text_color(c(DIM)).child(kicker.into()))
+        .child(self::kicker(kicker))
         .child(
             div()
                 .text_size(tx(size))
@@ -154,10 +151,10 @@ struct WeekStats {
 }
 
 impl NoxxApp {
-    /// A scrolling page with the main panel's padding.
+    /// A scrolling page with the main panel's padding (the frame's [`Layout::pad`]).
     pub fn page(&mut self, id: &'static str, children: Vec<AnyElement>) -> AnyElement {
-        let pad = PAGE_X.get();
-        let compact = pad < PAGE_PAD;
+        let lay = super::frame_layout();
+        let (pad, compact) = (lay.pad(), lay.compact);
         div()
             .size_full()
             .relative()
@@ -179,24 +176,6 @@ impl NoxxApp {
                     ),
             )
             .child(scrollbar(&self.page_scroll))
-            .into_any_element()
-    }
-
-    /// A section: title (+ optional right-side element) above content.
-    pub fn section(&self, title: &str, right: Option<AnyElement>, body: AnyElement) -> AnyElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(14.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(super::widgets::section_title(title.to_string()))
-                    .children(right),
-            )
-            .child(body)
             .into_any_element()
     }
 
@@ -293,19 +272,7 @@ impl NoxxApp {
             )
             .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)));
         if let Some(m) = on_menu {
-            let m = std::rc::Rc::new(m);
-            let m2 = m.clone();
-            // A right click, or a long press on touch (once: the press may have opened it).
-            d = d
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| m(this, ev.position, cx)),
-                )
-                .on_aux_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                    if this.wants_aux_menu(ev) {
-                        m2(this, ev.position(), cx)
-                    }
-                }));
+            d = d.on_menu(m, cx);
         }
         d.into_any_element()
     }
@@ -453,35 +420,6 @@ impl NoxxApp {
             .into_any_element()
     }
 
-    /// A horizontally scrolling row.
-    pub fn hrow(&self, id: &'static str, items: Vec<AnyElement>, gap: f32) -> AnyElement {
-        div()
-            .id(id)
-            .w_full()
-            .flex()
-            .overflow_x_scroll()
-            .restrict_scroll_to_axis()
-            .child(div().flex().flex_none().gap(px(gap)).pb(px(6.0)).children(items))
-            .into_any_element()
-    }
-
-    /// `hrow` for a page's section: on a phone it runs to the screen's edges (past the
-    /// page padding) so the next card peeks in at the side.
-    pub fn shelf(&self, lay: Layout, id: &'static str, items: Vec<AnyElement>, gap: f32) -> AnyElement {
-        if !lay.compact {
-            return self.hrow(id, items, gap);
-        }
-        let pad = lay.pad();
-        div()
-            .id(id)
-            .mx(px(-pad))
-            .flex()
-            .overflow_x_scroll()
-            .restrict_scroll_to_axis()
-            .child(div().flex().flex_none().gap(px(gap)).px(px(pad)).pb(px(6.0)).children(items))
-            .into_any_element()
-    }
-
     /// This week's listening (and last week's minutes), asked for once.
     fn home_week(&mut self, cx: &mut Context<Self>) -> Option<WeekStats> {
         let mut missing = Vec::new();
@@ -532,7 +470,7 @@ impl NoxxApp {
             .flex()
             .flex_col()
             .gap(px(4.0))
-            .child(enter(div().text_size(tx(14.0)).text_color(c(DIM)).child(now.format("%A, %B %-d").to_string()), "home-h0", 0))
+            .child(enter(kicker(now.format("%A, %B %-d").to_string()), "home-h0", 0))
             .child(enter(
                 div()
                     .text_size(tx(if lay.compact { 34.0 } else { 42.0 }))
@@ -682,21 +620,12 @@ impl NoxxApp {
     }
 
     pub(super) fn home_view(&mut self, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        set_page_layout(&lay);
         let header = self.home_header(lay, cx);
         let st = self.state.read(cx);
         let home = match &st.home {
             Load::Ready(h) => h.clone(),
-            Load::Failed(e) => {
-                let el = super::widgets::failed_state(e, cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.load_home(cx))));
-                return self.page("home", vec![header, el]);
-            }
-            Load::Loading if lay.compact => {
-                super::tracks::set_compact_rows(true);
-                return self.page("home", vec![header, super::widgets::skeleton_rows(8)]);
-            }
             other => {
-                let el = Self::loading_state(other).unwrap_or_else(|| div().into_any_element());
+                let el = load_state(other.failed(), lay.compact, |this, cx| this.state.update(cx, |s, cx| s.load_home(cx)), cx);
                 return self.page("home", vec![header, el]);
             }
         };
@@ -746,7 +675,7 @@ impl NoxxApp {
             }
             if !cards.is_empty() {
                 let k = out.len().min(6);
-                let body = self.shelf(lay, id, rise(id, k + 1, cards), gap(16.0));
+                let body = shelf(id, lay.bleed(), rise(id, k + 1, cards), gap(16.0));
                 out.push(self.home_section(id, k, glyph, shapes, title, None, body));
             }
         }
@@ -754,7 +683,7 @@ impl NoxxApp {
         if !home.sc_stations.is_empty() {
             let cards: Vec<AnyElement> = home.sc_stations.iter().take(12).map(|p| self.playlist_card(p, mw, cx)).collect();
             let k = out.len().min(6);
-            let body = self.shelf(lay, "sc-mixes-row", rise("sc-mixes-row", k + 1, cards), gap(16.0));
+            let body = shelf("sc-mixes-row", lay.bleed(), rise("sc-mixes-row", k + 1, cards), gap(16.0));
             out.push(self.home_section("sc-mixes-row", k, IconName::Radio, (COOKIE_9, SUNNY), "SoundCloud stations", None, body));
         }
 
@@ -762,7 +691,7 @@ impl NoxxApp {
             let w = if lay.compact { peek_w(cw, 3.3, 12.0) } else { ARTIST_CARD };
             let cards: Vec<AnyElement> = home.artists.iter().map(|a| self.artist_card(a, w, cx)).collect();
             let k = out.len().min(6);
-            let body = self.shelf(lay, "artists-row", rise("artists-row", k + 1, cards), gap(18.0));
+            let body = shelf("artists-row", lay.bleed(), rise("artists-row", k + 1, cards), gap(18.0));
             out.push(self.home_section("artists-row", k, IconName::User, (CLOVER_8, COOKIE_9), "Your artists", None, body));
         }
 
@@ -777,7 +706,7 @@ impl NoxxApp {
                 .collect();
             let title = if home.trending_title.is_empty() { "Trending now" } else { home.trending_title.as_str() };
             let k = out.len().min(6);
-            let body = self.shelf(lay, "trend-row", rise("trend-row", k + 1, cards), gap(16.0));
+            let body = shelf("trend-row", lay.bleed(), rise("trend-row", k + 1, cards), gap(16.0));
             out.push(self.home_section("trend-row", k, IconName::Flame, (SUNNY, SOFT_BURST), title, None, body));
         }
 
@@ -791,7 +720,7 @@ impl NoxxApp {
                 .map(|(i, t)| self.track_card(t, i, ListSrc::JumpBack, w, cx))
                 .collect();
             let k = out.len().min(6);
-            let body = self.shelf(lay, "jump-row", rise("jump-row", k + 1, cards), gap(14.0));
+            let body = shelf("jump-row", lay.bleed(), rise("jump-row", k + 1, cards), gap(14.0));
             out.push(self.home_section("jump-row", k, IconName::RotateCcw, (CLOVER_4, PUFFY_SQUARE), "Jump back in", None, body));
         }
         self.page("home", out)

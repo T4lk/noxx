@@ -143,6 +143,7 @@ pub struct LibQuery {
 }
 
 impl LibQuery {
+    #[cfg(test)]
     pub fn get(&self, k: ListSearch) -> &str {
         match k {
             ListSearch::Likes => "",

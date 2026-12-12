@@ -4,7 +4,7 @@
 //! offset nudges, and the full-screen "TV" karaoke overlay.
 
 use super::expressive::{COOKIE_9, COOKIE_12, FLOWER, SOFT_BURST, TILE_R, enter, shape_badge};
-use super::widgets::{cover, spinner};
+use super::widgets::{Fill, Round, cover, spinner};
 use super::{Cmd, Layout, NoxxApp};
 use crate::app_state::Load;
 use crate::assets::icon;
@@ -89,6 +89,15 @@ pub fn sweep_runs(text: &str, k: f32, fw: f32, sung: Hsla, dim: Hsla) -> Vec<(st
         }
     }
     runs.into_iter().map(|(r, h, _)| (r, h)).collect()
+}
+
+/// A round lyrics button: tonal (or clear) at rest, the accent when `on`. `ink` is the
+/// glyph and wash colour (white over the full-screen backdrop).
+fn ly_round(size: f32, on: bool, tonal: bool, ink: Hsla) -> Round {
+    Round::new(size, (size * 0.46).round())
+        .fill(Fill::ink(ink, if tonal { 0.08 } else { 0.0 }, 0.14, 0.2))
+        .fg_hover(ink.opacity(0.62), ink)
+        .on(on)
 }
 
 impl NoxxApp {
@@ -421,26 +430,6 @@ impl NoxxApp {
         self.ly_controls(false, touch, cx)
     }
 
-    /// A round lyrics button: tonal (or clear) at rest, the accent when `on`.
-    /// `ink` is the glyph and wash colour (white over the full-screen backdrop).
-    fn ly_btn(&mut self, key: &str, glyph: IconName, size: f32, on: bool, tonal: bool, ink: Hsla, cx: &mut Context<Self>) -> Stateful<Div> {
-        let hovered = self.is_hover(key);
-        let (rest, hover, press, fg) = if on {
-            (c(ACCENT), c(ACCENT_HOVER), c(ACCENT_PRESS), c(ON_ACCENT))
-        } else {
-            let rest = ink.opacity(if tonal { 0.08 } else { 0.0 });
-            (rest, ink.opacity(0.14), ink.opacity(0.2), if hovered { ink } else { ink.opacity(0.62) })
-        };
-        self.surface(key.to_string(), rest, hover, press, size / 2.0, cx)
-            .size(px(size))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .child(icon(glyph, (size * 0.46).round(), fg))
-    }
-
     /// The lyrics controls as round buttons and pill chips: the panel/page bar
     /// (with the source and full screen), or the full-screen view's floating
     /// pill (`tv`, white, with a close button).
@@ -486,11 +475,11 @@ impl NoxxApp {
             }));
         let small = if touch { btn } else { btn - 4.0 };
         let minus = self
-            .ly_btn(&format!("{pre}-earlier"), IconName::Minus, small, false, false, ink, cx)
+            .round_btn(format!("{pre}-earlier"), IconName::Minus, ly_round(small, false, false, ink), cx)
             .tooltip(super::widgets::tip("Lines later (−0.25 s)"))
             .on_click(cx.listener(|this, _, w, cx| this.run(Cmd::EditLyricsOffset(-250), w, cx)));
         let plus = self
-            .ly_btn(&format!("{pre}-later"), IconName::Plus, small, false, false, ink, cx)
+            .round_btn(format!("{pre}-later"), IconName::Plus, ly_round(small, false, false, ink), cx)
             .tooltip(super::widgets::tip("Lines sooner (+0.25 s)"))
             .on_click(cx.listener(|this, _, w, cx| this.run(Cmd::EditLyricsOffset(250), w, cx)));
         // The nudge as one pill: − offset +.
@@ -514,14 +503,14 @@ impl NoxxApp {
             )
             .child(plus);
         let reset = (song_off != 0).then(|| {
-            self.ly_btn(&format!("{pre}-reset"), IconName::RotateCcw, btn, false, true, ink, cx)
+            self.round_btn(format!("{pre}-reset"), IconName::RotateCcw, ly_round(btn, false, true, ink), cx)
                 .tooltip(super::widgets::tip("Reset this song's timing"))
                 .on_click(cx.listener(move |this, _, w, cx| this.run(Cmd::EditLyricsOffset(-song_off), w, cx)))
         });
         let translate = (tr_avail && key.is_some()).then(|| {
             let k = key.clone().unwrap_or_default();
             let on = self.state.read(cx).translation_on(&k);
-            self.ly_btn(&format!("{pre}-tr"), IconName::Languages, btn, on, true, ink, cx)
+            self.round_btn(format!("{pre}-tr"), IconName::Languages, ly_round(btn, on, true, ink), cx)
                 .tooltip(super::widgets::tip(if on { "Hide translation" } else { "Translate lyrics" }))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let k = k.clone();
@@ -530,7 +519,7 @@ impl NoxxApp {
         });
         if tv {
             let close = self
-                .ly_btn("tv-close", IconName::X, 40.0, false, true, ink, cx)
+                .round_btn("tv-close", IconName::X, ly_round(40.0, false, true, ink), cx)
                 .tooltip(super::widgets::tip("Leave full screen (Esc)"))
                 .on_click(cx.listener(|this, _, window, cx| this.set_tv(false, window, cx)));
             return div()
@@ -550,7 +539,7 @@ impl NoxxApp {
                 .into_any_element();
         }
         let full = self
-            .ly_btn("ly-tv", IconName::Expand, btn, false, true, ink, cx)
+            .round_btn("ly-tv", IconName::Expand, ly_round(btn, false, true, ink), cx)
             .tooltip(super::widgets::tip("Full screen (F)"))
             .on_click(cx.listener(|this, _, window, cx| this.set_tv(true, window, cx)));
         div()
@@ -590,7 +579,7 @@ impl NoxxApp {
                 .left(px(-lay.vw * 0.1))
                 .w(px(lay.vw * 1.2))
                 .h(px(lay.vh * 1.2))
-                .child(img(b).size_full().object_fit(ObjectFit::Fill))
+                .child(super::widgets::stretched_image(b, ObjectFit::Fill, gpui_kit::px(0.0)))
         });
         let side_w = (lay.vw * 0.28).clamp(200.0, 420.0);
         let narrow = lay.vw < 900.0;

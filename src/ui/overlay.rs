@@ -72,7 +72,6 @@ impl Item {
         }
         self
     }
-    #[allow(dead_code)]
     pub fn danger(mut self) -> Item {
         if let Item::Act { danger, .. } = &mut self {
             *danger = true;
@@ -133,8 +132,6 @@ pub enum ModalKind {
     /// sign-in page (Android), open Spotify's login there and read the cookie from it.
     SpotifySignIn,
     SpotifySignOut,
-    /// Edit one Discord status text.
-    DiscordText(crate::integrations::DiscordField),
 }
 
 /// Spotify's login page; it ends on open.spotify.com, which sets `sp_dc`.
@@ -549,18 +546,8 @@ impl NoxxApp {
             ModalKind::SpotifySignIn if !in_app_sign_in() => ("", "sp_dc cookie value"),
             _ => ("", ""),
         };
-        let (mut value, mut placeholder) = (value.to_string(), placeholder.to_string());
-        if let ModalKind::DiscordText(f) = &kind {
-            let cfg = self.state.read(cx).integrations.discord_cfg.clone().unwrap_or_default();
-            value = f.get(&cfg).to_string();
-            placeholder = f.labels().2.to_string();
-        }
-        let has_input = matches!(
-            kind,
-            ModalKind::CreatePlaylist(_)
-                | ModalKind::RenamePlaylist(..)
-                | ModalKind::DiscordText(_)
-        ) || matches!(kind, ModalKind::SpotifySignIn if !in_app_sign_in());
+        let (value, placeholder) = (value.to_string(), placeholder.to_string());
+        let has_input = matches!(kind, ModalKind::CreatePlaylist(_) | ModalKind::RenamePlaylist(..)) || matches!(kind, ModalKind::SpotifySignIn if !in_app_sign_in());
         let masked = matches!(kind, ModalKind::SpotifySignIn);
         self.modal = Some(Modal {
             kind,
@@ -633,9 +620,6 @@ impl NoxxApp {
                 self.state.update(cx, |s, cx| s.spotify_sign_in(text, cx));
             }
             ModalKind::SpotifySignOut => self.state.update(cx, |s, cx| s.spotify_sign_out(cx)),
-            ModalKind::DiscordText(f) => {
-                self.state.update(cx, |s, cx| s.set_discord_config(|c| f.set(c, text), cx));
-            }
             ModalKind::Shortcuts => {}
         }
         window.focus(&self.focus, cx);
@@ -710,10 +694,6 @@ impl NoxxApp {
                 false,
                 420.0,
             ),
-            ModalKind::DiscordText(f) => {
-                let (title, desc, _) = f.labels();
-                (title, Some(desc.to_string()), Some("Save"), true, 440.0)
-            }
         };
         let shortcuts = matches!(m.kind, ModalKind::Shortcuts);
         let danger = matches!(m.kind, ModalKind::DeletePlaylist(..) | ModalKind::SpotifySignOut);
@@ -725,7 +705,6 @@ impl NoxxApp {
             ModalKind::DeletePlaylist(..) => (IconName::Trash, SOFT_BURST, COOKIE_12),
             ModalKind::SpotifySignIn => (IconName::LogIn, COOKIE_12, SUNNY),
             ModalKind::SpotifySignOut => (IconName::LogOut, SOFT_BURST, FLOWER),
-            ModalKind::DiscordText(_) => (IconName::Pencil, CLOVER_4, FLOWER),
         };
         let focused = self.modal_input.read(cx).focus_handle(cx).is_focused(window);
         // Compact: near the full width, and above where the keyboard comes up when the

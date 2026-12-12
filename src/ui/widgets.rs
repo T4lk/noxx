@@ -9,6 +9,8 @@ use crate::theme::{px, rx, tx};
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -32,15 +34,6 @@ pub fn page_title(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-/// Section title (700).
-pub fn section_title(text: impl Into<SharedString>) -> Div {
-    div()
-        .text_size(tx(19.0))
-        .font_weight(FontWeight::BOLD)
-        .text_color(c(TEXT))
-        .child(text.into())
-}
-
 pub fn pop_shadow() -> Vec<BoxShadow> {
     vec![
         BoxShadow {
@@ -58,17 +51,6 @@ pub fn pop_shadow() -> Vec<BoxShadow> {
             inset: false,
         },
     ]
-}
-
-#[allow(dead_code)]
-pub fn ring() -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: ca(RING),
-        offset: point(px(0.0), px(0.0)),
-        blur_radius: px(0.0),
-        spread_radius: px(1.0),
-        inset: true,
-    }]
 }
 
 /// Under a slider knob: a soft drop at rest, an accent halo while held.
@@ -112,70 +94,45 @@ pub fn probe(cell: &BoundsCell) -> impl IntoElement {
         .size_full()
 }
 
-/// Makes its parent (a slider, `relative()`) draggable by touch: drop it in as a
-/// child next to the slider's `on_mouse_down`.
-///
-/// On a touch screen a finger press is only a pan candidate: it becomes scroll
-/// events once it moves, and a tap (mouse down + up) only on release, so the
-/// sliders' `on_mouse_down` never starts a drag. GPUI first offers every touch
-/// to the elements under it as a `TouchDragEvent`; one that prevents default on
-/// `Started` claims the contact, which then arrives as a phased `TouchDragEvent`
-/// stream instead of a pan, tap or long press. A claimed press jumps the slider
-/// to the finger (tap to set), each move slides it, and the release commits.
-/// `make` builds the drag (None: nothing to drag, e.g. no track for the seek bar).
-/// Desktop never sees a `TouchDragEvent`, so the mouse path is untouched.
-pub fn touch_slider(
-    key: SharedString,
-    make: impl Fn(&mut NoxxApp, &mut Context<NoxxApp>) -> Option<SliderDrag> + 'static,
-    cx: &mut Context<NoxxApp>,
-) -> impl IntoElement {
-    let view = cx.entity().downgrade();
-    let make = Rc::new(make);
-    canvas(
-        |b, window, _| window.insert_hitbox(b, HitboxBehavior::Normal),
-        move |_, hitbox, window, _| {
-            let (view, make, key) = (view.clone(), make.clone(), key.clone());
-            window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
-                if phase != DispatchPhase::Bubble {
-                    return;
-                }
-                if ev.phase == TouchPhase::Started {
-                    // GPUI hit-tests at the touch's start position; only the
-                    // topmost slider under the finger claims it.
-                    if !hitbox.is_hovered(window) {
-                        return;
-                    }
-                    let claimed = view
-                        .update(cx, |this, cx| match make(this, cx) {
-                            Some(d) => {
-                                this.begin_drag(d, ev.position, cx);
-                                true
-                            }
-                            None => false,
-                        })
-                        .unwrap_or(false);
-                    if claimed {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    }
-                    return;
-                }
-                let _ = view.update(cx, |this, cx| {
-                    if this.drag.as_ref().is_none_or(|d| d.key != key) {
-                        return;
-                    }
-                    this.slider_to(ev.position, cx);
-                    if matches!(ev.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-                        this.end_drag(cx);
-                    }
-                });
-            });
-        },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
+thread_local! {
+    /// [`hscroll`] rows that follow their open item: each one's scroll and the item it
+    /// last opened on.
+    static OPEN_ROWS: RefCell<HashMap<&'static str, (ScrollHandle, usize)>> = RefCell::new(HashMap::new());
+}
+
+/// A row that scrolls sideways (cards, chips). `bleed` runs it out that far past the
+/// page's padding on both sides, keeping the padding inside (a phone's shelves reach the
+/// screen's edges, so the next card peeks in). `open`: the open item and how many there
+/// are; when it changes the row scrolls to it. These rows overflow by an item or two,
+/// so one in the back half scrolls to the end, else to the start.
+pub fn hscroll(id: &'static str, bleed: f32, row: impl IntoElement, open: Option<(usize, usize)>) -> AnyElement {
+    let handle = open.map(|(ix, n)| {
+        OPEN_ROWS.with(|m| {
+            let mut m = m.borrow_mut();
+            let (h, last) = m.entry(id).or_insert_with(|| (ScrollHandle::new(), usize::MAX));
+            if *last != ix {
+                *last = ix;
+                let x = if 2 * ix >= n { -1.0e4 } else { 0.0 };
+                h.set_offset(point(gpui_kit::px(x), gpui_kit::px(0.0)));
+            }
+            h.clone()
+        })
+    });
+    div()
+        .id(id)
+        .map(|d| if bleed > 0.0 { d.mx(px(-bleed)) } else { d.w_full() })
+        .flex()
+        .overflow_x_scroll()
+        .restrict_scroll_to_axis()
+        .when_some(handle, |d, h| d.track_scroll(&h))
+        .child(div().flex().flex_none().px(px(bleed)).child(row))
+        .into_any_element()
+}
+
+/// Cards `gap` apart in an [`hscroll`] row (`bleed`: see there; [`Layout::bleed`] for a
+/// page's shelf).
+pub fn shelf(id: &'static str, bleed: f32, items: Vec<AnyElement>, gap: f32) -> AnyElement {
+    hscroll(id, bleed, div().flex().flex_none().gap(px(gap)).pb(px(6.0)).children(items), None)
 }
 
 /// The bounds cell of item `key` in pill group `group`.
@@ -287,6 +244,17 @@ pub fn failed_state(err: &str, on_retry: impl Fn(&ClickEvent, &mut Window, &mut 
     empty_state_with(IconName::TriangleAlert, "Couldn't load this", Some("Check your connection and try again.".into()), Some(action))
 }
 
+/// A page whose data is still loading or failed to: the failure with a "Try again"
+/// running `retry`, else a spinner, or with `rows` (a phone's lists) pulsing track-row
+/// skeletons.
+pub fn load_state(failed: Option<&str>, rows: bool, retry: impl Fn(&mut NoxxApp, &mut Context<NoxxApp>) + 'static, cx: &Context<NoxxApp>) -> AnyElement {
+    match failed {
+        Some(e) => failed_state(e, cx.listener(move |this, _, _, cx| retry(this, cx))),
+        None if rows => skeleton_rows(8),
+        None => centered_spinner("page-spin"),
+    }
+}
+
 /// Placeholder track rows while a list loads: a cover square and two bars per row,
 /// pulsing (one animation per row; still with motion off).
 pub fn skeleton_rows(n: usize) -> AnyElement {
@@ -371,25 +339,6 @@ pub fn avatar(src: Option<&str>, size: f32) -> AnyElement {
     cover(src, size, size / 2.0)
 }
 
-/// Four covers as a 2x2 collage (mix cards).
-pub fn collage(covers: &[String], size: f32, radius: f32) -> AnyElement {
-    if covers.len() < 4 {
-        return cover(covers.first().map(|s| s.as_str()), size, radius);
-    }
-    let h = size / 2.0;
-    let q = |i: usize| cover(Some(covers[i].as_str()), h, 0.0);
-    div()
-        .size(px(size))
-        .flex_none()
-        .rounded(rx(radius))
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .child(div().flex().child(q(0)).child(q(1)))
-        .child(div().flex().child(q(2)).child(q(3)))
-        .into_any_element()
-}
-
 /// A small tooltip view.
 pub struct Tip(pub SharedString);
 
@@ -420,10 +369,84 @@ const SW_W: f32 = 52.0;
 const SW_H: f32 = 32.0;
 const SLIDER_H: f32 = 24.0;
 
+/// A button's fill at rest, hovered and pressed (cross-faded by [`NoxxApp::surface`]).
+#[derive(Clone, Copy)]
+pub struct Fill {
+    pub rest: Hsla,
+    pub hover: Hsla,
+    pub press: Hsla,
+}
+
+impl Fill {
+    /// A wash of `ink` at these opacities.
+    pub fn ink(ink: Hsla, rest: f32, hover: f32, press: f32) -> Self {
+        Self { rest: ink.opacity(rest), hover: ink.opacity(hover), press: ink.opacity(press) }
+    }
+
+    /// A wash of the text colour at these opacities.
+    pub fn wash(rest: f32, hover: f32, press: f32) -> Self {
+        Self::ink(c(TEXT), rest, hover, press)
+    }
+
+    /// Clear until hovered (most icon buttons).
+    pub fn clear() -> Self {
+        Self::wash(0.0, 0.1, 0.16)
+    }
+
+    /// A soft tonal circle.
+    pub fn tonal() -> Self {
+        Self::wash(0.08, 0.14, 0.2)
+    }
+
+    /// Clear until hovered, in the surface colours (dialogs' and panels' close buttons).
+    pub fn quiet() -> Self {
+        Self { rest: c(PANEL).opacity(0.0), hover: c(HOVER), press: c(HIGHEST) }
+    }
+
+    /// The accent (a toggled or primary button).
+    pub fn accent() -> Self {
+        Self { rest: c(ACCENT), hover: c(ACCENT_HOVER), press: c(ACCENT_PRESS) }
+    }
+}
+
+/// A round icon button's look: `size` across, the glyph `glyph` px, its [`Fill`] and the
+/// glyph's colour at rest and hovered (by default dim, brightening to the text colour).
+#[derive(Clone, Copy)]
+pub struct Round {
+    pub size: f32,
+    pub glyph: f32,
+    pub fill: Fill,
+    pub fg: (Hsla, Hsla),
+}
+
+impl Round {
+    /// Clear until hovered, the glyph dim until hovered.
+    pub fn new(size: f32, glyph: f32) -> Self {
+        Self { size, glyph, fill: Fill::clear(), fg: (c(DIM), c(TEXT)) }
+    }
+
+    pub fn fill(self, fill: Fill) -> Self {
+        Self { fill, ..self }
+    }
+
+    /// One glyph colour, hovered or not.
+    pub fn fg(self, fg: Hsla) -> Self {
+        Self { fg: (fg, fg), ..self }
+    }
+
+    /// The glyph's colour at rest and hovered.
+    pub fn fg_hover(self, rest: Hsla, hover: Hsla) -> Self {
+        Self { fg: (rest, hover), ..self }
+    }
+
+    /// When `on`, the accent fill with the glyph on it (a toggled button).
+    pub fn on(self, on: bool) -> Self {
+        if on { self.fill(Fill::accent()).fg(c(ON_ACCENT)) } else { self }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// Raised fill (noxx `.btn`).
-    Raised,
     /// The one near-white accent.
     Accent,
     Danger,
@@ -447,7 +470,6 @@ impl NoxxApp {
     ) -> Stateful<Div> {
         let key: SharedString = key.into();
         let (rest, hover, press, fg) = match kind {
-            Kind::Raised => (c(RAISED), c(HOVER), c(HIGHEST), c(TEXT)),
             Kind::Accent => (c(ACCENT), c(ACCENT_HOVER), c(ACCENT_PRESS), c(ON_ACCENT)),
             Kind::Danger => (c(DANGER), crate::theme::blend(DANGER, TEXT, 0.12), crate::theme::blend(DANGER, 0x000000, 0.1), c(ON_ACCENT)),
             Kind::Quiet => (c(PANEL).opacity(0.0), c(HOVER), c(HIGHEST), c(DIM)),
@@ -487,39 +509,24 @@ impl NoxxApp {
         b
     }
 
-    /// A round icon button (playbar controls, row actions): no fill until
-    /// hovered, `on` = accent fill.
-    pub fn icon_btn(
-        &mut self,
-        key: impl Into<SharedString>,
-        glyph: IconName,
-        size: f32,
-        glyph_size: f32,
-        on: bool,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let key: SharedString = key.into();
-        let hovered = self.is_hover(&key);
-        let (rest, hover, press) = if on {
-            (c(ACCENT), c(ACCENT_HOVER), c(ACCENT_PRESS))
-        } else {
-            (c(PANEL).opacity(0.0), c(HOVER), c(HIGHEST))
-        };
-        let fg = if on {
-            c(ON_ACCENT)
-        } else if hovered {
-            c(TEXT)
-        } else {
-            c(DIM)
-        };
-        self.surface(key, rest, hover, press, size / 2.0, cx)
-            .size(px(size))
+    /// A centred round surface `r.size` across in `r`'s fill (see [`Self::round_btn`]),
+    /// for a face other than a plain glyph (a heart, an avatar).
+    pub fn round_surface(&mut self, key: impl Into<SharedString>, r: Round, cx: &mut Context<Self>) -> Stateful<Div> {
+        let f = r.fill;
+        self.surface(key, f.rest, f.hover, f.press, r.size / 2.0, cx)
+            .size(px(r.size))
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .child(icon(glyph, glyph_size, fg))
+    }
+
+    /// A round icon button: every round glyph button in the app, its look a [`Round`].
+    pub fn round_btn(&mut self, key: impl Into<SharedString>, glyph: IconName, r: Round, cx: &mut Context<Self>) -> Stateful<Div> {
+        let key: SharedString = key.into();
+        let fg = if self.is_hover(&key) { r.fg.1 } else { r.fg.0 };
+        self.round_surface(key, r, cx).child(icon(glyph, r.glyph, fg))
     }
 
     /// The sliding selection pill of a group (see [`motion::pill`]): put it as
@@ -536,6 +543,67 @@ impl NoxxApp {
     pub fn pill_probe(&mut self, group: &str, key: &str) -> AnyElement {
         let cell = self.cell(&pill_cell(group, key));
         probe(&cell).into_any_element()
+    }
+
+    /// noxx's chips: pills, the filled accent pill sliding to the picked one. They wrap
+    /// onto more lines, or (`wrap` false) stay on one, for an [`hscroll`] row. `small`:
+    /// 32 px tall (a list's filters) instead of 34 (tabs).
+    #[allow(clippy::too_many_arguments)]
+    pub fn chips<T: Copy + PartialEq + 'static>(
+        &mut self,
+        key: &str,
+        options: &[(T, String)],
+        current: T,
+        on_pick: impl Fn(&mut Self, T, &mut Context<Self>) + Clone + 'static,
+        wrap: bool,
+        small: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (h, pad, text, gap) = if small { (32.0, 14.0, 13.0, 6.0) } else { (34.0, 16.0, 13.5, 8.0) };
+        let sel = options.iter().position(|(v, _)| *v == current).map(|i| format!("{key}-{i}"));
+        let (thumb, grp) = self.group_pill(&format!("chips:{key}"), sel.as_deref(), c(ACCENT), h / 2.0, motion::Path::Slide, motion::FADE_MS);
+        let mut row = div().relative().flex().when(wrap, |d| d.flex_wrap()).items_center().gap(px(gap)).child(thumb);
+        for (i, (val, label)) in options.iter().enumerate() {
+            let on = *val == current;
+            let k = format!("{key}-{i}");
+            let hovered = self.is_hover(&k);
+            let probe = self.pill_probe(&grp, &k);
+            let val = *val;
+            let pick = on_pick.clone();
+            let clear = c(TEXT).opacity(0.0);
+            row = row.child(
+                self.surface(
+                    k,
+                    if on { clear } else { c(TEXT).opacity(0.07) },
+                    if on { clear } else { c(TEXT).opacity(0.12) },
+                    if on { clear } else { c(TEXT).opacity(0.17) },
+                    h / 2.0,
+                    cx,
+                )
+                .child(probe)
+                .flex_none()
+                .h(px(h))
+                .px(px(pad))
+                .flex()
+                .items_center()
+                .text_size(tx(text))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if on {
+                    c(ON_ACCENT)
+                } else if hovered {
+                    c(TEXT)
+                } else {
+                    c(DIM)
+                })
+                .cursor_pointer()
+                .child(label.clone())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    pick(this, val, cx);
+                    cx.notify();
+                })),
+            );
+        }
+        row.into_any_element()
     }
 
     /// A segmented control as Material chips: a pill track whose filled pill
@@ -732,7 +800,7 @@ impl NoxxApp {
             .when_some(width, |d, w| d.w(px(w)).flex_none())
             .when(width.is_none(), |d| d.w_full())
             .child(probe(&cell))
-            .child(touch_slider(k.clone(), move |_, _| Some(drag(value)), cx))
+            .child(super::touch::touch_slider(k.clone(), move |_, _| Some(drag(value)), cx))
             .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                 if *h {
                     this.hover = Some(k_hover.clone());
@@ -860,7 +928,7 @@ impl NoxxApp {
             .justify_center()
             .cursor_pointer()
             .child(probe(&cell))
-            .child(touch_slider(k.clone(), move |_, _| Some(drag(value)), cx))
+            .child(super::touch::touch_slider(k.clone(), move |_, _| Some(drag(value)), cx))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {

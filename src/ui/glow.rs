@@ -14,7 +14,7 @@
 //! `see_through`, alpha = Card opacity) whenever something is behind them.
 
 use super::{Layout, NoxxApp};
-use crate::model::{Fit, NoxxLayout, Prefs, ThemeMode};
+use crate::model::{NoxxLayout, Prefs, ThemeMode};
 use crate::theme::*;
 #[allow(unused_imports)]
 use crate::theme::{px, rx, tx};
@@ -327,48 +327,6 @@ pub fn crop_fill(bytes: &[u8], iw: u32, ih: u32, [lx, ly, lw, lh]: [f32; 4], [x,
         out.extend_from_slice(&bytes[a..a + (cw * 4) as usize]);
     }
     Some((cw, y1 - y0, out))
-}
-
-/// The single background source the Background control picks (W1's settings): the
-/// prefs behind it are `cover_bg` (album glow), `mesh` (+ `mesh_brightness`) and
-/// `bg_media` (image); Background › Blur (`bg_blur`) applies to whichever is active.
-#[allow(dead_code)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BgSource {
-    None,
-    AlbumGlow,
-    Mesh,
-    Image,
-}
-
-/// The source the prefs show (the image wins, then the album glow, then the mesh, as
-/// [`backdrop`] layers them).
-#[allow(dead_code)]
-pub fn bg_source(p: &Prefs) -> BgSource {
-    if p.bg_media.is_some() {
-        BgSource::Image
-    } else if p.cover_bg {
-        BgSource::AlbumGlow
-    } else if p.mesh && p.mesh_brightness > 0.0 {
-        BgSource::Mesh
-    } else {
-        BgSource::None
-    }
-}
-
-/// Switch the prefs to one source. Image keeps (or waits for) `bg_media`; the caller
-/// opens the picker when none is set. The mesh comes back at full brightness if it
-/// was at 0.
-#[allow(dead_code)]
-pub fn set_bg_source(p: &mut Prefs, s: BgSource) {
-    p.cover_bg = s == BgSource::AlbumGlow;
-    p.mesh = s == BgSource::Mesh;
-    if s == BgSource::Mesh && p.mesh_brightness <= 0.0 {
-        p.mesh_brightness = 100.0;
-    }
-    if s != BgSource::Image {
-        p.bg_media = None;
-    }
 }
 
 fn to_bgra(img: &image::RgbaImage, bright: f32, sat: f32) -> Px {
@@ -868,15 +826,6 @@ pub fn full_layout(p: &Prefs) -> bool {
     p.noxx_layout == NoxxLayout::Full
 }
 
-#[allow(dead_code)]
-pub fn object_fit(f: Fit) -> ObjectFit {
-    match f {
-        Fit::Fit => ObjectFit::Contain,
-        Fit::Zoom => ObjectFit::Cover,
-        Fit::Stretch => ObjectFit::Fill,
-    }
-}
-
 impl NoxxApp {
     /// Start baking the playing cover (and the background image) when they change.
     pub(super) fn sync_glow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1195,7 +1144,7 @@ impl NoxxApp {
                         .h(px(*h))
                         .rounded(rx(card_radius(i, cards.len(), rail_card)))
                         .overflow_hidden()
-                        .child(img(m.clone()).absolute().left(px(mx - x)).top(px(my - y)).w(px(mw)).h(px(mh)).object_fit(ObjectFit::Fill))
+                        .child(div().absolute().left(px(mx - x)).top(px(my - y)).w(px(mw)).h(px(mh)).child(super::widgets::stretched_image(m.clone(), ObjectFit::Fill, gpui_kit::px(0.0))))
                         .into_any_element(),
                 );
             }
@@ -1311,7 +1260,7 @@ impl NoxxApp {
                     .top(px(y))
                     .w(px(w))
                     .h(px(h))
-                    .child(img(m).size_full().object_fit(ObjectFit::Fill))
+                    .child(super::widgets::stretched_image(m, ObjectFit::Fill, gpui_kit::px(0.0)))
             };
             let seq = self.glow.mesh_seq;
             if let Some(m) = self.glow.mesh_prev.clone() {
@@ -1344,7 +1293,7 @@ impl NoxxApp {
                     .top(px(-(h - lay.vh) / 2.0))
                     .w(px(w))
                     .h(px(h))
-                    .child(img(g).size_full().object_fit(ObjectFit::Fill))
+                    .child(super::widgets::stretched_image(g, ObjectFit::Fill, gpui_kit::px(0.0)))
             };
             if let Some(g) = self.glow.prev.clone() {
                 out.push(full(
@@ -1509,7 +1458,7 @@ impl NoxxApp {
             .rounded(rx(10.0))
             .bg(c(GROUND))
             .child(super::widgets::probe(&cell))
-            .children(preview.map(|m| img(m).absolute().top_0().left_0().size_full().rounded(rx(10.0)).object_fit(ObjectFit::Fill)))
+            .children(preview.map(|m| super::widgets::stretched_image(m, ObjectFit::Fill, rx(10.0))))
             .child(dot(1, cfg.p1.x, cfg.p1.y, cx))
             .child(dot(2, cfg.p2.x, cfg.p2.y, cx))
             .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
@@ -1565,13 +1514,11 @@ mod tests {
 
     // Not `super::*`: that brings in gpui's `test` macro, which shadows `#[test]`.
     use super::{
-        BgSource, Layout, MeshLook, Prefs, Shape, ShapeLook, auto_color, bg_source, crop_fill, saturate_px, set_bg_source, backdrop, bake, bake_frost, bake_shaped, blur_mesh, card_rects, cover_pair,
-        fade_stops, glow_size, mesh_colors, mesh_float, mesh_float_secs, mesh_pixels, object_fit, paint_art, rp_fade,
+        Layout, MeshLook, Prefs, Shape, ShapeLook, auto_color, crop_fill, saturate_px, backdrop, bake, bake_frost, bake_shaped, blur_mesh, card_rects, cover_pair,
+        fade_stops, glow_size, mesh_colors, mesh_float, mesh_float_secs, mesh_pixels, paint_art, rp_fade,
         stacked_blur, stop_alpha, to_bgra, transformed,
     };
-    use crate::model::Fit;
     use crate::theme::{NOW_H, RIGHT_W, TOPBAR_H};
-    use gpui_kit::ObjectFit;
 
     #[test]
     fn crop_cover_cuts_the_card() {
@@ -1707,26 +1654,6 @@ mod tests {
         assert_eq!(g, vec![90, 90, 90, 255]);
         let (_, _, c) = saturate_px((1, 1, vec![50, 100, 200, 255]), 1.2);
         assert!(c[2] > 200 && c[0] < 50);
-    }
-
-    #[test]
-    fn one_background_source_at_a_time() {
-        let mut p = prefs();
-        set_bg_source(&mut p, BgSource::Mesh);
-        assert_eq!(bg_source(&p), BgSource::Mesh);
-        assert!(p.mesh && !p.cover_bg);
-        set_bg_source(&mut p, BgSource::AlbumGlow);
-        assert_eq!(bg_source(&p), BgSource::AlbumGlow);
-        assert!(!p.mesh);
-        p.bg_media = Some("x.png".into());
-        assert_eq!(bg_source(&p), BgSource::Image);
-        set_bg_source(&mut p, BgSource::None);
-        assert_eq!(bg_source(&p), BgSource::None);
-        assert!(p.bg_media.is_none() && !p.cover_bg && !p.mesh);
-        // The mesh comes back visible.
-        let mut q = Prefs { mesh_brightness: 0.0, ..prefs() };
-        set_bg_source(&mut q, BgSource::Mesh);
-        assert_eq!(q.mesh_brightness, 100.0);
     }
 
     #[test]
@@ -1939,12 +1866,5 @@ mod tests {
         // scale(s) translate(t): the shift is scaled too.
         let (x, _, _, _) = transformed(0.0, 0.0, 100.0, 50.0, (2.0, 0.1, 0.0));
         assert_eq!(x, -30.0);
-    }
-
-    #[test]
-    fn banner_fit_maps_to_object_fit() {
-        assert!(matches!(object_fit(Fit::Fit), ObjectFit::Contain));
-        assert!(matches!(object_fit(Fit::Zoom), ObjectFit::Cover));
-        assert!(matches!(object_fit(Fit::Stretch), ObjectFit::Fill));
     }
 }

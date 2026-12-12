@@ -78,7 +78,7 @@ pub fn hide(window: &gpui_kit::Window, cx: &gpui_kit::App) {
 #[cfg(windows)]
 mod win32 {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        IsIconic, IsWindowVisible, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+        IsIconic, IsWindowVisible, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
     };
 
     use super::super::win::hwnd;
@@ -95,12 +95,6 @@ mod win32 {
             SetForegroundWindow(hwnd(h));
         }
     }
-    pub fn minimize(h: isize) {
-        unsafe { ShowWindow(hwnd(h), SW_MINIMIZE) };
-    }
-    pub fn restore(h: isize) {
-        unsafe { ShowWindow(hwnd(h), SW_RESTORE) };
-    }
     pub fn is_visible(h: isize) -> bool {
         unsafe { IsWindowVisible(hwnd(h)) != 0 }
     }
@@ -113,8 +107,6 @@ mod win32 {
 mod win32 {
     pub fn hide_hwnd(_: isize) {}
     pub fn show_and_focus(_: isize) {}
-    pub fn minimize(_: isize) {}
-    pub fn restore(_: isize) {}
     pub fn is_visible(_: isize) -> bool {
         true
     }
@@ -148,7 +140,7 @@ pub fn cursor_in(window: &gpui_kit::Window) -> Option<gpui_kit::Point<gpui_kit::
     window.mouse_position().into()
 }
 
-pub use win32::{hide_hwnd, is_minimized, is_visible, minimize, restore, show_and_focus};
+pub use win32::{hide_hwnd, is_minimized, is_visible, show_and_focus};
 
 /// The mouse pointer on the screen, in physical pixels (Windows; `None` elsewhere).
 #[cfg(windows)]

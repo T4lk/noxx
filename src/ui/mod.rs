@@ -29,12 +29,13 @@ mod search;
 mod shapes;
 pub mod settings;
 mod sound;
+mod touch;
 mod tracks;
 pub mod tray_popup;
 pub mod widgets;
 mod wrapped;
 
-use crate::app_state::{AppEvent, AppState, Load, PageKey, ToastKind};
+use crate::app_state::{AppEvent, AppState, PageKey, ToastKind};
 use crate::assets::INTER_FAMILY;
 use crate::model::*;
 use crate::motion::{self, Fades};
@@ -173,7 +174,6 @@ pub enum Cmd {
     ImportFrom(crate::imports::ImportSource),
     /// "Import into" in the import dialog (None: a new playlist).
     ImportTarget(Option<(String, String)>),
-    SignIn,
     SignOut,
     Search(String),
     ClearRecent,
@@ -253,7 +253,6 @@ pub struct NoxxApp {
     images: Entity<images::Images>,
     look_key: u64,
     lyrics_hold: Option<Instant>,
-    lyrics_seen: Option<String>,
     rebinding: Option<Shortcut>,
     last_frame: Instant,
     /// The last settings tab (the sidebar's Settings reopens it).
@@ -394,7 +393,6 @@ impl NoxxApp {
             images: images::Images::new(cx),
             look_key: 0,
             lyrics_hold: None,
-            lyrics_seen: None,
             rebinding: None,
             last_frame: Instant::now(),
             fx: covers::CoverFx::default(),
@@ -753,7 +751,6 @@ impl NoxxApp {
                 )
             }),
             Cmd::SleepEnd => st.update(cx, |s, cx| s.set_sleep(Some(crate::app_state::Sleep::EndOfTrack), cx)),
-            Cmd::SignIn => st.update(cx, |s, cx| s.sign_in(cx)),
             Cmd::SignOut => st.update(cx, |s, cx| s.sign_out(cx)),
             Cmd::Search(q) => self.run_search(q, window, cx),
             Cmd::ClearRecent => st.update(cx, |s, cx| s.clear_recent_searches(cx)),
@@ -1235,7 +1232,7 @@ pub fn right_width(saved: f32, room: f32) -> f32 {
     w.clamp(RIGHT_MIN_W, RIGHT_MAX_W).min(room.max(RIGHT_MIN_W)).round()
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Layout {
     pub vw: f32,
     pub vh: f32,
@@ -1257,6 +1254,12 @@ impl Layout {
     /// Page side padding (16 compact, 28 otherwise).
     pub fn pad(&self) -> f32 {
         if self.compact { COMPACT_PAD } else { PAGE_PAD }
+    }
+
+    /// How far a page's sideways rows run past its padding: to the screen's edges on a
+    /// phone (see [`widgets::shelf`]).
+    pub fn bleed(&self) -> f32 {
+        if self.compact { self.pad() } else { 0.0 }
     }
 
     /// Inner width of the main panel's content (`pad` each side).
@@ -1295,9 +1298,21 @@ fn start_route() -> Option<Route> {
     })
 }
 
+thread_local! {
+    /// The main window's layout this frame (see [`frame_layout`]).
+    static FRAME_LAYOUT: Cell<Option<Layout>> = const { Cell::new(None) };
+}
+
+/// The main window's [`Layout`] this frame, set at the top of its render: for the parts
+/// built without one passed in (the rows a virtualized list builds later in the frame,
+/// page helpers, overlays). Before the first frame, the desktop defaults.
+pub fn frame_layout() -> Layout {
+    FRAME_LAYOUT.get().unwrap_or_default()
+}
+
 /// Whether a window `vw` logical px wide uses the compact (phone) layout.
 /// `NOXX_COMPACT=1` forces it, for working on it from a desktop.
-pub fn compact_mode(vw: f32) -> bool {
+fn compact_mode(vw: f32) -> bool {
     static FORCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *FORCED.get_or_init(|| std::env::var("NOXX_COMPACT").is_ok_and(|v| v == "1")) || vw < COMPACT_MAX_W
 }
@@ -1325,8 +1340,7 @@ impl Render for NoxxApp {
         self.ambient_begin(window);
         let lay = self.layout(window, cx);
         let lay = if lay.compact { lay } else { self.rail_motion(lay, window, cx) };
-        home::set_page_layout(&lay);
-        tracks::set_compact_rows(lay.compact);
+        FRAME_LAYOUT.set(Some(lay));
         let view = lay;
 
         let main: AnyElement = match self.route.clone() {
@@ -1582,17 +1596,5 @@ impl NoxxApp {
     /// Library state helpers for views.
     pub fn lib<'a>(&self, cx: &'a App) -> Option<&'a LibrarySnapshot> {
         self.state.read(cx).library.ready()
-    }
-
-    pub fn loading_state<T>(l: &Load<T>) -> Option<AnyElement> {
-        match l {
-            Load::Loading => Some(widgets::centered_spinner("page-spin")),
-            Load::Failed(e) => Some(widgets::empty_state(
-                gpui_kit::assets::IconName::TriangleAlert,
-                "Couldn't load this",
-                Some(e.clone()),
-            )),
-            Load::Ready(_) => None,
-        }
     }
 }

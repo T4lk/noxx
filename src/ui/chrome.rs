@@ -2,7 +2,7 @@
 //! account chip, window buttons) and the sidebar.
 
 use super::expressive::{COOKIE_9, COOKIE_12, TILE_R, shape_badge, stagger};
-use super::widgets::{avatar, cover, pop_shadow, probe, tip};
+use super::widgets::{Round, avatar, cover, pop_shadow, probe, tip};
 use super::{Cmd, Item, LibTab, Layout, NoxxApp, Route, SettingsTab, SliderDrag};
 use std::rc::Rc;
 use crate::assets::icon;
@@ -104,18 +104,28 @@ impl NoxxApp {
         (x.max(90.0), w)
     }
 
-    /// A round icon button (Material: a circle that fills on hover).
-    fn round_btn(&mut self, key: impl Into<SharedString>, glyph: IconName, size: f32, glyph_size: f32, cx: &mut Context<Self>) -> Stateful<Div> {
-        let key: SharedString = key.into();
-        let fg = if self.is_hover(&key) { c(TEXT) } else { c(DIM) };
-        self.surface(key, c(TEXT).opacity(0.0), c(TEXT).opacity(0.1), c(TEXT).opacity(0.16), size / 2.0, cx)
-            .size(px(size))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .child(icon(glyph, glyph_size, fg))
+    /// The account button (top bar, phone top bar) at `b` was clicked: "Connect" and
+    /// "Reconnect" both mean sign in again; signed in, the account menu opens `gap` under
+    /// it, right-aligned.
+    pub(super) fn account_tapped(&mut self, b: Bounds<Pixels>, gap: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let a = &self.state.read(cx).account;
+        if !a.signed_in || a.expired {
+            self.open_modal(super::ModalKind::SignIn, window, cx);
+            return;
+        }
+        let name = a.name.clone().unwrap_or_default();
+        let mut items = Vec::new();
+        if !name.trim().is_empty() {
+            items.push(Item::Head(name.into()));
+        }
+        items.extend([
+            Item::act("Your likes", Some(IconName::Heart), Cmd::Go(Route::Library(LibTab::Likes))),
+            Item::act("Your Wrapped", Some(IconName::Sparkles), Cmd::Go(Route::Wrapped)),
+            Item::act("Integrations", Some(IconName::Plug), Cmd::Go(Route::Settings(SettingsTab::Integrations))),
+            Item::Sep,
+            Item::act("Disconnect", Some(IconName::LogOut), Cmd::SignOut),
+        ]);
+        self.open_menu(point(b.right() - gpui_kit::px(220.0), b.bottom() + gpui_kit::px(gap)), items, 220.0, cx);
     }
 
     /// The "noxx" chip at the top left (end-4's distro chip): the mark and the name on
@@ -249,7 +259,7 @@ impl NoxxApp {
                 this.open_menu(point(b.left(), b.bottom() + gpui_kit::px(8.0)), items, 200.0, cx);
             }));
         let clear = (!query_empty).then(|| {
-            self.round_btn("search-clear", IconName::X, 26.0, 13.0, cx)
+            self.round_btn("search-clear", IconName::X, Round::new(26.0, 13.0), cx)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.search.update(cx, |s, cx| s.set_value("", window, cx));
                     this.focus_search(window, cx);
@@ -333,54 +343,21 @@ impl NoxxApp {
                     .child(l)
             }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, window, cx| {
-                let (signed, expired) = {
-                    let a = &this.state.read(cx).account;
-                    (a.signed_in, a.expired)
-                };
-                // "Connect" and "Reconnect" both mean: sign in again.
-                if !signed || expired {
-                    this.open_modal(super::ModalKind::SignIn, window, cx);
-                } else {
-                    let b = acct_cell.get();
-                    let name = this.state.read(cx).account.name.clone().unwrap_or_default();
-                    let mut items = Vec::new();
-                    if !name.trim().is_empty() {
-                        items.push(Item::Head(name.into()));
-                    }
-                    items.extend([
-                        Item::act("Your likes", Some(IconName::Heart), Cmd::Go(Route::Library(LibTab::Likes))),
-                        Item::act("Your Wrapped", Some(IconName::Sparkles), Cmd::Go(Route::Wrapped)),
-                        Item::act(
-                            "Integrations",
-                            Some(IconName::Plug),
-                            Cmd::Go(Route::Settings(SettingsTab::Integrations)),
-                        ),
-                        Item::Sep,
-                        Item::act("Disconnect", Some(IconName::LogOut), Cmd::SignOut),
-                    ]);
-                    this.open_menu(
-                        point(b.right() - gpui_kit::px(220.0), b.bottom() + gpui_kit::px(6.0)),
-                        items,
-                        220.0,
-                        cx,
-                    );
-                }
-            }));
+            .on_click(cx.listener(move |this, _, window, cx| this.account_tapped(acct_cell.get(), 6.0, window, cx)));
 
         // Full layout: back / forward next to the brand chip (look-noxx.js; Minimal hides
         // `.nav-history`).
         let history = super::glow::full_layout(&self.state.read(cx).prefs).then(|| {
             let (can_back, can_fwd) = (!self.back.is_empty(), !self.fwd.is_empty());
             let back = self
-                .round_btn("nav-back", IconName::ChevronLeft, 34.0, 18.0, cx)
+                .round_btn("nav-back", IconName::ChevronLeft, Round::new(34.0, 18.0), cx)
                 .occlude()
                 .when(!can_back, |d| d.opacity(0.4))
                 .tooltip(tip("Back"))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)));
             let fwd = self
-                .round_btn("nav-fwd", IconName::ChevronRight, 34.0, 18.0, cx)
+                .round_btn("nav-fwd", IconName::ChevronRight, Round::new(34.0, 18.0), cx)
                 .occlude()
                 .when(!can_fwd, |d| d.opacity(0.4))
                 .tooltip(tip("Forward"))

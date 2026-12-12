@@ -9,7 +9,7 @@
 
 use super::expressive::{CLOVER_4, CLOVER_8, COOKIE_9, COOKIE_12, FLOWER, SUNNY, TILE_R, shape_badge};
 use super::settings::{Ctl, Ctls};
-use super::widgets::{Kind, probe, tiny};
+use super::widgets::{Fill, Kind, Round, probe, tiny};
 use super::{Cmd, Layout, NoxxApp};
 use crate::app_state::Sleep;
 use crate::assets::icon;
@@ -809,7 +809,7 @@ impl NoxxApp {
         let pill_center = (f32::from(pill.size.width) > 0.0).then(|| f32::from(pill.origin.x) + f32::from(pill.size.width) / 2.0);
         let bar_top = vh - (NOW_H + 12.0) * k;
         // Compact: a full-width sheet up from the bottom edge, below the status bar.
-        let compact = super::compact_mode(vw / k);
+        let compact = super::frame_layout().compact;
         let (inset_top, inset_bottom) = crate::system::insets();
         let (left, top, w, h) = if compact {
             let h = (vh - (inset_top + 24.0) * k).min(640.0 * k).max(0.0);
@@ -868,7 +868,7 @@ impl NoxxApp {
         // ---- header, body, footer
         let (_, title, sub, glyph) = TABS.iter().copied().find(|t| t.0 == tab).unwrap_or(TABS[1]);
         let close = self
-            .icon_btn("sp-close", IconName::X, 36.0, 17.0, false, cx)
+            .round_btn("sp-close", IconName::X, Round::new(36.0, 17.0).fill(Fill::quiet()), cx)
             .tooltip(super::widgets::tip("Close (Esc)"))
             .on_click(cx.listener(|this, _, _, cx| this.close_sound_panel(cx)));
         const SHAPES: [(usize, usize); 6] = [(COOKIE_12, SUNNY), (COOKIE_9, FLOWER), (CLOVER_8, COOKIE_9), (FLOWER, CLOVER_4), (SUNNY, CLOVER_8), (CLOVER_4, COOKIE_12)];

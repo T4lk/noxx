@@ -213,7 +213,7 @@ impl NoxxApp {
 
     pub(super) fn integrations_ctls(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Ctls {
         let it = self.state.read(cx).integrations.clone();
-        let compact = super::compact_mode(f32::from(window.viewport_size().width) / crate::theme::scale());
+        let compact = super::frame_layout().compact;
         let mut m = Ctls::new();
         m.insert("sc", self.soundcloud_ctl(compact, cx));
         {

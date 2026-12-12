@@ -31,8 +31,10 @@ mod system;
 /// Window size until the backend restores the saved one.
 const DEFAULT_W: f32 = 1280.0;
 const DEFAULT_H: f32 = 820.0;
-/// tauri.conf.json `minWidth`/`minHeight`.
+/// tauri.conf.json `minWidth`/`minHeight` (desktop windows; Android's is the screen).
+#[cfg(not(target_os = "android"))]
 const MIN_W: f32 = 900.0;
+#[cfg(not(target_os = "android"))]
 const MIN_H: f32 = 600.0;
 
 /// The GPUI application for this platform. On Android gpui-mobile provides the platform
@@ -180,7 +182,9 @@ pub fn run() {
             window_min_size: Some(if phone { size(px(360.0), px(600.0)) } else { size(px(MIN_W), px(MIN_H)) }),
             window_decorations: Some(WindowDecorations::Client),
             display_id,
-            app_id: Some("noxx".into()),
+            // NOXX_APP_ID: another window class for test runs (screenshots on an offscreen
+            // output), so compositor rules for them never catch the user's own noxx.
+            app_id: Some(std::env::var("NOXX_APP_ID").unwrap_or_else(|_| "noxx".into()).into()),
             ..Default::default()
         };
         // Opening a window is async since gpui-pre 0.3.16 (on Android it waits for the surface):

@@ -2,8 +2,8 @@
 //! Stations, Your artists and Song radio.
 
 use super::expressive::{CLOVER_8, COOKIE_9, COOKIE_12, FLOWER, SOFT_BURST, SUNNY, TILE_R, enter, shape_badge, tile};
-use super::home::{card_w, heading, peek_w, per_row, rise, set_page_layout};
-use super::widgets::{cover, tip};
+use super::home::{card_w, heading, peek_w, per_row, rise};
+use super::widgets::{Fill, Round, cover, load_state, shelf, tip};
 use super::{Cmd, Layout, NoxxApp};
 use crate::app_state::Load;
 use crate::assets::icon;
@@ -15,17 +15,6 @@ use crate::theme::{px, rx, tx};
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-
-/// Scale and opacity of a coverflow card `d` steps from the focused one (the steps
-/// `covers::flow_at` eases between).
-#[cfg(test)]
-pub fn flow_look(d: usize) -> (f32, f32) {
-    match d {
-        0 => (1.0, 1.0),
-        1 | 2 => (0.72, 0.6),
-        _ => (0.5, 0.0),
-    }
-}
 
 /// My Wave card size: discover.css:50 `--wave-card: clamp(170px, 26vh, 290px)`.
 pub fn wave_card_size(vh: f32) -> f32 {
@@ -51,23 +40,18 @@ pub fn wave_look(d: f32) -> (f32, f32, f32) {
 
 impl NoxxApp {
     pub(super) fn discover_view(&mut self, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        set_page_layout(&lay);
         let st = self.state.read(cx);
         // Compact: the top bar already says "Discover", so only the kicker.
         let compact = lay.compact;
         let title = move || {
             let kicker = "Fresh picks, stations and radio";
-            let head = if compact { div().text_size(tx(14.0)).text_color(c(DIM)).child(kicker) } else { heading(kicker, "Discover") };
+            let head = if compact { super::home::kicker(kicker) } else { heading(kicker, "Discover") };
             enter(head, "dc-head", 0)
         };
         let feed = match &st.discover {
             Load::Ready(d) => d.clone(),
-            Load::Failed(e) => {
-                let el = super::widgets::failed_state(e, cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.load_discover(cx))));
-                return self.page("discover", vec![title(), el]);
-            }
             other => {
-                let el = Self::loading_state(other).unwrap_or_else(|| div().into_any_element());
+                let el = load_state(other.failed(), false, |this, cx| this.state.update(cx, |s, cx| s.load_discover(cx)), cx);
                 return self.page("discover", vec![title(), el]);
             }
         };
@@ -124,17 +108,17 @@ impl NoxxApp {
             out.push(enter(t, "dc-foryou-in", 2));
         } else if !feed.for_you.is_empty() {
             let cards: Vec<AnyElement> = feed.for_you.iter().map(|p| self.playlist_card(p, w, cx)).collect();
-            let body = self.shelf(lay, "dc-foryou", rise("dc-foryou", 3, cards), gap);
+            let body = shelf("dc-foryou", lay.bleed(), rise("dc-foryou", 3, cards), gap);
             out.push(self.home_section("dc-foryou", 2, IconName::Sparkles, (COOKIE_9, SUNNY), "For you", None, body));
         }
         if !feed.stations.is_empty() {
             let cards: Vec<AnyElement> = feed.stations.iter().map(|m| self.mix_card(m, w, cx)).collect();
-            let body = self.shelf(lay, "dc-stations", rise("dc-stations", 4, cards), gap);
+            let body = shelf("dc-stations", lay.bleed(), rise("dc-stations", 4, cards), gap);
             out.push(self.home_section("dc-stations", 3, IconName::Radio, (FLOWER, CLOVER_8), "Stations", None, body));
         }
         if !feed.artists.is_empty() {
             let cards: Vec<AnyElement> = feed.artists.iter().map(|a| self.artist_card(a, artist_w, cx)).collect();
-            let body = self.shelf(lay, "dc-artists", rise("dc-artists", 5, cards), gap);
+            let body = shelf("dc-artists", lay.bleed(), rise("dc-artists", 5, cards), gap);
             out.push(self.home_section("dc-artists", 4, IconName::User, (CLOVER_8, COOKIE_9), "Your artists", None, body));
         }
 
@@ -203,9 +187,7 @@ impl NoxxApp {
             wave_card_size(f32::from(window.viewport_size().height))
         };
         let refresh = self
-            .icon_btn("wave-refresh", IconName::RefreshCw, 42.0, 18.0, false, cx)
-            .rounded(rx(21.0))
-            .bg(c(TEXT).opacity(0.08))
+            .round_btn("wave-refresh", IconName::RefreshCw, Round::new(42.0, 18.0).fill(Fill { rest: c(TEXT).opacity(0.08), ..Fill::quiet() }), cx)
             .tooltip(tip("New songs"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.wave_focus = 0;
@@ -381,9 +363,7 @@ impl NoxxApp {
         // A phone: a roomier tap target.
         let arrow = if lay.compact { 44.0 } else { 40.0 };
         let arrows = |this: &mut Self, key: &str, glyph: IconName, delta: i32, cx: &mut Context<Self>| {
-            this.icon_btn(key.to_string(), glyph, arrow, 18.0, false, cx)
-                .rounded(rx(arrow / 2.0))
-                .bg(c(TEXT).opacity(0.08))
+            this.round_btn(key.to_string(), glyph, Round::new(arrow, 18.0).fill(Fill { rest: c(TEXT).opacity(0.08), ..Fill::quiet() }), cx)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let f = this.wave_focus as i32 + delta;
                     this.wave_drag = 0.0;
@@ -505,8 +485,6 @@ fn wheel_steps(acc: &mut f32, lines: f32, per_notch: Option<f32>) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::flow_look;
-
     #[test]
     fn one_wheel_notch_is_one_card() {
         use super::wheel_steps;
@@ -542,12 +520,5 @@ mod tests {
         assert_eq!(wave_look(3.0), (0.5, 0.0, 1.0));
         let (s, o, b) = wave_look(0.5);
         assert!(s < 1.0 && s > 0.72 && o > 0.6 && b == 0.5);
-    }
-
-    #[test]
-    fn coverflow_fades_with_distance() {
-        assert_eq!(flow_look(0), (1.0, 1.0));
-        assert_eq!(flow_look(2), (0.72, 0.6));
-        assert_eq!(flow_look(3).1, 0.0);
     }
 }

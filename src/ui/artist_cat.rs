@@ -1,6 +1,7 @@
 //! An artist's category pages (Tauri `dc-artist-cat`): every popular song, all
 //! uploads (more load as you scroll), albums, singles, playlists and related artists.
 
+use super::widgets::{Fill, Round};
 use super::expressive::{CLOVER_4, CLOVER_8, COOKIE_9, COOKIE_12, FLOWER, PUFFY_SQUARE, SOFT_BURST, SUNNY, enter, shape_badge};
 use super::home::{card_w, per_row, rise};
 use super::tracks::RowOpts;
@@ -37,30 +38,21 @@ impl NoxxApp {
     pub(super) fn artist_cat_view(&mut self, id: &str, cat: ArtCat, lay: Layout, cx: &mut Context<Self>) -> AnyElement {
         let a = match self.state.read(cx).artists.get(id) {
             Some(Load::Ready(a)) => a.clone(),
-            Some(Load::Failed(e)) => {
+            other => {
                 let aid = id.to_string();
-                return super::widgets::failed_state(
-                    e,
-                    cx.listener(move |this, _, _, cx| {
-                        let aid = aid.clone();
-                        this.state.update(cx, |s, cx| {
-                            s.artists.remove(&aid);
-                            s.ensure_artist(&aid, cx)
-                        })
-                    }),
-                );
+                // Skeleton rows only where the page is a track list.
+                let rows = lay.compact && matches!(cat, ArtCat::Popular | ArtCat::Tracks);
+                return Self::detail_loading(other.and_then(Load::failed), rows, lay.pad(), move |this, cx| {
+                    let aid = aid.clone();
+                    this.state.update(cx, |s, cx| {
+                        s.artists.remove(&aid);
+                        s.ensure_artist(&aid, cx)
+                    })
+                }, cx);
             }
-            _ if lay.compact && matches!(cat, ArtCat::Popular | ArtCat::Tracks) => {
-                super::tracks::set_compact_rows(true);
-                return div().size_full().px(px(lay.pad())).pt(px(16.0)).child(super::widgets::skeleton_rows(8)).into_any_element();
-            }
-            _ => return super::widgets::centered_spinner("artist-cat-spin"),
         };
-        super::tracks::set_compact_rows(lay.compact);
         let back = self
-            .icon_btn("ac-back", IconName::ChevronLeft, 42.0, 20.0, false, cx)
-            .rounded(rx(21.0))
-            .bg(c(TEXT).opacity(0.08))
+            .round_btn("ac-back", IconName::ChevronLeft, Round::new(42.0, 20.0).fill(Fill { rest: c(TEXT).opacity(0.08), ..Fill::quiet() }), cx)
             .tooltip(super::widgets::tip("Back to artist"))
             .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)));
         let name = a.artist.name.clone();
@@ -110,11 +102,9 @@ impl NoxxApp {
         // A phone's top bar has the back button already.
         let compact = lay.compact;
         // A swipe on the head scrolls what is under it.
-        let forward: Box<dyn Fn(&ScrollEvent, &mut Window, &mut App)> =
-            if tracks_src.is_some() { Box::new(self.scroll_list_from_header(cx)) } else { Box::new(self.scroll_page_from_header(cx)) };
         let head = div()
             .flex_none()
-            .on_scroll(move |ev, w, cx| forward(ev, w, cx))
+            .on_scroll(self.scroll_from_header(tracks_src.is_some(), cx))
             .px(px(lay.pad()))
             .pt(px(if compact { 16.0 } else { 24.0 }))
             .pb(px(12.0))
@@ -197,7 +187,7 @@ impl NoxxApp {
             .flex()
             .flex_col()
             .child(head)
-            .child(div().flex_1().min_h_0().child(self.lay_page(lay, "artist-cat", vec![body])))
+            .child(div().flex_1().min_h_0().child(self.page("artist-cat", vec![body])))
             .into_any_element()
     }
 
