@@ -131,7 +131,9 @@ pub enum RowStatus {
     Pending,
     Found { title: String, artist: String, source: Source },
     NotFound,
-    /// Every search failed (network, rate limit).
+    /// Searched, nothing was the same song: why (the closest result that was refused).
+    Missed(String),
+    /// A search failed (network, rate limit) and nothing was found, even on a retry.
     Failed(String),
     /// Not searched: can't be imported, or the import stopped first.
     Skipped(String),
@@ -144,7 +146,7 @@ impl RowStatus {
         matches!(self, RowStatus::Found { .. })
     }
     pub fn is_missing(&self) -> bool {
-        matches!(self, RowStatus::NotFound | RowStatus::Failed(_))
+        matches!(self, RowStatus::NotFound | RowStatus::Missed(_) | RowStatus::Failed(_))
     }
     pub fn is_skipped(&self) -> bool {
         matches!(self, RowStatus::Skipped(_) | RowStatus::Duplicate)
@@ -171,6 +173,10 @@ pub struct ImportResult {
     pub common_error: String,
     pub duplicates: Vec<usize>,
     pub cancelled: bool,
+    /// Rows matched, by index (settles rows whose progress event never came).
+    pub found: Vec<(usize, RowStatus)>,
+    /// Rows not imported, by index, with the reason (`Missed` / `Failed`).
+    pub missed: Vec<(usize, RowStatus)>,
 }
 
 #[derive(Clone, Debug)]
@@ -387,6 +393,12 @@ impl AppState {
             Ok(r) => r,
             Err(e) => {
                 let msg = format!("{e:#}");
+                // Nothing of this list was saved: no row may look found or still pending.
+                for r in &mut j.rows {
+                    if matches!(r.status, RowStatus::Pending | RowStatus::Found { .. }) {
+                        r.status = RowStatus::Failed(msg.clone());
+                    }
+                }
                 j.errors.push(msg.clone());
                 if j.finished.is_empty() && j.queue.is_empty() {
                     j.phase = ImportPhase::Failed(msg);
@@ -407,17 +419,7 @@ impl AppState {
             cx.notify();
             return;
         }
-        for &i in &res.duplicates {
-            if let Some(r) = j.rows.get_mut(i) {
-                r.status = RowStatus::Duplicate;
-            }
-        }
-        // Anything the events missed (a lagging channel) is settled by the result.
-        for r in &mut j.rows {
-            if r.status == RowStatus::Pending {
-                r.status = RowStatus::NotFound;
-            }
-        }
+        settle_rows(&mut j.rows, &res);
         let p = j.preview.clone().unwrap_or_default();
         j.finished.push(ImportDone {
             name: if res.name.is_empty() { p.name.clone() } else { res.name.clone() },
@@ -535,6 +537,27 @@ impl AppState {
     }
 }
 
+/// Sets every searched row from the backend's final answer: found, duplicate, or not imported
+/// with its reason. Progress events can be dropped or arrive late; the result can't, so no
+/// song is left looking imported (or pending) when it wasn't.
+fn settle_rows(rows: &mut [ImportRow], res: &ImportResult) {
+    for (i, st) in res.found.iter().chain(&res.missed) {
+        if let Some(r) = rows.get_mut(*i) {
+            r.status = st.clone();
+        }
+    }
+    for &i in &res.duplicates {
+        if let Some(r) = rows.get_mut(i) {
+            r.status = RowStatus::Duplicate;
+        }
+    }
+    for r in rows.iter_mut() {
+        if r.status == RowStatus::Pending {
+            r.status = RowStatus::NotFound;
+        }
+    }
+}
+
 fn now_ms() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -604,5 +627,30 @@ mod tests {
         j.phase = ImportPhase::Done;
         assert_eq!(j.summary(), "Imported 2 of 4 songs. 1 not found, 1 skipped.");
         assert_eq!(j.first_playlist().as_deref(), Some("p1"));
+    }
+
+    #[test]
+    fn the_result_settles_every_row_with_its_reason() {
+        let row = |st: RowStatus| ImportRow { track: ImportTrack::default(), status: st };
+        // Row 1's "found" event was dropped; row 2 got a stale "not found"; row 4 is a skipped entry.
+        let mut rows = vec![
+            row(RowStatus::Found { title: "a".into(), artist: "x".into(), source: Source::YouTubeMusic }),
+            row(RowStatus::Pending),
+            row(RowStatus::NotFound),
+            row(RowStatus::Pending),
+            row(RowStatus::Skipped("Podcast episode".into())),
+        ];
+        let found = RowStatus::Found { title: "b".into(), artist: "y".into(), source: Source::SoundCloud };
+        let res = ImportResult {
+            found: vec![(0, rows[0].status.clone()), (1, found.clone())],
+            missed: vec![(2, RowStatus::Missed("Only found other versions (live)".into())), (3, RowStatus::Failed("Search failed: HTTP 429".into()))],
+            ..Default::default()
+        };
+        settle_rows(&mut rows, &res);
+        assert_eq!(rows[1].status, found);
+        assert_eq!(rows[2].status, RowStatus::Missed("Only found other versions (live)".into()));
+        assert!(rows[3].status.is_missing());
+        assert_eq!(rows[4].status, RowStatus::Skipped("Podcast episode".into()));
+        assert!(rows.iter().all(|r| r.status != RowStatus::Pending));
     }
 }

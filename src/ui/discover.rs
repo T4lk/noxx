@@ -62,6 +62,10 @@ impl NoxxApp {
         };
         let feed = match &st.discover {
             Load::Ready(d) => d.clone(),
+            Load::Failed(e) => {
+                let el = super::widgets::failed_state(e, cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.load_discover(cx))));
+                return self.page("discover", vec![title(), el]);
+            }
             other => {
                 let el = Self::loading_state(other).unwrap_or_else(|| div().into_any_element());
                 return self.page("discover", vec![title(), el]);
@@ -85,11 +89,23 @@ impl NoxxApp {
             let btn = self
                 .pill("dc-connect", Some(IconName::Cloud), "Connect SoundCloud", true, 42.0, cx)
                 .on_click(cx.listener(|this, _, w, cx| this.open_modal(super::ModalKind::SignIn, w, cx)));
-            let t = tile(
-                shape_badge("dc-foryou-b", COOKIE_9, SUNNY, 48.0, c(ACCENT), IconName::Sparkles, c(ON_ACCENT), 20.0),
-                "For you",
-                "Mixes and stations SoundCloud makes for you".into(),
-                div()
+            // `tile` without its subtitle: signed out, the body says it all.
+            let t = div()
+                .p(px(20.0))
+                .rounded(rx(TILE_R))
+                .bg(c(RAISED))
+                .flex()
+                .flex_col()
+                .gap(px(18.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(14.0))
+                        .child(shape_badge("dc-foryou-b", COOKIE_9, SUNNY, 48.0, c(ACCENT), IconName::Sparkles, c(ON_ACCENT), 20.0))
+                        .child(div().text_size(tx(18.0)).text_color(c(TEXT)).child("For you")),
+                )
+                .child(div()
                     .flex()
                     .flex_wrap()
                     .items_center()
@@ -103,9 +119,8 @@ impl NoxxApp {
                             .text_color(c(DIM))
                             .child("Connect SoundCloud to see the mixes and stations it makes for you."),
                     )
-                    .child(btn)
-                    .into_any_element(),
-            );
+                    .child(btn),
+                );
             out.push(enter(t, "dc-foryou-in", 2));
         } else if !feed.for_you.is_empty() {
             let cards: Vec<AnyElement> = feed.for_you.iter().map(|p| self.playlist_card(p, w, cx)).collect();

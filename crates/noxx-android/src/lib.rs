@@ -32,6 +32,10 @@ fn android_main(app: android_activity::AndroidApp) {
     // Links open in the browser through an Intent; sign-ins use an in-app WebView.
     noxx::platform::set_url_opener(Box::new(|url| gpui_mobile::android::jni::open_url(url)));
     noxx::platform::set_web_login(Box::new(weblogin::sign_in));
+    // Lock screen / notification player and the playback service (dev.noxx.NoxxMedia).
+    noxx::android_media::set_sink(Box::new(media::update));
+    // Back on the first page: to the background, playing on (finishing would end the process).
+    noxx::set_back_to_background(Box::new(to_background));
     noxx::run();
     log::info!("android_main: noxx returned");
 
@@ -211,7 +215,8 @@ mod insets {
 
 /// noxx's in-app sign-in page: `dev.noxx.NoxxWebLogin` (android/app/src/main/java) shows a
 /// full-screen WebView over the app and watches its cookie jar; this side starts it and polls
-/// until the wanted cookie is set, the user backs out, or it times out.
+/// until the wanted cookie is set, the page goes to a hand-off host, the user backs out, or it
+/// times out.
 #[cfg(target_os = "android")]
 mod weblogin {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -220,7 +225,7 @@ mod weblogin {
     use gpui_mobile::android::jni::{activity, find_app_class, get_string, with_env};
     use jni::objects::JValue;
     use jni::{jni_sig, jni_str};
-    use noxx::platform::{WebLogin, WebLoginRequest};
+    use noxx::platform::{WebLogin, WebLoginEnd, WebLoginRequest};
 
     const CLASS: &str = "dev.noxx.NoxxWebLogin";
     const POLL: Duration = Duration::from_millis(400);
@@ -228,17 +233,19 @@ mod weblogin {
 
     static BUSY: AtomicBool = AtomicBool::new(false);
 
-    /// Blocks until signed in (the page's cookies for `req.cookie_url`), closed, or timed out.
-    pub fn sign_in(req: &WebLoginRequest) -> Result<WebLogin, String> {
+    /// Blocks until signed in (the page's cookies for `req.cookie_urls`), handed off, closed,
+    /// or timed out.
+    pub fn sign_in(req: &WebLoginRequest) -> Result<WebLogin, WebLoginEnd> {
         if BUSY.swap(true, Ordering::SeqCst) {
-            return Err("Another sign-in is already open. Finish or close it first.".into());
+            return Err(WebLoginEnd::Failed("Another sign-in is already open. Finish or close it first.".into()));
         }
         let r = run(req);
         BUSY.store(false, Ordering::SeqCst);
         r
     }
 
-    fn run(req: &WebLoginRequest) -> Result<WebLogin, String> {
+    fn run(req: &WebLoginRequest) -> Result<WebLogin, WebLoginEnd> {
+        let failed = |e: String| WebLoginEnd::Failed(e);
         let user_agent = with_env(|env| {
             let act = activity(env)?;
             let cls = find_app_class(env, CLASS)?;
@@ -246,35 +253,45 @@ mod weblogin {
                 .call_static_method(
                     &cls,
                     jni_str!("userAgent"),
-                    jni_sig!("(Landroid/app/Activity;)Ljava/lang/String;"),
-                    &[JValue::Object(&act)],
+                    jni_sig!("(Landroid/app/Activity;Z)Ljava/lang/String;"),
+                    &[JValue::Object(&act), JValue::Bool(req.desktop)],
                 )
                 .and_then(|v| v.l())
                 .map_err(|e| clear(env, e))?;
-            let ua = get_string(env, &ua);
+            let ua_s = get_string(env, &ua);
             let url = env.new_string(req.url).map_err(|e| e.to_string())?;
-            let cookie_url = env.new_string(req.cookie_url).map_err(|e| e.to_string())?;
+            let cookie_urls = env.new_string(req.cookie_urls.join(",")).map_err(|e| e.to_string())?;
             let cookie = env.new_string(req.cookie).map_err(|e| e.to_string())?;
+            let hand_off = env.new_string(req.hand_off.join(",")).map_err(|e| e.to_string())?;
             env.call_static_method(
                 &cls,
                 jni_str!("start"),
-                jni_sig!("(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
-                &[JValue::Object(&act), JValue::Object(&url), JValue::Object(&cookie_url), JValue::Object(&cookie)],
+                jni_sig!(
+                    "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"
+                ),
+                &[
+                    JValue::Object(&act),
+                    JValue::Object(&url),
+                    JValue::Object(&cookie_urls),
+                    JValue::Object(&cookie),
+                    JValue::Object(&ua),
+                    JValue::Object(&hand_off),
+                ],
             )
             .map_err(|e| clear(env, e))?;
-            Ok(ua)
+            Ok(ua_s)
         })
         .map_err(|e| {
             log::warn!("in-app sign-in: can't open the page: {e}");
-            format!("Couldn't open the sign-in page: {e}")
+            failed(format!("Couldn't open the sign-in page: {e}"))
         })?;
 
         let end = Instant::now() + LIFETIME;
         loop {
             std::thread::sleep(POLL);
-            // `isOpen` before `result`: the page sets the result before it closes, so a closed
-            // page with no result means the user backed out.
-            let (cookies, open) = with_env(|env| {
+            // `isOpen` before the outcomes: the page sets its outcome before it closes, so a
+            // closed page with neither means the user backed out.
+            let (open, cookies, handed_off) = with_env(|env| {
                 let cls = find_app_class(env, CLASS)?;
                 let open = env
                     .call_static_method(&cls, jni_str!("isOpen"), jni_sig!("()Z"), &[])
@@ -284,14 +301,24 @@ mod weblogin {
                     .call_static_method(&cls, jni_str!("result"), jni_sig!("()Ljava/lang/String;"), &[])
                     .and_then(|v| v.l())
                     .map_err(|e| clear(env, e))?;
-                Ok((get_string(env, &res), open))
-            })?;
+                let res = get_string(env, &res);
+                let off = env
+                    .call_static_method(&cls, jni_str!("handedOff"), jni_sig!("()Ljava/lang/String;"), &[])
+                    .and_then(|v| v.l())
+                    .map_err(|e| clear(env, e))?;
+                Ok((open, res, get_string(env, &off)))
+            })
+            .map_err(failed)?;
             if !cookies.is_empty() {
                 log::info!("in-app sign-in: signed in");
                 return Ok(WebLogin { cookies, user_agent });
             }
+            if !handed_off.is_empty() {
+                log::info!("in-app sign-in: {handed_off} continues in the browser");
+                return Err(WebLoginEnd::HandOff(handed_off));
+            }
             if !open {
-                return Err("Sign-in cancelled.".into());
+                return Err(failed("Sign-in cancelled.".into()));
             }
             if Instant::now() >= end {
                 let _ = with_env(|env| {
@@ -306,7 +333,7 @@ mod weblogin {
                     .map(drop)
                     .map_err(|e| clear(env, e))
                 });
-                return Err("Sign-in timed out. Start it again from noxx.".into());
+                return Err(failed("Sign-in timed out. Start it again from noxx.".into()));
             }
         }
     }
@@ -317,5 +344,179 @@ mod weblogin {
             env.exception_clear();
         }
         e.to_string()
+    }
+}
+
+/// The system media player: `dev.noxx.NoxxMedia` (android/app/src/main/java) runs the
+/// MediaSession, its notification, audio focus and the mediaPlayback foreground service. noxx
+/// sends it the track and playback state through [`update`] (on noxx's "noxx-media" thread);
+/// its buttons come back through `nativeAction` as the same media actions the desktop's
+/// media keys produce.
+#[cfg(target_os = "android")]
+mod media {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use gpui_mobile::android::jni::{activity, find_app_class, with_env};
+    use jni::objects::{JObject, JValue};
+    use jni::{jni_sig, jni_str};
+    use noxx::android_media::{MediaAction, PlaybackState, Update};
+
+    const CLASS: &str = "dev.noxx.NoxxMedia";
+    static INIT: AtomicBool = AtomicBool::new(false);
+
+    struct Error(String);
+    impl From<jni::errors::Error> for Error {
+        fn from(e: jni::errors::Error) -> Self {
+            Error(e.to_string())
+        }
+    }
+    impl From<String> for Error {
+        fn from(e: String) -> Self {
+            Error(e)
+        }
+    }
+
+    pub fn update(u: Update) {
+        let what = match &u {
+            Update::NowPlaying(_) => "metadata",
+            Update::Playback(_) => "playback",
+            Update::Flags { .. } => "flags",
+            Update::Enabled(_) => "enabled",
+            Update::Shutdown => "release",
+        };
+        let res = with_env(|env| {
+            let r = env.with_local_frame(16, |env| -> Result<(), Error> { call(env, &u) });
+            if env.exception_check() {
+                env.exception_clear();
+            }
+            r.map_err(|e| e.0)
+        });
+        if let Err(e) = res {
+            log::warn!("media session ({what}): {e}");
+        }
+    }
+
+    fn call(env: &mut jni::Env, u: &Update) -> Result<(), Error> {
+        let cls = find_app_class(env, CLASS)?;
+        if !INIT.swap(true, Ordering::SeqCst) {
+            let act = activity(env)?;
+            env.call_static_method(
+                &cls,
+                jni_str!("init"),
+                jni_sig!("(Landroid/app/Activity;)V"),
+                &[JValue::Object(&act)],
+            )?;
+        }
+        match u {
+            Update::NowPlaying(np) => {
+                let title = env.new_string(&np.title)?;
+                let artist = env.new_string(&np.artist)?;
+                let album = env.new_string(np.album.as_deref().unwrap_or(""))?;
+                let cover: JObject = match np.cover.as_deref() {
+                    Some(c) => env.new_string(c)?.into(),
+                    None => JObject::null(),
+                };
+                let dur = np.duration.map_or(-1, |d| d.as_millis() as i64);
+                env.call_static_method(
+                    &cls,
+                    jni_str!("setMetadata"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;J)V"),
+                    &[
+                        JValue::Object(&title),
+                        JValue::Object(&artist),
+                        JValue::Object(&album),
+                        JValue::Object(&cover),
+                        JValue::Long(dur),
+                    ],
+                )?;
+            }
+            Update::Playback(p) => {
+                let (state, pos) = match *p {
+                    PlaybackState::Stopped => (0, None),
+                    PlaybackState::Paused { position } => (1, position),
+                    PlaybackState::Playing { position } => (2, position),
+                };
+                let pos = pos.map_or(-1, |d| d.as_millis() as i64);
+                env.call_static_method(
+                    &cls,
+                    jni_str!("setPlayback"),
+                    jni_sig!("(IJ)V"),
+                    &[JValue::Int(state), JValue::Long(pos)],
+                )?;
+            }
+            Update::Flags { liked, shuffle } => {
+                env.call_static_method(
+                    &cls,
+                    jni_str!("setFlags"),
+                    jni_sig!("(ZZ)V"),
+                    &[JValue::Bool(*liked), JValue::Bool(*shuffle)],
+                )?;
+            }
+            Update::Enabled(on) => {
+                env.call_static_method(
+                    &cls,
+                    jni_str!("setEnabled"),
+                    jni_sig!("(Z)V"),
+                    &[JValue::Bool(*on)],
+                )?;
+            }
+            Update::Shutdown => {
+                env.call_static_method(&cls, jni_str!("release"), jni_sig!("()V"), &[])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `NoxxMedia.nativeAction(int, long)`: a session / notification button, audio focus or
+    /// headphones unplugged. Codes as in NoxxMedia.ACT_*.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_noxx_NoxxMedia_nativeAction(
+        _env: *mut std::ffi::c_void,
+        _class: *mut std::ffi::c_void,
+        code: jni::sys::jint,
+        arg: jni::sys::jlong,
+    ) {
+        let action = match code {
+            0 => MediaAction::Play,
+            1 => MediaAction::Pause,
+            2 => MediaAction::Toggle,
+            3 => MediaAction::Next,
+            4 => MediaAction::Previous,
+            5 => MediaAction::Stop,
+            6 => MediaAction::SetPosition(Duration::from_millis(arg.max(0) as u64)),
+            7 => MediaAction::Seek { forward: true },
+            8 => MediaAction::Seek { forward: false },
+            9 => MediaAction::ShowNowPlaying,
+            10 => MediaAction::ToggleLike,
+            11 => MediaAction::ToggleShuffle,
+            _ => {
+                log::warn!("media session: unknown action {code}");
+                return;
+            }
+        };
+        log::info!("media session: {action:?}");
+        noxx::android_media::action(action);
+    }
+}
+
+/// `activity.moveTaskToBack(true)`: Home's Back sends noxx to the background like the Home
+/// button, so playback and the media session carry on.
+#[cfg(target_os = "android")]
+fn to_background() {
+    use gpui_mobile::android::jni::{activity, with_env};
+    let res = with_env(|env| {
+        let act = activity(env)?;
+        let r = env
+            .call_method(&act, jni::jni_str!("moveTaskToBack"), jni::jni_sig!("(Z)Z"), &[jni::objects::JValue::Bool(true)])
+            .map(|_| ())
+            .map_err(|e| e.to_string());
+        if env.exception_check() {
+            env.exception_clear();
+        }
+        r
+    });
+    if let Err(e) = res {
+        log::warn!("back to background: {e}");
     }
 }

@@ -58,6 +58,13 @@ pub fn card_w(w: f32, n: usize, gap: f32) -> f32 {
     ((w - gap * (n as f32 - 1.0)) / n as f32).floor()
 }
 
+/// How many quick picks fill whole rows of `cols`: on two columns up to 8, rounded
+/// down to even; on three a multiple of 3 (up to 9). Fewer than a row shows as is.
+pub fn quick_count(len: usize, cols: usize) -> usize {
+    let n = if cols == 2 { len.min(8) & !1 } else { len.min(9) / cols * cols };
+    if n == 0 { len.min(cols) } else { n }
+}
+
 /// Cards per row for a minimum card width.
 pub fn per_row(w: f32, min: f32, gap: f32) -> usize {
     (((w + gap) / (min + gap)).floor() as usize).max(1)
@@ -286,10 +293,19 @@ impl NoxxApp {
             )
             .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)));
         if let Some(m) = on_menu {
-            d = d.on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| m(this, ev.position, cx)),
-            );
+            let m = std::rc::Rc::new(m);
+            let m2 = m.clone();
+            // A right click, or a long press on touch (once: the press may have opened it).
+            d = d
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| m(this, ev.position, cx)),
+                )
+                .on_aux_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                    if this.wants_aux_menu(ev) {
+                        m2(this, ev.position(), cx)
+                    }
+                }));
         }
         d.into_any_element()
     }
@@ -592,7 +608,7 @@ impl NoxxApp {
         let cols = if cw < 560.0 { 2 } else { 3 };
         let tw = card_w(cw, cols, 12.0);
         let mut tiles = Vec::new();
-        for (i, p) in picks.iter().take(9).enumerate() {
+        for (i, p) in picks.iter().take(quick_count(picks.len(), cols)).enumerate() {
             let id = p.id.clone();
             let kind = p.kind;
             let art = if kind == PlaylistKind::Liked {
@@ -668,6 +684,14 @@ impl NoxxApp {
         let st = self.state.read(cx);
         let home = match &st.home {
             Load::Ready(h) => h.clone(),
+            Load::Failed(e) => {
+                let el = super::widgets::failed_state(e, cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.load_home(cx))));
+                return self.page("home", vec![header, el]);
+            }
+            Load::Loading if lay.compact => {
+                super::tracks::set_compact_rows(true);
+                return self.page("home", vec![header, super::widgets::skeleton_rows(8)]);
+            }
             other => {
                 let el = Self::loading_state(other).unwrap_or_else(|| div().into_any_element());
                 return self.page("home", vec![header, el]);
@@ -764,7 +788,18 @@ impl NoxxApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{card_w, fmt_listened, per_row};
+    use super::{card_w, fmt_listened, per_row, quick_count};
+
+    #[test]
+    fn quick_picks_fill_whole_rows() {
+        assert_eq!(quick_count(7, 2), 6);
+        assert_eq!(quick_count(9, 2), 8);
+        assert_eq!(quick_count(12, 2), 8);
+        assert_eq!(quick_count(7, 3), 6);
+        assert_eq!(quick_count(9, 3), 9);
+        assert_eq!(quick_count(1, 2), 1);
+        assert_eq!(quick_count(2, 3), 2);
+    }
 
     #[test]
     fn listening_time_reads_naturally() {

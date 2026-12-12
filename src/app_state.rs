@@ -466,10 +466,30 @@ impl AppState {
     }
 
     pub fn refresh_mixes(&mut self, cx: &mut Context<Self>) {
+        // Show the building state at once (the tile's spinner); the feed brings the real one.
+        if let Load::Ready(h) = &mut self.home {
+            h.mixes_building = true;
+            cx.notify();
+        }
         let f = self.backend.refresh_mixes();
-        self.run(f, cx, |s, h, cx| {
-            s.home = Load::Ready(h);
-            s.toast("Your mixes are ready", cx);
+        self.run_or(f, cx, |s, r, cx| {
+            match r {
+                Ok(h) => {
+                    let made = !h.made_for_you.is_empty();
+                    s.home = Load::Ready(h);
+                    if made {
+                        s.toast("Your mixes are ready", cx);
+                    } else {
+                        s.toast("Not enough plays for mixes yet: like and play a few more songs", cx);
+                    }
+                }
+                Err(e) => {
+                    if let Load::Ready(h) = &mut s.home {
+                        h.mixes_building = false;
+                    }
+                    s.toast_err(format!("Couldn't make mixes: {e:#}"), cx);
+                }
+            }
             cx.notify();
         });
     }

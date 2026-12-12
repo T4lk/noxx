@@ -13,6 +13,7 @@ icon_assets!(
     pub AppIcons,
     [
         ArrowLeft,
+        ArrowUpLeft,
         ArrowRight,
         AudioLines,
         AudioWaveform,

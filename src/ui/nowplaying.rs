@@ -327,7 +327,8 @@ impl NoxxApp {
         let radio = st.player.radio.clone();
         let local = t.source == Source::Local;
         let sound_marked = !p.sound.is_default() || st.sleep.is_some();
-        let shaped = p.np_cover == crate::model::NpCover::Shaped;
+        // The phone has no player bar: "Shaped cover in the bottom bar" shapes this one too.
+        let shaped = p.np_cover == crate::model::NpCover::Shaped || p.m3_cover;
         let sid = song_id(&t.key);
         let mode = self.right;
         let w = lay.content_w();
@@ -570,8 +571,10 @@ impl NoxxApp {
                     .size_full()
                     .relative()
                     .px(px(lay.pad()))
-                    .pt(px(8.0))
-                    .pb(px(16.0))
+                    // The page fills the window (glow and banner under the status bar and
+                    // the tabs); its content keeps clear of them.
+                    .pt(px(lay.inset_top + 8.0))
+                    .pb(px(16.0 + COMPACT_NAV_H + lay.inset_bottom))
                     .flex()
                     .flex_col()
                     .gap(px(14.0))

@@ -246,7 +246,9 @@ pub fn apply(a: &Appearance<'_>) {
         *l.borrow_mut() = Look {
             map,
             scale: a.scale.clamp(0.8, 1.3),
-            font: a.font.clamp(0.85, 1.2),
+            // The Text size slider's whole range (80–130 %): a narrower clamp left its
+            // ends doing nothing.
+            font: a.font.clamp(0.8, 1.3),
             radius: a.radius,
             density: a.density,
         }

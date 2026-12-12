@@ -112,6 +112,72 @@ pub fn probe(cell: &BoundsCell) -> impl IntoElement {
         .size_full()
 }
 
+/// Makes its parent (a slider, `relative()`) draggable by touch: drop it in as a
+/// child next to the slider's `on_mouse_down`.
+///
+/// On a touch screen a finger press is only a pan candidate: it becomes scroll
+/// events once it moves, and a tap (mouse down + up) only on release, so the
+/// sliders' `on_mouse_down` never starts a drag. GPUI first offers every touch
+/// to the elements under it as a `TouchDragEvent`; one that prevents default on
+/// `Started` claims the contact, which then arrives as a phased `TouchDragEvent`
+/// stream instead of a pan, tap or long press. A claimed press jumps the slider
+/// to the finger (tap to set), each move slides it, and the release commits.
+/// `make` builds the drag (None: nothing to drag, e.g. no track for the seek bar).
+/// Desktop never sees a `TouchDragEvent`, so the mouse path is untouched.
+pub fn touch_slider(
+    key: SharedString,
+    make: impl Fn(&mut NoxxApp, &mut Context<NoxxApp>) -> Option<SliderDrag> + 'static,
+    cx: &mut Context<NoxxApp>,
+) -> impl IntoElement {
+    let view = cx.entity().downgrade();
+    let make = Rc::new(make);
+    canvas(
+        |b, window, _| window.insert_hitbox(b, HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            let (view, make, key) = (view.clone(), make.clone(), key.clone());
+            window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble {
+                    return;
+                }
+                if ev.phase == TouchPhase::Started {
+                    // GPUI hit-tests at the touch's start position; only the
+                    // topmost slider under the finger claims it.
+                    if !hitbox.is_hovered(window) {
+                        return;
+                    }
+                    let claimed = view
+                        .update(cx, |this, cx| match make(this, cx) {
+                            Some(d) => {
+                                this.begin_drag(d, ev.position, cx);
+                                true
+                            }
+                            None => false,
+                        })
+                        .unwrap_or(false);
+                    if claimed {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
+                let _ = view.update(cx, |this, cx| {
+                    if this.drag.as_ref().is_none_or(|d| d.key != key) {
+                        return;
+                    }
+                    this.slider_to(ev.position, cx);
+                    if matches!(ev.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                        this.end_drag(cx);
+                    }
+                });
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
 /// The bounds cell of item `key` in pill group `group`.
 fn pill_cell(group: &str, key: &str) -> String {
     format!("pc:{group}/{key}")
@@ -154,6 +220,11 @@ pub fn centered_spinner(id: &'static str) -> AnyElement {
 }
 
 pub fn empty_state(glyph: IconName, title: impl Into<SharedString>, body: Option<String>) -> AnyElement {
+    empty_state_with(glyph, title, body, None)
+}
+
+/// [`empty_state`] with an optional action (a pill) 16 px under the body.
+pub fn empty_state_with(glyph: IconName, title: impl Into<SharedString>, body: Option<String>, action: Option<AnyElement>) -> AnyElement {
     div()
         .w_full()
         .py(px(60.0))
@@ -177,7 +248,84 @@ pub fn empty_state(glyph: IconName, title: impl Into<SharedString>, body: Option
                 .text_color(c(DIM))
                 .child(b)
         }))
+        .children(action.map(|a| div().pt(px(6.0)).child(a)))
         .into_any_element()
+}
+
+/// A load that failed: what to do, a "Try again" pill running `on_retry`, and the raw
+/// error in a small line under it.
+pub fn failed_state(err: &str, on_retry: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> AnyElement {
+    let retry = div()
+        .id("failed-retry")
+        .h(px(40.0))
+        .pl(px(15.0))
+        .pr(px(18.0))
+        .rounded(rx(20.0))
+        .bg(c(RAISED))
+        .hover(|s| s.bg(c(HOVER)))
+        .active(|s| s.bg(c(HIGHEST)))
+        .flex()
+        .items_center()
+        .gap(px(7.0))
+        .cursor_pointer()
+        .text_size(tx(14.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(c(TEXT))
+        .child(icon(IconName::RefreshCw, 16.0, c(TEXT)))
+        .child("Try again")
+        .on_click(on_retry);
+    let action = div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(12.0))
+        .child(retry)
+        .when(!err.trim().is_empty(), |d| {
+            d.child(div().max_w(px(420.0)).text_center().text_size(tx(12.0)).text_color(c(MUTE)).line_clamp(2).child(err.trim().to_string()))
+        })
+        .into_any_element();
+    empty_state_with(IconName::TriangleAlert, "Couldn't load this", Some("Check your connection and try again.".into()), Some(action))
+}
+
+/// Placeholder track rows while a list loads: a cover square and two bars per row,
+/// pulsing (one animation per row; still with motion off).
+pub fn skeleton_rows(n: usize) -> AnyElement {
+    let h = super::tracks::list_row_h();
+    let art = if super::tracks::compact_rows() { row_avatar().0.max(48.0) } else { row_avatar().0 };
+    let live = crate::motion::ui_motion();
+    let fps = 1.0 / crate::motion::frame().as_secs_f32().max(1.0 / 480.0);
+    let mut col = div().w_full().flex().flex_col();
+    for i in 0..n {
+        let row = div()
+            .h(px(h))
+            .w_full()
+            .px(px(8.0))
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .child(div().size(px(art)).flex_none().rounded(rx(10.0)).bg(c(RAISED)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(div().h(px(12.0)).w(relative(0.6)).rounded(rx(4.0)).bg(c(RAISED)))
+                    .child(div().h(px(10.0)).w(relative(0.35)).rounded(rx(4.0)).bg(c(RAISED))),
+            );
+        col = col.child(if live {
+            row.with_animation(
+                ("skeleton-row", i as u64),
+                Animation::new(Duration::from_millis(1200)).repeat().with_max_fps(fps.min(30.0)),
+                |d, t| d.opacity(0.75 + 0.25 * (t * std::f32::consts::TAU).cos()),
+            )
+            .into_any_element()
+        } else {
+            row.opacity(0.75).into_any_element()
+        });
+    }
+    col.into_any_element()
 }
 
 /// An image source from a URL or a local path.
@@ -560,6 +708,20 @@ impl NoxxApp {
             (0.0, frac)
         };
         let k_hover = k.clone();
+        let drag = {
+            let k = k.clone();
+            Rc::new(move |last: f32| SliderDrag {
+                key: k.clone(),
+                lo,
+                hi,
+                step,
+                vertical: false,
+                live: live2.clone(),
+                commit: commit2.clone(),
+                last,
+            })
+        };
+        let drag2 = drag.clone();
         let mut el = div()
             .id(k.clone())
             .h(px(SLIDER_H))
@@ -570,6 +732,7 @@ impl NoxxApp {
             .when_some(width, |d, w| d.w(px(w)).flex_none())
             .when(width.is_none(), |d| d.w_full())
             .child(probe(&cell))
+            .child(touch_slider(k.clone(), move |_, _| Some(drag(value)), cx))
             .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                 if *h {
                     this.hover = Some(k_hover.clone());
@@ -588,20 +751,7 @@ impl NoxxApp {
                         }
                         return;
                     }
-                    this.begin_drag(
-                        SliderDrag {
-                            key: k.clone(),
-                            lo,
-                            hi,
-                            step,
-                            vertical: false,
-                            live: live2.clone(),
-                            commit: commit2.clone(),
-                            last: value,
-                        },
-                        ev.position,
-                        cx,
-                    );
+                    this.begin_drag(drag2(value), ev.position, cx);
                 }),
             )
             // Only the volume slider takes the wheel (Tauri app.js:2977); every other
@@ -681,6 +831,20 @@ impl NoxxApp {
         let frac = ((value - lo) / (hi - lo)).clamp(0.0, 1.0);
         let zero = ((0.0 - lo) / (hi - lo)).clamp(0.0, 1.0);
         let set: Rc<dyn Fn(&mut NoxxApp, f32, &mut Context<NoxxApp>)> = Rc::new(set);
+        let drag = {
+            let (k, set) = (k.clone(), set.clone());
+            Rc::new(move |last: f32| SliderDrag {
+                key: k.clone(),
+                lo,
+                hi,
+                step: 0.5,
+                vertical: true,
+                live: set.clone(),
+                commit: None,
+                last,
+            })
+        };
+        let drag2 = drag.clone();
         let (top, h) = if frac >= zero {
             (1.0 - frac, frac - zero)
         } else {
@@ -696,6 +860,7 @@ impl NoxxApp {
             .justify_center()
             .cursor_pointer()
             .child(probe(&cell))
+            .child(touch_slider(k.clone(), move |_, _| Some(drag(value)), cx))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -704,20 +869,7 @@ impl NoxxApp {
                         set(this, 0.0, cx);
                         return;
                     }
-                    this.begin_drag(
-                        SliderDrag {
-                            key: k.clone(),
-                            lo,
-                            hi,
-                            step: 0.5,
-                            vertical: true,
-                            live: set.clone(),
-                            commit: None,
-                            last: value,
-                        },
-                        ev.position,
-                        cx,
-                    );
+                    this.begin_drag(drag2(value), ev.position, cx);
                 }),
             )
             .child(

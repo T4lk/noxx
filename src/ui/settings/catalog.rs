@@ -329,11 +329,49 @@ const DESKTOP_ONLY: &[&str] = &[
     "discord", "dc-shows", "dc-line1", "dc-line2", "dc-image", "dc-large-text", "dc-logo", "dc-time", "dc-listen",
     "dc-custom-label", "dc-custom-url", "dc-paused", "dc-reset", "yt-tools", "tools", "logs",
     "tray", "media-keys", "multi", "keys", "updates",
+    // Android routes the sound itself (headphones and Bluetooth take over on their own);
+    // cpal's list there also holds the earpiece and telephony outputs, and pinning one
+    // would stop the output following what is plugged in.
+    "out-device",
+    // Android always pauses when the output goes away (NoxxMedia's BECOMING_NOISY
+    // receiver), whatever this switch says.
+    "unplug",
 ];
 
-/// Whether the row exists on this platform (Android leaves the desktop ones out).
+/// Rows the compact (phone) layout has nothing for: it has no side bar, top-bar search
+/// box, right panel, player bar (only the mini player) or frosted cards. A tablet in the
+/// desktop layout would want them back; Android is always compact for now, so they are
+/// left out by platform.
+const NO_EFFECT_ON_PHONE: &[&str] = &[
+    // The side bar and the top bar.
+    "nx-layout", "rail", "search-pos",
+    // The desktop player bar's wave: the mini player has none ("m3-cover" shapes the mini
+    // player and Now playing covers, so it stays).
+    "bar-wave",
+    // The right panel: phone Now playing shows neither Up next nor the artist and
+    // credits cards, and has no right-panel banner.
+    "np-next", "np-artist", "np-credits", "ban-track",
+    // Phone Now playing draws the banner at a fixed opacity (nowplaying.rs `np_compact`).
+    "ban-op",
+    // Glass blur frosts the floating cards (glow.rs `card_rects` is empty when compact).
+    "nx-blur",
+];
+
+/// Folder pickers: Android's document picker returns files only (a tree URI is not a
+/// path), so music folders and the download folder can't be chosen there yet.
+const NEEDS_FOLDER_PICKER: &[&str] = &["music", "dl-folder"];
+
+/// Rows whose setting nothing reads yet, on any platform (kept in the prefs for
+/// Tauri compatibility). Left out on the phone, where they were reported as doing
+/// nothing; wire them up before taking them out of this list.
+const NOT_WIRED: &[&str] = &["ui-alpha", "text-alpha", "docked", "np-tint", "th-hl", "ui-alpha-auto", "clip-fx", "ban-fit", "auto-likes", "auto-likes-max"];
+
+/// Every list of rows the phone leaves out.
+const HIDDEN_ON_ANDROID: [&[&str]; 4] = [DESKTOP_ONLY, NO_EFFECT_ON_PHONE, NEEDS_FOLDER_PICKER, NOT_WIRED];
+
+/// Whether the row exists on this platform (Android leaves out the rows above).
 pub fn available(d: &Def) -> bool {
-    !cfg!(target_os = "android") || !DESKTOP_ONLY.contains(&d.id)
+    !cfg!(target_os = "android") || !HIDDEN_ON_ANDROID.iter().any(|l| l.contains(&d.id))
 }
 
 /// The rows of one tab, in order (only the ones this platform has).
@@ -583,8 +621,22 @@ mod tests {
 
     #[test]
     fn desktop_only_rows_exist() {
-        for id in DESKTOP_ONLY {
+        for id in HIDDEN_ON_ANDROID.iter().flat_map(|l| l.iter()) {
             assert!(DEFS.iter().any(|d| d.id == *id), "{id} is not a row");
+        }
+    }
+
+    #[test]
+    fn phone_keeps_every_tab_but_advanced_and_the_core_rows() {
+        let hidden = |id: &str| HIDDEN_ON_ANDROID.iter().any(|l| l.contains(&id));
+        // Advanced is all desktop; every other tab keeps something on a phone.
+        for (t, n, _) in TABS {
+            let left = DEFS.iter().filter(|d| d.tab == t && !hidden(d.id)).count();
+            assert_eq!(left == 0, t == Advanced, "{n}: {left} rows left on Android");
+        }
+        // What the phone visibly uses stays.
+        for id in ["ui-scale", "font-scale", "radius", "th-accent", "bg-source", "bg-media", "ban-media", "reduce", "frame-rate", "cover-shape", "np-cover", "xfade", "eq", "sources"] {
+            assert!(!hidden(id), "{id} is hidden on Android");
         }
     }
 

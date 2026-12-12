@@ -20,6 +20,7 @@
 //! All real side effects (tray, single instance, hotkeys, media controls) are off when
 //! `NOXX_DATA_DIR` is set (an isolated dev run), see [`is_real`].
 
+pub mod back;
 pub mod dialogs;
 pub mod insets;
 #[cfg(not(target_os = "android"))]
@@ -86,7 +87,10 @@ pub struct SystemConfig {
 impl Default for SystemConfig {
     fn default() -> Self {
         let real = is_real();
-        Self { instance: None, tray: real, media_controls: real, hotkeys: real }
+        // Android always sets NOXX_DATA_DIR (the app's private storage), and its media
+        // session is the lock-screen / notification player, so it is always on there.
+        let media_controls = real || cfg!(target_os = "android");
+        Self { instance: None, tray: real, media_controls, hotkeys: real }
     }
 }
 
@@ -204,6 +208,13 @@ impl SystemHandle {
         }
         if let Some(t) = self.inner.tray.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             t.set_playing(playing);
+        }
+    }
+
+    /// Whether the current track is liked and shuffle is on (Android's player buttons).
+    pub fn set_media_flags(&self, liked: bool, shuffle: bool) {
+        if let Some(m) = &self.inner.media {
+            m.set_flags(liked, shuffle);
         }
     }
 

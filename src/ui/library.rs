@@ -180,6 +180,25 @@ impl NoxxApp {
     /// and the actions.
     /// On a phone the actions always go on their own line, under the title.
     fn lib_head(&self, tab: LibTab, title: &str, tabs: Option<AnyElement>, sub: String, actions: Vec<AnyElement>, compact: bool) -> AnyElement {
+        if compact {
+            // A phone: the top bar says Library and the chips name the tab, so no title
+            // tile: one line, the count on the left and the actions on the right.
+            let line = div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .child(div().flex_1().min_w_0().truncate().text_size(tx(13.5)).text_color(c(DIM)).child(count_caption(&sub)))
+                .child(div().flex_none().flex().items_center().gap(px(8.0)).children(actions));
+            return div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .children(tabs)
+                .child(enter(line, ("lib-head", tab as u64), 0))
+                .into_any_element();
+        }
         let (a, b, glyph) = lib_badge(tab);
         let (badge, glyph_size, title_size, title_lh) = if compact { (44.0, 18.0, 26.0, 31.0) } else { (56.0, 23.0, 32.0, 38.0) };
         let tile = div()
@@ -246,6 +265,7 @@ impl NoxxApp {
     fn list_head(&self, lay: Layout, tab: LibTab, title: &str, tabs: Option<AnyElement>, sub: String, actions: Vec<AnyElement>) -> AnyElement {
         div()
             .flex_none()
+            .pb(px(if lay.compact { 2.0 } else { 0.0 }))
             .px(px(lay.pad()))
             .pt(px(if lay.compact { 16.0 } else { 20.0 }))
             .pb(px(12.0))
@@ -365,6 +385,58 @@ impl NoxxApp {
         )
     }
 
+    /// A playlist as a phone row (64 tall): the cover, the title and "Playlist · N songs".
+    fn lib_playlist_row(&mut self, p: &PlaylistCard, cx: &mut Context<Self>) -> Stateful<Div> {
+        let id = p.id.clone();
+        let kind = p.kind;
+        let art = if kind == PlaylistKind::Liked {
+            div()
+                .size(px(56.0))
+                .flex_none()
+                .rounded(rx(12.0))
+                .bg(c(ACCENT).opacity(0.16))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(IconName::Heart, 22.0, c(ACCENT)))
+                .into_any_element()
+        } else {
+            cover(p.artwork.as_deref(), 56.0, 12.0)
+        };
+        let what = match kind {
+            PlaylistKind::Album => "Album",
+            PlaylistKind::Mix => "Mix",
+            _ => "Playlist",
+        };
+        self.surface(format!("pr-{}", p.id), c(TEXT).opacity(0.0), c(TEXT).opacity(0.07), c(TEXT).opacity(0.12), 16.0, cx)
+            .h(px(64.0))
+            .w_full()
+            .px(px(8.0))
+            .flex()
+            .items_center()
+            .gap(px(14.0))
+            .cursor_pointer()
+            .child(art)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(div().truncate().text_size(tx(15.0)).font_weight(FontWeight::MEDIUM).text_color(c(TEXT)).child(p.title.clone()))
+                    .child(div().truncate().text_size(tx(13.5)).text_color(c(DIM)).child(format!("{what} · {}", plural(p.track_count, "song", "songs")))),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let r = match kind {
+                    PlaylistKind::Mix => Route::Mix(id.clone()),
+                    PlaylistKind::Album => Route::Album(id.clone()),
+                    _ => Route::Playlist(id.clone()),
+                };
+                this.go(r, cx)
+            }))
+    }
+
     /// An album or release as a grid card.
     pub(super) fn lib_album_card(&mut self, al: &AlbumCard, w: f32, cx: &mut Context<Self>) -> AnyElement {
         let id = al.id.clone();
@@ -405,6 +477,18 @@ impl NoxxApp {
 
     pub(super) fn library_view(&mut self, tab: LibTab, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         super::tracks::set_compact_rows(lay.compact);
+        let failed = super::detail::failed_of(Some(&self.state.read(cx).library));
+        if let Some(e) = failed {
+            let tabs = self.lib_tabs(tab, lay.compact, cx);
+            let el = super::widgets::failed_state(&e, cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.reload_library(cx))));
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(self.list_head(lay, tab, self.lib_title(tab), tabs, String::new(), vec![]))
+                .child(el)
+                .into_any_element();
+        }
         if let Some(el) = Self::loading_state(&self.state.read(cx).library) {
             let tabs = self.lib_tabs(tab, lay.compact, cx);
             return div()
@@ -515,8 +599,13 @@ impl NoxxApp {
             .size_full()
             .flex()
             .flex_col()
-            .child(head)
-            .children(any.then(|| Self::tools_row(lay, chips, search)))
+            .child(
+                div()
+                    .flex_none()
+                    .on_scroll(self.scroll_list_from_header(cx))
+                    .child(head)
+                    .children(any.then(|| Self::tools_row(lay, chips, search))),
+            )
             .child(body)
             .into_any_element()
     }
@@ -678,8 +767,13 @@ impl NoxxApp {
             .size_full()
             .flex()
             .flex_col()
-            .child(head)
-            .children((n > 0).then(|| Self::tools_row(lay, None, search)))
+            .child(
+                div()
+                    .flex_none()
+                    .on_scroll(self.scroll_list_from_header(cx))
+                    .child(head)
+                    .children((n > 0).then(|| Self::tools_row(lay, None, search))),
+            )
             .child(body)
             .into_any_element()
     }
@@ -728,8 +822,13 @@ impl NoxxApp {
             .size_full()
             .flex()
             .flex_col()
-            .child(head)
-            .children((n > 0).then(|| Self::tools_row(lay, None, search)))
+            .child(
+                div()
+                    .flex_none()
+                    .on_scroll(self.scroll_list_from_header(cx))
+                    .child(head)
+                    .children((n > 0).then(|| Self::tools_row(lay, None, search))),
+            )
             .child(body)
             .into_any_element()
     }
@@ -750,9 +849,13 @@ impl NoxxApp {
         let new_btn = self
             .pill("pl-new", Some(IconName::Plus), "New playlist", true, head_h(lay.compact), cx)
             .on_click(cx.listener(|this, _, w, cx| this.run(super::Cmd::NewPlaylist(None), w, cx)));
-        let import_btn = self
-            .pill("pl-import", Some(IconName::Import), "Import", false, head_h(lay.compact), cx)
-            .on_click(cx.listener(|this, _, w, cx| this.run(super::Cmd::ImportPlaylist, w, cx)));
+        // A phone: Import as a round icon button beside "New playlist".
+        let import_btn = if lay.compact {
+            self.lib_round("pl-import", IconName::Import, 44.0, cx).tooltip(super::widgets::tip("Import"))
+        } else {
+            self.pill("pl-import", Some(IconName::Import), "Import", false, head_h(lay.compact), cx)
+        };
+        let import_btn = import_btn.on_click(cx.listener(|this, _, w, cx| this.run(super::Cmd::ImportPlaylist, w, cx)));
         let total = 1 + lib.local_playlists.len() + lib.playlists.len();
         let head = self.lib_head(
             LibTab::Playlists,
@@ -775,10 +878,15 @@ impl NoxxApp {
             source: Source::Local,
         };
         let mut k = 0usize;
+        let compact = lay.compact;
         let mut card = |this: &mut Self, p: &PlaylistCard, cx: &mut Context<Self>| {
-            let el = this.lib_playlist_card(p, w, cx);
+            // A phone lists them as rows, a grid elsewhere.
+            let el = if compact { this.lib_playlist_row(p, cx) } else { this.lib_playlist_card(p, w, cx) };
             k += 1;
             if k <= ENTER_MAX { enter(el, ("lib-pl", k as u64), k) } else { el.into_any_element() }
+        };
+        let grid = |this: &Self, items: Vec<AnyElement>| {
+            if compact { div().flex().flex_col().mx(px(-8.0)).children(items).into_any_element() } else { this.grid(items, gap) }
         };
         let mut yours: Vec<AnyElement> = Vec::new();
         for p in std::iter::once(&liked).chain(&lib.local_playlists).filter(|p| hit(*p)) {
@@ -786,12 +894,12 @@ impl NoxxApp {
         }
         let n_yours = yours.len();
         if n_yours > 0 {
-            out.push(self.lib_section(("lib-sec-yours", 0), (CLOVER_4, COOKIE_9), IconName::Library, "Your playlists", n_yours.to_string(), self.grid(yours, gap)));
+            out.push(self.lib_section(("lib-sec-yours", 0), (CLOVER_4, COOKIE_9), IconName::Library, "Your playlists", n_yours.to_string(), grid(self, yours)));
         }
         let cards: Vec<AnyElement> = lib.playlists.iter().filter(|p| hit(*p)).map(|p| card(self, p, cx)).collect();
         let n_sc = cards.len();
         if n_sc > 0 {
-            out.push(self.lib_section(("lib-sec-sc", 0), (SOFT_BURST, FLOWER), IconName::Cloud, "From SoundCloud", n_sc.to_string(), self.grid(cards, gap)));
+            out.push(self.lib_section(("lib-sec-sc", 0), (SOFT_BURST, FLOWER), IconName::Cloud, "From SoundCloud", n_sc.to_string(), grid(self, cards)));
         }
         if n_yours + n_sc == 0 {
             out.push(Self::no_match("your playlists", &query));
@@ -854,6 +962,7 @@ impl NoxxApp {
             let t = d.track.clone();
             let tm = d.track.clone();
             let tm2 = d.track.clone();
+            let tm3 = d.track.clone();
             // No right-click on a phone: a ⋯ button opens the track menu.
             let more = lay.compact.then(|| {
                 self.surface(format!("dl-{i}-more"), c(TEXT).opacity(0.0), c(TEXT).opacity(0.1), c(TEXT).opacity(0.16), 20.0, cx)
@@ -885,6 +994,11 @@ impl NoxxApp {
                     MouseButton::Right,
                     cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.open_track_menu(&tm, None, ev.position, cx)),
                 )
+                .on_aux_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                    if this.wants_aux_menu(ev) {
+                        this.open_track_menu(&tm3, None, ev.position(), cx)
+                    }
+                }))
                 .child(cover(d.track.artwork.as_deref(), art, art_r))
                 .child(
                     div()
@@ -964,6 +1078,27 @@ impl NoxxApp {
             });
         })
         .detach();
+    }
+}
+
+/// A phone header's caption: the count out of "12 songs · 51 min · …" (the first part
+/// with a number in it, else the first part).
+fn count_caption(sub: &str) -> String {
+    let mut parts = sub.split(" · ").map(str::trim).filter(|p| !p.is_empty());
+    let first = parts.clone().next().unwrap_or_default();
+    parts.find(|p| p.chars().any(|c| c.is_ascii_digit())).unwrap_or(first).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::count_caption;
+
+    #[test]
+    fn caption_keeps_the_count() {
+        assert_eq!(count_caption("12 tracks · 51 min · Synced"), "12 tracks");
+        assert_eq!(count_caption("Recently played · 3 songs · 9 min"), "3 songs");
+        assert_eq!(count_caption("Recently played"), "Recently played");
+        assert_eq!(count_caption(""), "");
     }
 }
 

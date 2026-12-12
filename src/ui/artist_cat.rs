@@ -37,8 +37,24 @@ impl NoxxApp {
     pub(super) fn artist_cat_view(&mut self, id: &str, cat: ArtCat, lay: Layout, cx: &mut Context<Self>) -> AnyElement {
         let a = match self.state.read(cx).artists.get(id) {
             Some(Load::Ready(a)) => a.clone(),
-            Some(other) => return Self::loading_state(other).unwrap_or_else(|| div().into_any_element()),
-            None => return super::widgets::centered_spinner("artist-cat-spin"),
+            Some(Load::Failed(e)) => {
+                let aid = id.to_string();
+                return super::widgets::failed_state(
+                    e,
+                    cx.listener(move |this, _, _, cx| {
+                        let aid = aid.clone();
+                        this.state.update(cx, |s, cx| {
+                            s.artists.remove(&aid);
+                            s.ensure_artist(&aid, cx)
+                        })
+                    }),
+                );
+            }
+            _ if lay.compact && matches!(cat, ArtCat::Popular | ArtCat::Tracks) => {
+                super::tracks::set_compact_rows(true);
+                return div().size_full().px(px(lay.pad())).pt(px(16.0)).child(super::widgets::skeleton_rows(8)).into_any_element();
+            }
+            _ => return super::widgets::centered_spinner("artist-cat-spin"),
         };
         super::tracks::set_compact_rows(lay.compact);
         let back = self
@@ -93,8 +109,12 @@ impl NoxxApp {
         }
         // A phone's top bar has the back button already.
         let compact = lay.compact;
+        // A swipe on the head scrolls what is under it.
+        let forward: Box<dyn Fn(&ScrollEvent, &mut Window, &mut App)> =
+            if tracks_src.is_some() { Box::new(self.scroll_list_from_header(cx)) } else { Box::new(self.scroll_page_from_header(cx)) };
         let head = div()
             .flex_none()
+            .on_scroll(move |ev, w, cx| forward(ev, w, cx))
             .px(px(lay.pad()))
             .pt(px(if compact { 16.0 } else { 24.0 }))
             .pb(px(12.0))

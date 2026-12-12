@@ -42,6 +42,12 @@ pub enum MediaAction {
     Raise,
     /// MPRIS `Quit`.
     Quit,
+    /// Android player's heart: like / unlike the current track.
+    ToggleLike,
+    /// Android player's shuffle button.
+    ToggleShuffle,
+    /// Android: the player card was tapped; open noxx on Now Playing.
+    ShowNowPlaying,
 }
 
 #[cfg(not(target_os = "android"))]
@@ -231,6 +237,8 @@ impl MediaService {
     pub fn set_enabled(&self, on: bool) {
         let _ = self.tx.send(Cmd::Enabled(on));
     }
+    /// Android only (its player has like / shuffle buttons).
+    pub fn set_flags(&self, _liked: bool, _shuffle: bool) {}
     pub fn shutdown(&self) {
         let _ = self.tx.send(Cmd::Shutdown);
     }
@@ -400,21 +408,100 @@ impl State {
     }
 }
 
-/// Android: no OS media session yet (needs a foreground service and a MediaSession on the
-/// Java side), so the controls are a no-op there.
+/// Android: the session lives on the Java side (`dev.noxx.NoxxMedia`: a MediaSession, its
+/// MediaStyle notification and the foreground service that keeps playback alive while the
+/// phone is locked). `noxx-android` owns the JNI and plugs in with [`android::set_sink`]; the
+/// session's buttons come back through [`android::action`] as [`SystemEvent::Media`], the
+/// same path the desktop's media keys take.
 #[cfg(target_os = "android")]
-pub(crate) struct MediaService;
+pub mod android {
+    use std::sync::{Mutex, OnceLock};
+
+    pub use super::{MediaAction, NowPlaying, PlaybackState};
+    use super::SystemEvent;
+
+    /// What the app tells the Java session.
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Update {
+        /// The current track; `cover` is already an `http(s)://` or `file://` URL (or `None`).
+        NowPlaying(NowPlaying),
+        Playback(PlaybackState),
+        /// The current track is liked / shuffle is on (the player's custom buttons).
+        Flags { liked: bool, shuffle: bool },
+        /// The "media keys" setting: off removes the session and its notification.
+        Enabled(bool),
+        Shutdown,
+    }
+
+    pub type Sink = Box<dyn Fn(Update) + Send + Sync>;
+
+    static SINK: OnceLock<Sink> = OnceLock::new();
+    static EVENTS: Mutex<Option<flume::Sender<SystemEvent>>> = Mutex::new(None);
+
+    /// Installs the Java bridge. Call before `noxx::run`; a second call is ignored.
+    pub fn set_sink(sink: Sink) {
+        let _ = SINK.set(sink);
+    }
+
+    /// A button on the lock screen / notification / headset. Dropped until the app is up.
+    pub fn action(a: MediaAction) {
+        if let Some(tx) = EVENTS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            let _ = tx.send(SystemEvent::Media(a));
+        }
+    }
+
+    pub(super) fn set_events(tx: Option<flume::Sender<SystemEvent>>) {
+        *EVENTS.lock().unwrap_or_else(|e| e.into_inner()) = tx;
+    }
+
+    pub(super) fn send(u: Update) {
+        if let Some(sink) = SINK.get() {
+            sink(u);
+        }
+    }
+}
+
+/// Android: forwards to [`android`]'s sink on a thread of its own ("noxx-media"), so JNI calls
+/// never run on the UI thread.
+#[cfg(target_os = "android")]
+pub(crate) struct MediaService {
+    tx: std::sync::mpsc::Sender<android::Update>,
+}
 
 #[cfg(target_os = "android")]
 impl MediaService {
-    pub fn start(_events: flume::Sender<SystemEvent>) -> Self {
-        Self
+    pub fn start(events: flume::Sender<SystemEvent>) -> Self {
+        android::set_events(Some(events));
+        let (tx, rx) = std::sync::mpsc::channel::<android::Update>();
+        let _ = std::thread::Builder::new().name("noxx-media".into()).spawn(move || {
+            while let Ok(u) = rx.recv() {
+                let last = u == android::Update::Shutdown;
+                android::send(u);
+                if last {
+                    break;
+                }
+            }
+        });
+        Self { tx }
     }
     pub fn attach_window(&self, _hwnd: Option<isize>) {}
-    pub fn set_now_playing(&self, _np: NowPlaying) {}
-    pub fn set_playback(&self, _s: PlaybackState) {}
-    pub fn set_enabled(&self, _on: bool) {}
-    pub fn shutdown(&self) {}
+    pub fn set_now_playing(&self, mut np: NowPlaying) {
+        np.cover = np.cover.as_deref().and_then(cover_url);
+        let _ = self.tx.send(android::Update::NowPlaying(np));
+    }
+    pub fn set_playback(&self, s: PlaybackState) {
+        let _ = self.tx.send(android::Update::Playback(s));
+    }
+    pub fn set_enabled(&self, on: bool) {
+        let _ = self.tx.send(android::Update::Enabled(on));
+    }
+    pub fn set_flags(&self, liked: bool, shuffle: bool) {
+        let _ = self.tx.send(android::Update::Flags { liked, shuffle });
+    }
+    pub fn shutdown(&self) {
+        android::set_events(None);
+        let _ = self.tx.send(android::Update::Shutdown);
+    }
 }
 
 #[cfg(test)]

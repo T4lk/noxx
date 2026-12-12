@@ -505,44 +505,61 @@ impl NoxxApp {
     /// morphing shape with its shadow and progress ring (app.js:2513-2591), drawn on a
     /// 120 px canvas that spills over the 72 px slot.
     pub fn bar_cover(&mut self, src: Option<&str>, progress: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.shaped_bar_cover("bar", src, Some(progress), COVER_PX, window, cx)
+    }
+
+    /// The phone's mini player cover with the same pref: the bar's turning, morphing
+    /// shape `side` px across, filling its slot, without the ring and shadow (the mini
+    /// player shows the progress itself and clips to its card).
+    pub fn mini_cover(&mut self, src: Option<&str>, side: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.shaped_bar_cover("mini", src, None, side, window, cx)
+    }
+
+    /// [`Self::bar_cover`] / [`Self::mini_cover`]: `ring` carries the progress when the
+    /// ring and the shadow are drawn (on a canvas spilling over the slot, scaled with
+    /// `cover_px`), else the shape fills a `cover_px` slot.
+    fn shaped_bar_cover(&mut self, id: &'static str, src: Option<&str>, ring: Option<f32>, cover_px: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let k = scale();
         let dev = k * window.scale_factor();
-        let (hover, easing) = self.fx.bar_hover_t.at(Instant::now());
+        let decor = ring.is_some();
+        let (hover, easing) = if decor { self.fx.bar_hover_t.at(Instant::now()) } else { (0.0, false) };
         if easing {
             self.fx.active = true;
         }
         if self.fx.playing {
             self.fx.want = true;
         }
-        let size = COVER_PX * (1.0 + hover * HOVER_GROW);
+        let f = cover_px / COVER_PX;
+        let (canvas_px, slot) = if decor { (COVER_CANVAS * f, COVER_SLOT * f) } else { (cover_px, cover_px) };
+        let size = cover_px * (1.0 + hover * HOVER_GROW);
         // app.js:2502: art(url, COVER_PX * 1.25); drawn at most 70·1.16·1.06 across.
-        let art_side = (COVER_PX * (1.0 + HOVER_GROW) * 1.06 * dev).ceil() as u32;
-        self.sprite_art("bar", src, COVER_PX * 1.25, art_side, window, cx);
+        let art_side = (cover_px * (1.0 + HOVER_GROW) * 1.06 * dev).ceil() as u32;
+        self.sprite_art(id, src, cover_px * 1.25, art_side, window, cx);
         let (a, b) = self.fx.bar.profiles();
         let e = self.fx.bar.e();
-        let progress = progress.clamp(0.0, 1.0);
+        let progress = ring.unwrap_or(0.0).clamp(0.0, 1.0);
         let fill = c(HOVER); // --container-high (#222224 in the noxx theme, ui.md:269)
         let accent = c(ACCENT); // --primary
-        let half = COVER_CANVAS / 2.0;
+        let half = canvas_px / 2.0;
         let scene = sprite::Scene {
-            side: (COVER_CANVAS * dev).round().max(1.0) as u32,
+            side: (canvas_px * dev).round().max(1.0) as u32,
             scale: dev,
             a,
             b,
             e,
             rot: self.fx.rot,
             cx: half,
-            cy: half - hover * HOVER_LIFT,
+            cy: half - hover * HOVER_LIFT * f,
             radius: size / 2.0 * 1.02,
             points: shapes::K,
             fill: rgba(fill),
-            shadow: Some(sprite::Shadow {
+            shadow: decor.then(|| sprite::Shadow {
                 color: sprite::Rgba { r: 0.0, g: 0.0, b: 0.0, a: SHADOW_ALPHA },
-                blur: 10.0 + hover * 8.0,
-                dy: 4.0 + hover * 4.0,
+                blur: (10.0 + hover * 8.0) * f,
+                dy: (4.0 + hover * 4.0) * f,
             }),
             art_d: (size * 1.06).ceil(),
-            ring: Some(sprite::Ring { progress, color: rgba(accent), gap: RING_GAP, width: RING_W }),
+            ring: decor.then(|| sprite::Ring { progress, color: rgba(accent), gap: RING_GAP * f, width: RING_W * f }),
         };
         let [fh, fs, fl, fa] = hsla_key(fill);
         let [ah, as_, al, aa] = hsla_key(accent);
@@ -554,6 +571,7 @@ impl NoxxApp {
             hover,
             (progress * sprite::RING_STEPS as f32).round(),
             dev,
+            cover_px,
             fh,
             fs,
             fl,
@@ -563,21 +581,24 @@ impl NoxxApp {
             al,
             aa,
         ]);
-        let img = self.sprite_image("bar", key, &scene);
-        let off = -(COVER_CANVAS - COVER_SLOT) / 2.0;
-        div()
-            .id("pb-shape")
+        let img = self.sprite_image(id, key, &scene);
+        let off = -(canvas_px - slot) / 2.0;
+        let el = div()
+            .id(if decor { "pb-shape" } else { "mb-shape" })
             .relative()
-            .size(px(COVER_SLOT))
+            .size(px(slot))
             .flex_none()
-            .child(div().absolute().top(px(off)).left(px(off)).child(sprite_el(img, COVER_CANVAS)))
-            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.fx.bar_hover = *h;
-                let to = if *h { 1.0 } else { 0.0 };
-                this.fx.bar_hover_t.retarget(to, crate::motion::ui_ms(crate::motion::FADE_MS), Instant::now());
-                cx.notify();
-            }))
-            .into_any_element()
+            .child(div().absolute().top(px(off)).left(px(off)).child(sprite_el(img, canvas_px)));
+        if !decor {
+            return el.into_any_element();
+        }
+        el.on_hover(cx.listener(|this, h: &bool, _, cx| {
+            this.fx.bar_hover = *h;
+            let to = if *h { 1.0 } else { 0.0 };
+            this.fx.bar_hover_t.retarget(to, crate::motion::ui_ms(crate::motion::FADE_MS), Instant::now());
+            cx.notify();
+        }))
+        .into_any_element()
     }
 
     /// The now-playing shaped cover ("Now playing cover: Shaped"), `side` px across:
@@ -602,7 +623,8 @@ impl NoxxApp {
         } else {
             self.fx.np.pin(keep);
         }
-        let art_side = (side * dev).ceil() as u32;
+        // The art at the sprite's own size, so a frame copies it pixel for pixel.
+        let art_side = (side * dev).round().max(1.0) as u32;
         self.sprite_art(id, src, side, art_side, window, cx);
         let (a, b) = self.fx.np.profiles();
         let e = self.fx.np.e();

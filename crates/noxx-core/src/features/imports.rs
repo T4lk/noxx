@@ -195,14 +195,43 @@ async fn search(sc: &SoundCloud, p: Plat, q: &str) -> Result<Vec<Track>, String>
     }
 }
 
-fn order(prefer: &str) -> [Plat; 2] {
+/// Where to look, best first: the preferred platform, then the others as fallbacks.
+fn order(prefer: &str) -> Vec<Plat> {
     match prefer {
-        "youtube" => [Plat::Yt(Src::Youtube), Plat::Sc],
-        "ytmusic" => [Plat::Yt(Src::Music), Plat::Sc],
+        "youtube" => vec![Plat::Yt(Src::Youtube), Plat::Yt(Src::Music), Plat::Sc],
+        "ytmusic" => vec![Plat::Yt(Src::Music), Plat::Yt(Src::Youtube), Plat::Sc],
         // Stand-in for a SoundCloud track with no playable stream: never SoundCloud again.
-        "alt" => [Plat::Yt(Src::Music), Plat::Yt(Src::Youtube)],
-        _ => [Plat::Sc, Plat::Yt(Src::Music)],
+        "alt" => vec![Plat::Yt(Src::Music), Plat::Yt(Src::Youtube)],
+        _ => vec![Plat::Sc, Plat::Yt(Src::Music), Plat::Yt(Src::Youtube)],
     }
+}
+
+/// The searches for one song, in order: "artist title" on each platform, then a relaxed
+/// "lead artist + clean title" (no "feat.", brackets or "- 2011 Remaster"), the clean title
+/// alone, and a transliterated query for Cyrillic names.
+fn queries(prefer: &str, it: &Item) -> Vec<(Plat, String)> {
+    let plats = order(prefer);
+    let full = format!("{} {}", it.artist, it.title).split_whitespace().collect::<Vec<_>>().join(" ");
+    let lead = matcher::lead_artist(&it.artist);
+    let clean = matcher::clean_query(&it.title);
+    let relaxed = format!("{lead} {clean}").trim().to_string();
+    let mut tries: Vec<(Plat, String)> = Vec::new();
+    let mut push = |p: Plat, q: String| {
+        if !q.trim().is_empty() && !tries.iter().any(|(tp, tq)| *tp == p && tq.eq_ignore_ascii_case(&q)) {
+            tries.push((p, q));
+        }
+    };
+    for &p in &plats {
+        push(p, full.clone());
+    }
+    for &p in plats.iter().take(2) {
+        push(p, relaxed.clone());
+    }
+    push(plats[0], clean.clone());
+    if matcher::has_cyrillic(&full) {
+        push(plats[0], matcher::normalize(&format!("{lead} {clean}")));
+    }
+    tries
 }
 
 /// The same song on YouTube Music / YouTube, for SoundCloud tracks that won't stream
@@ -214,64 +243,109 @@ pub async fn youtube_alt(sc: &SoundCloud, title: &str, artist: &str, duration: u
     match_one(sc, "alt", &Item::new(title.to_string(), artist.to_string(), duration)).await.ok().flatten()
 }
 
-/// Ok(None) = searched fine but nothing close enough. Err = every search failed.
+/// How looking up one song ended.
+#[derive(Debug, Clone)]
+enum Looked {
+    Found(Track),
+    /// Every search answered; nothing was the same song (the closest refusal, as a reason).
+    Missed(String),
+    /// Nothing found and some search failed (`all`: every one of them), so it may still be
+    /// there: retried at the end of the import.
+    Failed { error: String, all: bool },
+}
+
+impl Looked {
+    fn result(&self) -> Result<Option<Track>, String> {
+        match self {
+            Looked::Found(t) => Ok(Some(t.clone())),
+            Looked::Missed(_) => Ok(None),
+            Looked::Failed { error, .. } => Err(error.clone()),
+        }
+    }
+}
+
+/// Ok(None) = searched fine but nothing close enough. Err = a search failed and nothing matched.
 async fn match_one(sc: &SoundCloud, prefer: &str, it: &Item) -> Result<Option<Track>, String> {
+    look_up(sc, prefer, it).await.result()
+}
+
+async fn look_up(sc: &SoundCloud, prefer: &str, it: &Item) -> Looked {
     if let Some(t) = &it.track {
-        return Ok(Some(t.clone()));
+        return Looked::Found(t.clone());
     }
-    let [first, second] = order(prefer);
-    let q1 = format!("{} {}", it.artist, it.title).trim().to_string();
-    let mut tries: Vec<(Plat, String)> = vec![(first, q1.clone()), (second, q1.clone())];
-    let q2 = it.title.trim().to_string();
-    if !q2.is_empty() && q2 != q1 {
-        tries.push((first, q2));
-    }
-    let full = format!("{} {}", it.artist, it.title);
-    if matcher::has_cyrillic(&full) {
-        let q3 = matcher::normalize(&full);
-        if !q3.is_empty() && q3 != q1 {
-            tries.push((first, q3));
-        }
-    }
-    let mut ok_once = false;
+    let tries = queries(prefer, it);
+    let primary = order(prefer).len();
+    let (mut ok, mut failed) = (0usize, 0usize);
     let mut last = String::new();
-    // Best so far; an exact-length hit ends the search, otherwise the other platform gets a look too.
+    // Best so far; an exact-length hit ends the search, otherwise the other platforms get a
+    // look with the first query too.
     let mut best: Option<(Track, f64)> = None;
-    for (p, q) in tries {
-        if q.is_empty() {
-            continue;
-        }
-        if best.is_some() && q != q1 {
+    let mut near: Option<(Track, matcher::Reject)> = None;
+    for (i, (p, q)) in tries.into_iter().enumerate() {
+        if best.is_some() && i >= primary {
             break;
         }
         match search(sc, p, &q).await {
             Ok(list) => {
-                ok_once = true;
-                if let Some((t, score, exact)) = matcher::pick_scored(&it.title, &it.artist, it.duration, &list) {
-                    if exact {
-                        return Ok(Some(t.clone()));
+                ok += 1;
+                match matcher::pick_scored(&it.title, &it.artist, it.duration, &list) {
+                    Some((t, _, true)) => return Looked::Found(t.clone()),
+                    Some((t, score, false)) => {
+                        if best.as_ref().map_or(true, |(_, s)| score > *s) {
+                            best = Some((t.clone(), score));
+                        }
                     }
-                    if best.as_ref().map_or(true, |(_, s)| score > *s) {
-                        best = Some((t.clone(), score));
+                    None => {
+                        if let Some(n) = matcher::near_miss(&it.title, &it.artist, it.duration, &list) {
+                            let better = near.as_ref().map_or(true, |(_, old)| n.1.rank() > old.rank());
+                            if better {
+                                near = Some(n);
+                            }
+                        }
                     }
                 }
             }
-            Err(e) => last = e,
+            Err(e) => {
+                failed += 1;
+                last = e;
+            }
         }
     }
     if let Some((t, _)) = best {
-        return Ok(Some(t));
+        return Looked::Found(t);
     }
-    if ok_once || last.is_empty() {
-        Ok(None)
-    } else {
-        Err(last)
+    if failed > 0 {
+        return Looked::Failed { error: if last.is_empty() { "Search failed".into() } else { format!("Search failed: {last}") }, all: ok == 0 };
     }
+    Looked::Missed(matcher::miss_reason(near.as_ref()))
+}
+
+/// A song that didn't make it into the playlist, and why.
+#[derive(Debug, Clone, Serialize)]
+pub struct Missed {
+    /// Its position in the list that was imported.
+    pub index: usize,
+    #[serde(flatten)]
+    pub item: Item,
+    pub reason: String,
+    /// A search failed (it may be found on another try), rather than nothing matching.
+    pub failed: bool,
+}
+
+/// A matched song, by its position in the list.
+#[derive(Debug, Clone, Serialize)]
+pub struct Hit {
+    pub index: usize,
+    pub title: String,
+    pub artist: String,
+    pub source: &'static str,
 }
 
 pub struct Outcome {
     pub tracks: Vec<Track>,
-    pub unmatched: Vec<Item>,
+    /// Where each of `tracks` came from.
+    pub found: Vec<Hit>,
+    pub unmatched: Vec<Missed>,
     /// Indexes of items that matched a song already in the list (saved once).
     pub duplicates: Vec<usize>,
     pub errors: usize,
@@ -288,37 +362,51 @@ pub struct Step<'a> {
     pub result: &'a Result<Option<Track>, String>,
 }
 
-/// Matches every item, PARALLEL at a time, keeping the original order.
+/// Rounds of retries for songs whose searches failed (rate limits, a dropped connection),
+/// and the pause before each.
+const RETRY_WAITS: [Duration; 2] = [Duration::from_secs(3), Duration::from_secs(10)];
+
+/// Matches every item, PARALLEL at a time, keeping the original order. Songs whose searches
+/// failed are tried again, fewer at a time, after the others.
 pub async fn match_all(sc: &SoundCloud, prefer: &str, items: Vec<Item>, cancel: &AtomicBool, progress: impl Fn(Step<'_>)) -> Result<Outcome, String> {
+    match_all_with(&|it: Item| async move { look_up(sc, prefer, &it).await }, items, cancel, &progress, &RETRY_WAITS).await
+}
+
+async fn match_all_with<F, Fut, P>(look: &F, items: Vec<Item>, cancel: &AtomicBool, progress: &P, waits: &[Duration]) -> Result<Outcome, String>
+where
+    P: Fn(Step<'_>),
+    F: Fn(Item) -> Fut,
+    Fut: std::future::Future<Output = Looked>,
+{
     let total = items.len();
     let done = AtomicUsize::new(0);
     let found = AtomicUsize::new(0);
     let errs = AtomicUsize::new(0);
     let abort = AtomicBool::new(false);
-    let results: Vec<(Item, Result<Option<Track>, String>)> = stream::iter(items.into_iter().enumerate())
+    let mut results: Vec<Option<Looked>> = stream::iter(items.iter().cloned().enumerate())
         .map(|(index, it)| {
-            let (done, found, errs, abort, progress) = (&done, &found, &errs, &abort, &progress);
+            let (done, found, errs, abort) = (&done, &found, &errs, &abort);
             async move {
                 if cancel.load(Ordering::Relaxed) || abort.load(Ordering::Relaxed) {
-                    return (it, Ok(None));
+                    return None;
                 }
-                let r = match_one(sc, prefer, &it).await;
+                let r = look(it).await;
                 let d = done.fetch_add(1, Ordering::Relaxed) + 1;
                 match &r {
-                    Ok(Some(_)) => {
+                    Looked::Found(_) => {
                         found.fetch_add(1, Ordering::Relaxed);
                     }
-                    Err(_) => {
-                        let e = errs.fetch_add(1, Ordering::Relaxed) + 1;
-                        // The first 8 all failing means search itself is down.
+                    Looked::Failed { all, .. } => {
+                        let e = if *all { errs.fetch_add(1, Ordering::Relaxed) + 1 } else { 0 };
+                        // The first 8 all failing on every platform means search itself is down.
                         if d == 8 && e == 8 {
                             abort.store(true, Ordering::Relaxed);
                         }
                     }
-                    _ => {}
+                    Looked::Missed(_) => {}
                 }
-                progress(Step { done: d, total, matched: found.load(Ordering::Relaxed), index, result: &r });
-                (it, r)
+                progress(Step { done: d, total, matched: found.load(Ordering::Relaxed), index, result: &r.result() });
+                Some(r)
             }
         })
         .buffered(PARALLEL)
@@ -327,28 +415,75 @@ pub async fn match_all(sc: &SoundCloud, prefer: &str, items: Vec<Item>, cancel: 
     if abort.load(Ordering::Relaxed) {
         return Err("Search isn't responding, so nothing could be matched. Check your connection and try again.".into());
     }
-    let mut out = Outcome { tracks: Vec::new(), unmatched: Vec::new(), duplicates: Vec::new(), errors: 0, common_error: String::new(), cancelled: cancel.load(Ordering::Relaxed) };
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    let mut seen = std::collections::HashSet::new();
-    for (i, (it, r)) in results.into_iter().enumerate() {
-        match r {
-            Ok(Some(t)) => {
-                if seen.insert(t.id.clone()) {
-                    out.tracks.push(t);
-                } else {
-                    out.duplicates.push(i);
+    // Failed searches get another go once the rest is done (rate limits ease off by then).
+    for wait in waits {
+        let again: Vec<usize> = (0..total).filter(|&i| matches!(results[i], Some(Looked::Failed { .. }))).collect();
+        if again.is_empty() || cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        tokio::time::sleep(*wait).await;
+        let redo: Vec<(usize, Looked)> = stream::iter(again)
+            .map(|i| {
+                let it = items[i].clone();
+                async move {
+                    if cancel.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    Some((i, look(it).await))
                 }
+            })
+            .buffered((PARALLEL / 3).max(1))
+            .filter_map(|x| async move { x })
+            .collect()
+            .await;
+        for (i, r) in redo {
+            if matches!(r, Looked::Found(_)) {
+                found.fetch_add(1, Ordering::Relaxed);
             }
-            Ok(None) => out.unmatched.push(it),
-            Err(e) => {
+            progress(Step { done: total, total, matched: found.load(Ordering::Relaxed), index: i, result: &r.result() });
+            results[i] = Some(r);
+        }
+    }
+    let mut out = Outcome { tracks: Vec::new(), found: Vec::new(), unmatched: Vec::new(), duplicates: Vec::new(), errors: 0, common_error: String::new(), cancelled: cancel.load(Ordering::Relaxed) };
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    // Track id -> the item it was first matched for.
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for (i, r) in results.into_iter().enumerate() {
+        let it = items[i].clone();
+        match r {
+            Some(Looked::Found(t)) => match seen.get(&t.id) {
+                None => {
+                    seen.insert(t.id.clone(), i);
+                    out.found.push(Hit { index: i, title: t.title.clone(), artist: t.artist.clone(), source: source_name(&t) });
+                    out.tracks.push(t);
+                }
+                // The same song twice in the list (a single and its album version): saved once.
+                Some(&first) if same_song(&items[first], &it) => out.duplicates.push(i),
+                // Two different songs matched the same upload: one of them is wrong, so the
+                // second isn't hidden as a duplicate.
+                Some(_) => out.unmatched.push(Missed {
+                    reason: format!("Only found “{}” by {}, already matched to another song in the list", t.title, t.artist),
+                    index: i,
+                    item: it,
+                    failed: false,
+                }),
+            },
+            Some(Looked::Missed(reason)) => out.unmatched.push(Missed { index: i, item: it, reason, failed: false }),
+            Some(Looked::Failed { error, .. }) => {
                 out.errors += 1;
-                *counts.entry(e).or_default() += 1;
-                out.unmatched.push(it);
+                *counts.entry(error.clone()).or_default() += 1;
+                out.unmatched.push(Missed { index: i, item: it, reason: error, failed: true });
             }
+            None => out.unmatched.push(Missed { index: i, item: it, reason: "Not searched (the import stopped)".into(), failed: false }),
         }
     }
     out.common_error = counts.into_iter().max_by_key(|(_, n)| *n).map(|(e, _)| e).unwrap_or_default();
     Ok(out)
+}
+
+/// Are these the same song (title and lead artist), so one import of it is enough?
+fn same_song(a: &Item, b: &Item) -> bool {
+    matcher::normalize(&a.title) == matcher::normalize(&b.title) && matcher::lead_artist_key(&a.artist) == matcher::lead_artist_key(&b.artist)
 }
 
 /// "soundcloud" | "youtube" | "ytmusic" for a matched track.
@@ -399,6 +534,9 @@ async fn run(app: &AppHandle, args: Value) -> super::Out {
     if out.cancelled {
         return Ok(json!({ "cancelled": true, "matched": out.tracks.len() }));
     }
+    for m in &out.unmatched {
+        eprintln!("[imports] not imported #{}: {} - {} ({}s): {}", m.index, m.item.artist, m.item.title, m.item.duration, m.reason);
+    }
     let matched = out.tracks.len();
     let (playlist_id, playlist_name, added) = if matched == 0 {
         (String::new(), name, 0)
@@ -420,7 +558,10 @@ async fn run(app: &AppHandle, args: Value) -> super::Out {
         "name": playlist_name,
         "matched": matched,
         "added": added,
+        // Every song that isn't in the playlist, by index, with the reason; and every match,
+        // so the result alone settles each row (progress events can be dropped).
         "unmatched": out.unmatched,
+        "found": out.found,
         "duplicates": out.duplicates,
         "errors": out.errors,
         "commonError": out.common_error,
@@ -550,5 +691,85 @@ mod tests {
         let y = fetch(&sc, &d, "https://www.youtube.com/playlist?list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI").await.expect("youtube playlist");
         println!("youtube playlist '{}': {} tracks; first {}", y.name, y.tracks.len(), y.tracks[0].title);
         assert!(y.tracks.iter().all(|t| t.track.is_some()));
+    }
+
+    fn track(id: &str, title: &str, artist: &str) -> Track {
+        serde_json::from_value(json!({ "id": id, "title": title, "artist": artist, "duration": 200, "artwork": "", "url": "" })).unwrap()
+    }
+
+    #[test]
+    fn every_platform_and_a_relaxed_query_are_tried() {
+        let it = Item::new("Get Lucky (feat. Pharrell Williams) - Radio Edit", "Daft Punk, Pharrell Williams", 248);
+        let q = queries("soundcloud", &it);
+        let plats: Vec<Plat> = q.iter().map(|(p, _)| *p).collect();
+        // YouTube is a fallback too now, not only SoundCloud and YouTube Music.
+        assert!(plats.contains(&Plat::Sc) && plats.contains(&Plat::Yt(Src::Music)) && plats.contains(&Plat::Yt(Src::Youtube)));
+        assert_eq!(q[0], (Plat::Sc, "Daft Punk, Pharrell Williams Get Lucky (feat. Pharrell Williams) - Radio Edit".to_string()));
+        assert!(q.iter().any(|(_, s)| s == "Daft Punk Get Lucky"), "{q:?}");
+        assert!(q.iter().any(|(_, s)| s == "Get Lucky"));
+        assert!(queries("alt", &it).iter().all(|(p, _)| *p != Plat::Sc));
+    }
+
+    #[tokio::test]
+    async fn failed_searches_are_retried_and_every_miss_has_a_reason() {
+        let calls = Mutex::new(HashMap::<String, usize>::new());
+        let items = vec![
+            Item::new("One", "A", 200),
+            Item::new("Flaky", "B", 200),
+            Item::new("Nowhere", "C", 200),
+            Item::new("Down", "D", 200),
+            Item::new("One", "A", 201),
+            Item::new("Other Song", "E", 200),
+        ];
+        let look = |it: Item| {
+            let n = {
+                let mut c = calls.lock().unwrap();
+                let n = c.entry(it.title.clone()).or_default();
+                *n += 1;
+                *n
+            };
+            async move {
+                match it.title.as_str() {
+                    "One" => Looked::Found(track("t1", "One", "A")),
+                    // Rate limited the first time only.
+                    "Flaky" if n == 1 => Looked::Failed { error: "Search failed: HTTP 429".into(), all: true },
+                    "Flaky" => Looked::Found(track("t2", "Flaky", "B")),
+                    "Nowhere" => Looked::Missed("Closest was “Nowhere” by C, 40 s longer (another version?)".into()),
+                    // Matched the same upload as "One": a wrong match, not a duplicate.
+                    "Other Song" => Looked::Found(track("t1", "One", "A")),
+                    _ => Looked::Failed { error: "Search failed: timeout".into(), all: false },
+                }
+            }
+        };
+        let steps = Mutex::new(Vec::new());
+        let none = AtomicBool::new(false);
+        let out = match_all_with(&look, items, &none, &|s: Step<'_>| steps.lock().unwrap().push((s.index, s.result.is_ok())), &[Duration::ZERO, Duration::ZERO])
+            .await
+            .expect("match");
+        assert_eq!(out.tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["t1", "t2"]);
+        assert_eq!(out.found.iter().map(|h| h.index).collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(out.duplicates, [4], "the same song twice is saved once");
+        let missed: Vec<(usize, bool)> = out.unmatched.iter().map(|m| (m.index, m.failed)).collect();
+        assert_eq!(missed, [(2, false), (3, true), (5, false)]);
+        assert!(out.unmatched.iter().all(|m| !m.reason.is_empty()));
+        assert!(out.unmatched[2].reason.contains("already matched"));
+        assert_eq!(out.errors, 1);
+        // "Down" was tried three times (first pass + two retries), "Flaky" twice.
+        let c = calls.lock().unwrap();
+        assert_eq!((c["Down"], c["Flaky"], c["Nowhere"]), (3, 2, 1));
+        // The retry's success was reported for its row.
+        assert!(steps.lock().unwrap().iter().any(|&(i, ok)| i == 1 && ok));
+    }
+
+    #[tokio::test]
+    async fn one_platform_down_does_not_abort_the_import() {
+        let items: Vec<Item> = (0..12).map(|i| Item::new(format!("S{i}"), "A", 200)).collect();
+        let look = |_: Item| async { Looked::Failed { error: "Search failed: YouTube Music down".into(), all: false } };
+        let none = AtomicBool::new(false);
+        let out = match_all_with(&look, items.clone(), &none, &|_: Step<'_>| {}, &[]).await.expect("not aborted");
+        assert_eq!((out.unmatched.len(), out.errors), (12, 12));
+        // Every search failing on every platform still stops it with a clear error.
+        let look = |_: Item| async { Looked::Failed { error: "offline".into(), all: true } };
+        assert!(match_all_with(&look, items, &none, &|_: Step<'_>| {}, &[]).await.is_err());
     }
 }

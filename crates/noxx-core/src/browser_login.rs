@@ -9,6 +9,12 @@
 //!
 //! The token only ever travels between the browser and this PC. The listener runs for at most
 //! 10 minutes and only while a sign-in is in progress.
+//!
+//! On a phone (Android) the sign-in first opens inside noxx ([`crate::platform::web_login`]),
+//! which reads the cookies itself. Its "Continue with Google" can't work there (Google refuses
+//! embedded pages), so that button hands over to this loopback flow in Chrome, where the
+//! phone's Google account is already signed in. The page then shows phone steps: the bookmark
+//! is made by pasting its code, and run by typing its name in the address bar.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -25,6 +31,16 @@ fn bookmarklet() -> String {
     )
 }
 
+/// The phone variant. The browser there is the user's everyday one (no private window: that's
+/// where the phone's Google account is signed in), so after reading the login it removes the
+/// login cookies from the browser: noxx then owns that login, and the browser can't renew it
+/// from under noxx. Signing in to soundcloud.com again in the browser is one tap with Google.
+fn phone_bookmarklet() -> String {
+    format!(
+        "javascript:(()=>{{if(!/(^|\\.)soundcloud\\.com$/.test(location.hostname)){{alert('Open soundcloud.com first, then run this bookmark there.');return}}const c=n=>(document.cookie.match(new RegExp('(?:^|; )'+n+'=([^;]+)'))||[])[1]||'',t=c('oauth_token');if(!t){{alert('No SoundCloud login on this page yet. Turn on Desktop site in the browser menu, sign in, then run this bookmark again.');return}}const p=new URLSearchParams({{t,r:c('oauth_refresh_token'),dd:c('datadome'),ua:navigator.userAgent}});for(const n of ['oauth_token','oauth_refresh_token'])for(const d of ['',';domain=.soundcloud.com',';domain=soundcloud.com'])document.cookie=n+'=;path=/;max-age=0'+d;location.href='http://127.0.0.1:{PORT}/cb#'+p}})()"
+    )
+}
+
 fn page(body: &str) -> String {
     format!(
         "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>noxx · SoundCloud sign in</title>\
@@ -37,13 +53,24 @@ a{{color:#ebebee}}.btn{{display:inline-block;padding:10px 18px;border-radius:999
 
 fn index_html() -> String {
     page(&format!(
-        "<h1>Sign in to noxx with your browser</h1><ol>\
+        "<div id=desk><h1>Sign in to noxx with your browser</h1><ol>\
 <li><b>Drag this button to your bookmarks bar</b> (Ctrl+Shift+B shows the bar):<br><br><a class=btn href=\"{}\" onclick=\"alert('Drag me to your bookmarks bar first, then click the bookmark on soundcloud.com.');return false\">Send login to noxx</a></li>\
 <li>Open a <b>private window</b> (Ctrl+Shift+N), go to <b>soundcloud.com/signin</b> and sign in there.</li>\
 <li>On soundcloud.com, click the <b>Send login to noxx</b> bookmark, then close the private window. noxx keeps that login and renews it by itself, so it stays signed in.</li></ol>\
 <p class=muted>Why private: noxx and the browser can't share one login's renewals. Signing in for noxx in a private window gives it a login of its own.</p>\
-<p class=muted>Your login only goes to noxx on this PC (127.0.0.1). This page stops working after 10 minutes or once you're signed in. You only need to drag the bookmark once.</p>",
-        bookmarklet().replace('&', "&amp;").replace('"', "&quot;")
+<p class=muted>Your login only goes to noxx on this PC (127.0.0.1). This page stops working after 10 minutes or once you're signed in. You only need to drag the bookmark once.</p></div>\
+<div id=phone hidden><h1>Sign in to noxx with Chrome</h1><ol>\
+<li><b>Copy the noxx bookmark</b> (once):<br><br><a class=btn href=# id=copy>Copy</a><textarea id=code readonly hidden style=\"width:100%;height:90px;margin-top:12px\">{}</textarea></li>\
+<li><b>Make it a bookmark</b> (once): in Chrome's menu tap the star to bookmark this page, tap <b>Edit</b>, name it <b>noxx</b> and replace its URL with what you copied.</li>\
+<li>Open <a href=https://soundcloud.com/signin target=_blank>soundcloud.com/signin</a>, turn on <b>Desktop site</b> in Chrome's menu and sign in. <b>Continue with Google</b> uses the Google account already on this phone.</li>\
+<li>On soundcloud.com, tap the address bar, type <b>noxx</b> and tap the <b>noxx</b> bookmark in the suggestions.</li></ol>\
+<p class=muted>noxx takes over that login and Chrome signs out of SoundCloud, so the two don't renew the same login. Signing in again in Chrome is one tap with Google.</p>\
+<p class=muted>Your login only goes to noxx on this phone (127.0.0.1). This page stops working after 10 minutes or once you're signed in.</p></div>\
+<script>if(/Android|iPhone|iPad/.test(navigator.userAgent)){{document.getElementById('desk').hidden=true;document.getElementById('phone').hidden=false;\
+const b=document.getElementById('copy'),a=document.getElementById('code');b.onclick=e=>{{e.preventDefault();\
+(navigator.clipboard?navigator.clipboard.writeText(a.value):Promise.reject()).then(()=>{{b.textContent='Copied';}},()=>{{a.hidden=false;a.select();b.textContent='Copy the text below';}});}};}}</script>",
+        bookmarklet().replace('&', "&amp;").replace('"', "&quot;"),
+        phone_bookmarklet().replace('&', "&amp;").replace('<', "&lt;"),
     ))
 }
 
@@ -54,7 +81,8 @@ const raw=location.hash.slice(1),tok=raw.startsWith('t=')?raw:decodeURIComponent
 const t=document.getElementById('t'),m=document.getElementById('m');\
 if(!tok){t.textContent='No login found';m.textContent='Click the bookmark while you are on soundcloud.com and signed in.';}\
 else fetch('/token',{method:'POST',headers:{'Content-Type':'text/plain'},body:tok}).then(r=>r.text().then(x=>[r.ok,x])).then(([ok,x])=>{\
-t.textContent=ok?'You are signed in':'That did not work';m.textContent=ok?('Signed in as '+x+'. You can close this tab and go back to noxx.'):x;})\
+t.textContent=ok?'You are signed in':'That did not work';m.textContent=ok?('Signed in as '+x+'. You can close this tab and go back to noxx.'):x;\
+if(ok&&/Android/.test(navigator.userAgent)){const a=document.createElement('a');a.className='btn';a.href='noxx://signed-in';a.textContent='Back to noxx';m.after(a);}})\
 .catch(()=>{t.textContent='noxx is not listening';m.textContent='Start the sign-in from noxx again.';});</script>",
     )
 }
@@ -166,12 +194,23 @@ fn read_request(sock: &mut TcpStream) -> Option<(String, String, String)> {
 /// Returns the signed-in username.
 /// Blocking: run it on a blocking thread (`spawn_blocking`), never on an async worker.
 pub fn run(app: AppHandle) -> Result<String, String> {
-    if let Some(done) = crate::platform::web_login(&crate::platform::WebLoginRequest {
+    use crate::platform::{WebLoginEnd, WebLoginRequest};
+    match crate::platform::web_login(&WebLoginRequest {
         url: SIGNIN_URL,
-        cookie_url: "https://soundcloud.com/",
+        cookie_urls: COOKIE_URLS,
         cookie: "oauth_token",
+        // The desktop site keeps the login in the `oauth_token` cookie (what the bookmark
+        // reads); the mobile site (m.soundcloud.com) doesn't.
+        desktop: true,
+        hand_off: HAND_OFF,
     }) {
-        return in_app(&app, done?);
+        Some(Ok(page)) => return in_app(&app, page),
+        Some(Err(WebLoginEnd::Failed(e))) => return Err(e),
+        // "Continue with Google" (or Apple / Facebook): on to the browser, signed in there.
+        Some(Err(WebLoginEnd::HandOff(host))) => {
+            crate::logging::line(&app.data_dir, "info", &format!("in-app sign-in: {host} goes to the browser"));
+        }
+        None => {}
     }
     let listener = TcpListener::bind(("127.0.0.1", PORT))
         .map_err(|_| format!("Port {PORT} is busy. A browser sign-in may already be open; finish or close it first."))?;
@@ -230,6 +269,10 @@ pub fn run(app: AppHandle) -> Result<String, String> {
 
 /// SoundCloud's sign-in page, for platforms that show it inside the app (Android).
 const SIGNIN_URL: &str = "https://soundcloud.com/signin";
+/// Where SoundCloud's web apps keep cookies (the login is on `.soundcloud.com`).
+const COOKIE_URLS: &[&str] = &["https://soundcloud.com/", "https://m.soundcloud.com/", "https://secure.soundcloud.com/"];
+/// Identity providers whose sign-in refuses embedded pages: these continue in the browser.
+const HAND_OFF: &[&str] = &["accounts.google.com", "appleid.apple.com", "www.facebook.com", "m.facebook.com", "facebook.com"];
 
 /// Platforms with an in-app sign-in page (Android) skip the loopback page and the bookmark:
 /// the page's cookie jar is noxx's own, so noxx reads the same cookies the bookmark would
@@ -280,6 +323,16 @@ mod tests {
         assert!(b.contains("http://127.0.0.1:47231/cb#"));
         assert!(b.contains("oauth_token"));
         assert!(b.contains("datadome") && b.contains("navigator.userAgent"));
+    }
+
+    #[test]
+    fn phone_bookmarklet_hands_over() {
+        let b = super::phone_bookmarklet();
+        assert!(b.starts_with("javascript:"));
+        assert!(b.contains("http://127.0.0.1:47231/cb#"));
+        assert!(b.contains("max-age=0"));
+        let page = super::index_html();
+        assert!(page.contains("id=phone") && page.contains("id=desk"));
     }
 
     #[test]

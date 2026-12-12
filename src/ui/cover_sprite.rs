@@ -34,6 +34,9 @@ impl Rgba {
 /// (app.js:2558-2560 draws `side × side` from the middle), premultiplied RGBA.
 pub struct Art {
     pix: sk::Pixmap,
+    /// The same square as straight-alpha BGRA (what a frame is handed over as), for
+    /// [`render`]'s quick path.
+    bgra: Vec<u8>,
 }
 
 impl Art {
@@ -48,9 +51,16 @@ impl Art {
         let img = image::RgbaImage::from_raw(w, h, bgra[..(w * h * 4) as usize].to_vec())?;
         let crop = image::imageops::crop_imm(&img, (w - src) / 2, (h - src) / 2, src, src).to_image();
         let side = side.max(1);
-        let sq = if side < src { image::imageops::resize(&crop, side, side, image::imageops::FilterType::Lanczos3) } else { crop };
+        // Smaller pictures are scaled up here once (bicubic, as the canvas would draw
+        // them), so a frame copies the art 1:1 (see `clip_art`).
+        let sq = match side.cmp(&src) {
+            std::cmp::Ordering::Less => image::imageops::resize(&crop, side, side, image::imageops::FilterType::Lanczos3),
+            std::cmp::Ordering::Greater => image::imageops::resize(&crop, side, side, image::imageops::FilterType::CatmullRom),
+            std::cmp::Ordering::Equal => crop,
+        };
         let (sw, sh) = sq.dimensions();
         let mut data = sq.into_raw();
+        let bgra = data.clone();
         for p in data.chunks_exact_mut(4) {
             p.swap(0, 2); // BGRA -> RGBA
             let a = p[3] as u32;
@@ -58,7 +68,7 @@ impl Art {
                 *c = ((*c as u32 * a + 127) / 255) as u8;
             }
         }
-        Some(Art { pix: sk::Pixmap::from_vec(data, sk::IntSize::from_wh(sw, sh)?)? })
+        Some(Art { pix: sk::Pixmap::from_vec(data, sk::IntSize::from_wh(sw, sh)?)?, bgra })
     }
 
     pub fn side(&self) -> u32 {
@@ -214,10 +224,13 @@ pub fn blur(buf: &mut [f32], w: usize, h: usize, sigma: f32) {
 
 /// Draws one frame. Returns `(width, height, straight-alpha BGRA)` for a GPUI image.
 pub fn render(s: &Scene, art: Option<&Art>) -> Option<(u32, u32, Vec<u8>)> {
-    let mut pix = sk::Pixmap::new(s.side, s.side)?;
     let k = s.scale;
     let poly = shapes::outline(s.a, s.b, s.e, s.cx * k, s.cy * k, s.radius * k, s.rot, s.points.max(3));
     let path = polygon(&poly, 0.0, 0.0)?;
+    if let Some(art) = art.filter(|a| plain_clip(s, a)) {
+        return Some(clip_art(s.side, &path, art));
+    }
+    let mut pix = sk::Pixmap::new(s.side, s.side)?;
 
     // 1. The shadow under the shape (app.js:2546-2552: fill() with shadowColor set
     //    paints the blurred, offset silhouette first). The pixmap is still empty here.
@@ -309,6 +322,43 @@ pub fn render(s: &Scene, art: Option<&Art>) -> Option<(u32, u32, Vec<u8>)> {
     Some((w, h, data))
 }
 
+/// Whether frame `s` is only `art` clipped to the shape: no shadow, ring or visible
+/// fill, the art exactly covering the sprite pixel for pixel (the now-playing cover).
+fn plain_clip(s: &Scene, art: &Art) -> bool {
+    let half = s.side as f32 / 2.0;
+    s.shadow.is_none()
+        && s.ring.is_none()
+        && s.fill.a <= 0.0
+        && art.side() == s.side
+        && art.pix.height() == s.side
+        && (s.art_d * s.scale - s.side as f32).abs() < 1.0
+        && (s.cx * s.scale - half).abs() < 0.5
+        && (s.cy * s.scale - half).abs() < 0.5
+}
+
+/// [`render`]'s quick path for a [`plain_clip`] frame: an anti-aliased coverage mask
+/// of the shape, then the art's own pixels copied row by row with the edge pixels'
+/// alpha scaled by their coverage. No resampling, no blending, no premultiply round
+/// trip: a morph frame of a big cover costs a few milliseconds instead of tens.
+fn clip_art(side: u32, path: &sk::Path, art: &Art) -> (u32, u32, Vec<u8>) {
+    let w = side as usize;
+    let mut out = vec![0u8; w * w * 4];
+    let Some(mut mask) = sk::Mask::new(side, side) else { return (side, side, out) };
+    mask.fill_path(path, sk::FillRule::Winding, true, sk::Transform::identity());
+    for (y, row) in mask.data().chunks_exact(w).enumerate() {
+        let Some(x0) = row.iter().position(|&v| v != 0) else { continue };
+        let x1 = w - row.iter().rev().position(|&v| v != 0).unwrap_or(0);
+        let (a, b) = ((y * w + x0) * 4, (y * w + x1) * 4);
+        out[a..b].copy_from_slice(&art.bgra[a..b]);
+        for (px, &v) in out[a..b].chunks_exact_mut(4).zip(&row[x0..x1]) {
+            if v != 255 {
+                px[3] = ((px[3] as u32 * v as u32 + 127) / 255) as u8;
+            }
+        }
+    }
+    (side, side, out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,7 +420,8 @@ mod tests {
         let row: Vec<u8> = [blue, blue, red, red].concat();
         let px = [row.clone(), row].concat();
         let art = Art::from_bgra(4, 2, &px, 64).unwrap();
-        assert_eq!(art.side(), 2);
+        // Scaled up to the side asked for.
+        assert_eq!(art.side(), 64);
         let circle = &PROFILES[4];
         let img = render(&scene(circle), Some(&art)).unwrap();
         let at = |x: u32, y: u32| {
@@ -381,6 +432,41 @@ mod tests {
         assert!(at(35, 50)[0] > 200 && at(35, 50)[2] < 60, "{:?}", at(35, 50));
         assert!(at(65, 50)[2] > 200 && at(65, 50)[0] < 60, "{:?}", at(65, 50));
         assert_eq!(at(3, 3), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn the_quick_clip_matches_the_canvas_path() {
+        // A plain now-playing frame (no fill, shadow or ring; art 1:1) takes the quick
+        // path; it must look like the full drawing of the same frame.
+        let mut px = Vec::new();
+        for y in 0..80u32 {
+            for x in 0..80u32 {
+                px.extend_from_slice(&[(x * 3) as u8, (y * 3) as u8, 128, 255]);
+            }
+        }
+        let art = Art::from_bgra(80, 80, &px, 80).unwrap();
+        let (a, b) = (&PROFILES[0], &PROFILES[3]);
+        let mut sc = scene(a);
+        sc.b = b;
+        sc.e = 0.4;
+        sc.side = 80;
+        sc.cx = 40.0;
+        sc.cy = 40.0;
+        sc.radius = 40.0;
+        sc.art_d = 80.0;
+        sc.fill = Rgba { a: 0.0, ..WHITE };
+        assert!(plain_clip(&sc, &art));
+        let quick = render(&sc, Some(&art)).unwrap();
+        // The same frame through the canvas path (a fill that does not show).
+        sc.fill = Rgba { a: 1e-9, ..WHITE };
+        assert!(!plain_clip(&sc, &art));
+        let slow = render(&sc, Some(&art)).unwrap();
+        let worst = quick.2.iter().zip(&slow.2).enumerate().filter(|(i, _)| {
+            // Colour of nearly clear edge pixels is noise after un-premultiplying.
+            let a = i - i % 4 + 3;
+            i % 4 == 3 || quick.2[a] > 64
+        }).map(|(_, (q, s))| (*q as i32 - *s as i32).abs()).max().unwrap();
+        assert!(worst <= 6, "worst channel difference {worst}");
     }
 
     #[test]

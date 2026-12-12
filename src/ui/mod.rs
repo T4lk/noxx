@@ -1049,6 +1049,21 @@ impl NoxxApp {
             self.search_open = false;
         } else if self.route == Route::NowPlaying {
             self.go_back(cx);
+        } else if self.layout(window, cx).compact {
+            // Android's Back arrives as escape: back through the pages, then to Home, then
+            // the app goes to the background (finishing the activity would stop the music).
+            if self.route == Route::Home {
+                crate::system::back::to_background();
+            } else if !mobile::top_level(&self.route) {
+                if self.back.is_empty() {
+                    let full = glow::full_layout(&self.state.read(cx).prefs);
+                    self.go(mobile::tab_root(&self.route, full), cx);
+                } else {
+                    self.go_back(cx);
+                }
+            } else {
+                self.go(Route::Home, cx);
+            }
         }
         cx.notify();
     }
@@ -1327,23 +1342,71 @@ impl Render for NoxxApp {
             Route::Wrapped => self.wrapped_view(view, window, cx),
         };
         let epoch = self.view_gen;
-        let main = div()
-            .id("main")
-            .w(px(lay.main_w))
-            .h_full()
-            .flex_none()
-            .relative()
-            .when(!lay.compact, |d| d.rounded(rx(CARD_R)))
-            .bg(c(PANEL))
-            .overflow_hidden()
-            .child(main)
-            .with_animation(("page", epoch), motion::anim(motion::PAGE_MS), |d, t| {
-                d.opacity(t).mt(px(4.0 * (1.0 - t)))
-            });
+        // Phone: edge to edge. The page's surface fills the window behind the status bar,
+        // the top bar, the mini player, the tabs and the gesture area, which all sit on it
+        // with no fill of their own; the page itself is padded clear of them. Now Playing
+        // pads itself, so its glow and banner run under the system bars too.
+        let main = if lay.compact {
+            let np = self.route == Route::NowPlaying;
+            let (top, bottom) = if np {
+                (0.0, 0.0)
+            } else {
+                (lay.inset_top + COMPACT_TOPBAR_H, COMPACT_NOW_H + COMPACT_NAV_H + lay.inset_bottom)
+            };
+            div()
+                .id("main")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .bg(c(PANEL))
+                .flex()
+                .flex_col()
+                .pt(px(top))
+                .pb(px(bottom))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .relative()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .size_full()
+                                .relative()
+                                .child(main)
+                                .with_animation(("page", epoch), motion::anim(motion::PAGE_MS), |d, t| {
+                                    d.opacity(t).mt(px(4.0 * (1.0 - t)))
+                                }),
+                        )
+                        // No edge fades: PANEL can be see-through, and a PANEL fade over
+                        // the PANEL surface drew a darker strip under the top bar.
+                )
+                .into_any_element()
+        } else {
+            div()
+                .id("main")
+                .w(px(lay.main_w))
+                .h_full()
+                .flex_none()
+                .relative()
+                .rounded(rx(CARD_R))
+                .bg(c(PANEL))
+                .overflow_hidden()
+                .child(main)
+                .with_animation(("page", epoch), motion::anim(motion::PAGE_MS), |d, t| {
+                    d.opacity(t).mt(px(4.0 * (1.0 - t)))
+                })
+                .into_any_element()
+        };
 
         let mut body = div().flex_1().min_h_0().flex();
+        // Compact: `main` is laid under the bars; `body` is the room between them.
+        let mut compact_main = None;
         body = if lay.compact {
-            body.child(main)
+            compact_main = Some(main);
+            body
         } else {
             body.pl(px(12.0))
                 .pr(px(12.0))
@@ -1423,17 +1486,16 @@ impl Render for NoxxApp {
             .when(dragging, |d| d.cursor_pointer())
             .capture_key_down(cx.listener(Self::on_key_capture))
             .children(backdrop)
+            .children(compact_main)
             .map(|d| {
                 if lay.compact {
-                    // The status bar and the top bar on the page's own surface, so the page
-                    // runs up under them without an edge.
+                    // The status bar and the top bar: clear, on the page's own surface.
                     let bar = (self.route != Route::NowPlaying).then(|| self.compact_top_bar(lay, window, cx));
                     d.child(
                         div()
                             .flex_none()
                             .flex()
                             .flex_col()
-                            .bg(c(PANEL))
                             .child(div().h(px(lay.inset_top)).flex_none())
                             .children(bar),
                     )
@@ -1442,10 +1504,28 @@ impl Render for NoxxApp {
                 }
             })
             .child(body)
-            .when(!(lay.compact && self.route == Route::NowPlaying), |d| d.child(self.playbar(lay, window, cx)))
-            .when(lay.compact, |d| {
-                d.child(self.bottom_nav(lay, cx))
-                    .child(div().h(px(lay.inset_bottom)).flex_none())
+            .map(|d| {
+                if !lay.compact {
+                    return d.child(self.playbar(lay, window, cx));
+                }
+                // Phone: the mini player, the tabs and the gesture area, clear on the
+                // page's surface, which deepens a little towards the bottom edge.
+                let np = self.route == Route::NowPlaying;
+                let mini = (!np).then(|| self.playbar(lay, window, cx));
+                d.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .bg(linear_gradient(
+                            180.0,
+                            linear_color_stop(c(GROUND).opacity(0.0), 0.0),
+                            linear_color_stop(c(GROUND).opacity(if np { 0.35 } else { 0.55 }), 1.0),
+                        ))
+                        .children(mini)
+                        .child(self.bottom_nav(lay, cx))
+                        .child(div().h(px(lay.inset_bottom)).flex_none()),
+                )
             })
             .children(self.search_popup(lay, window, cx))
             .children(self.toasts_layer())

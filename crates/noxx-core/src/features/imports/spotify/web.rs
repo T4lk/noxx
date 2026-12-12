@@ -108,11 +108,13 @@ pub async fn login_with_cookie(dir: &Path, sp_dc: &str) -> Result<Value, String>
     Ok(status(dir))
 }
 
-/// Liked Songs of the signed-in account: { likes: Item[], total }.
+/// Liked Songs of the signed-in account: { likes: Item[], total, skipped: Skip[], error? }.
+/// `skipped` are entries that can't be looked up (podcast episodes, nameless entries), with
+/// the reason; `error` says why reading stopped early (what was read is still in `likes`).
 pub async fn likes(app: &AppHandle, dir: &Path) -> Result<Value, String> {
     let s = load(dir).ok_or("Sign in to Spotify first.")?;
     match guest::liked(&s.sp_dc).await {
-        Ok((likes, total)) => Ok(json!({ "likes": likes, "total": total })),
+        Ok(l) => Ok(json!({ "likes": l.items, "total": l.total, "skipped": l.skipped, "error": l.error })),
         Err(e) if e.contains("SIGNED_OUT") => {
             logout(app, dir);
             Err("Your Spotify sign-in has expired. Sign in again.".into())

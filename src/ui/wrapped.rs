@@ -392,6 +392,10 @@ impl NoxxApp {
 
         let w = match load {
             Load::Ready(w) => w,
+            Load::Failed(e) => {
+                let el = super::widgets::failed_state(&e, cx.listener(move |this, _, _, cx| this.state.update(cx, |s, cx| s.load_wrapped(period, back, cx))));
+                return self.page("wrapped", vec![header, el]);
+            }
             other => {
                 let el = Self::loading_state(&other).unwrap_or_else(|| div().into_any_element());
                 return self.page("wrapped", vec![header, el]);
@@ -746,6 +750,7 @@ impl NoxxApp {
             let (plays, _) = w.top_counts.get(i).copied().unwrap_or_default();
             let src = src.clone();
             let tm = t.clone();
+            let tm2 = t.clone();
             let frac = plays as f32 / max as f32;
             let row = self
                 .surface(format!("wrap-song-{i}"), c(RAISED).opacity(0.0), c(HOVER), c(HIGHEST), 16.0, cx)
@@ -791,7 +796,12 @@ impl NoxxApp {
                 )
                 .child(div().flex_none().w(px(if small { 58.0 } else { 72.0 })).text_right().text_size(tx(13.0)).text_color(c(DIM)).child(plural(plays as usize, "play", "plays")))
                 .on_click(cx.listener(move |this, _, _, cx| this.play_from(&src, i, cx)))
-                .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.open_track_menu(&tm, None, ev.position, cx)));
+                .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.open_track_menu(&tm, None, ev.position, cx)))
+                .on_aux_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                    if this.wants_aux_menu(ev) {
+                        this.open_track_menu(&tm2, None, ev.position(), cx)
+                    }
+                }));
             list = list.child(enter(row, ("wrap-song-in", pkey << 8 | i as u64), i + 1));
         }
         tile(

@@ -610,7 +610,7 @@ impl NoxxApp {
                 }
             }
             ModalKind::SpotifySignIn if in_app_sign_in() => {
-                if let Some(page) = crate::system::dialogs::web_login(SPOTIFY_LOGIN, "https://open.spotify.com/", "sp_dc") {
+                if let Some(page) = crate::system::dialogs::web_login(SPOTIFY_LOGIN, &["https://open.spotify.com/"], "sp_dc") {
                     cx.spawn(async move |this, cx| {
                         let r = page.await;
                         let _ = this.update(cx, |this, cx| {
@@ -660,8 +660,8 @@ impl NoxxApp {
                 "Connect SoundCloud",
                 Some(if in_app_sign_in() {
                     "Sign in to sync your likes and playlists. Your likes sync on launch and every 30 minutes. \
-                     SoundCloud's sign-in page opens inside noxx: use your email and password there \
-                     (Google and Apple sign-in don't work in it)."
+                     SoundCloud's sign-in page opens inside noxx. Sign in with your email there, or tap \
+                     Continue with Google to finish in Chrome, where your Google account is already signed in."
                         .to_string()
                 } else {
                     "Sign in to sync your likes and playlists. Your likes sync on launch and every 30 minutes."
@@ -683,8 +683,9 @@ impl NoxxApp {
             ModalKind::SpotifySignIn if in_app_sign_in() => (
                 "Sign in to Spotify",
                 Some(
-                    "Spotify's sign-in page opens inside noxx. Sign in with your email and password or a \
-                     one-time code (Google, Facebook and Apple don't work in it). noxx keeps only the \
+                    "Spotify's sign-in page opens inside noxx. Sign in with your email and password, a \
+                     one-time code sent by email, or Continue with Google (it asks for your Google \
+                     password: this page can't use the phone's Google sign-in). noxx keeps only the \
                      session cookie, in its data folder, to read your Liked songs."
                         .to_string(),
                 ),

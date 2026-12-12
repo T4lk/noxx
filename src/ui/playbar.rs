@@ -202,6 +202,21 @@ impl NoxxApp {
         let live: Rc<dyn Fn(&mut NoxxApp, f32, &mut Context<NoxxApp>)> = Rc::new(|this, v, _| {
             this.seek_preview = Some(v);
         });
+        // Nothing to seek without a track.
+        let seek_drag = Rc::new(move |this: &mut NoxxApp, cx: &mut Context<NoxxApp>| {
+            this.state.read(cx).player.current.as_ref()?;
+            Some(SliderDrag {
+                key: key.into(),
+                lo: 0.0,
+                hi: 1.0,
+                step: 0.0,
+                vertical: false,
+                live: live.clone(),
+                commit: Some(commit.clone()),
+                last: frac,
+            })
+        });
+        let seek_drag2 = seek_drag.clone();
         div()
             .id(key)
             .h(px(SEEK_H))
@@ -211,6 +226,7 @@ impl NoxxApp {
             .relative()
             .cursor_pointer()
             .child(probe(&cell))
+            .child(super::widgets::touch_slider(key.into(), move |this, cx| seek_drag(this, cx), cx))
             .child(bar)
             .children(hover_tip)
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -229,23 +245,9 @@ impl NoxxApp {
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    if this.state.read(cx).player.current.is_none() {
-                        return;
+                    if let Some(d) = seek_drag2(this, cx) {
+                        this.begin_drag(d, ev.position, cx);
                     }
-                    this.begin_drag(
-                        SliderDrag {
-                            key: key.into(),
-                            lo: 0.0,
-                            hi: 1.0,
-                            step: 0.0,
-                            vertical: false,
-                            live: live.clone(),
-                            commit: Some(commit.clone()),
-                            last: frac,
-                        },
-                        ev.position,
-                        cx,
-                    );
                 }),
             )
             .into_any_element()
@@ -350,6 +352,8 @@ impl NoxxApp {
         let knob = 16.0;
         let set: Rc<dyn Fn(&mut NoxxApp, f32, &mut Context<NoxxApp>)> = Rc::new(|this, v, cx| this.state.update(cx, |s, cx| s.set_volume(v, cx)));
         let (set_wheel, set_reset) = (set.clone(), set.clone());
+        let vol_drag = Rc::new(move || SliderDrag { key: KEY.into(), lo: 0.0, hi: 100.0, step: 1.0, vertical: false, live: set.clone(), commit: None, last: value });
+        let vol_drag2 = vol_drag.clone();
         div()
             .id(KEY)
             .w(px(width))
@@ -360,6 +364,7 @@ impl NoxxApp {
             .items_center()
             .cursor_pointer()
             .child(probe(&cell))
+            .child(super::widgets::touch_slider(KEY.into(), move |_, _| Some(vol_drag()), cx))
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 if *h {
                     this.hover = Some(KEY.into());
@@ -376,11 +381,7 @@ impl NoxxApp {
                         set_reset(this, 100.0, cx);
                         return;
                     }
-                    this.begin_drag(
-                        SliderDrag { key: KEY.into(), lo: 0.0, hi: 100.0, step: 1.0, vertical: false, live: set.clone(), commit: None, last: value },
-                        ev.position,
-                        cx,
-                    );
+                    this.begin_drag(vol_drag2(), ev.position, cx);
                 }),
             )
             // The wheel steps the volume by 5 (Tauri app.js:2977).
@@ -425,7 +426,7 @@ impl NoxxApp {
 
     pub(super) fn playbar(&mut self, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if lay.compact {
-            return self.mini_bar(cx);
+            return self.mini_bar(window, cx);
         }
         let st = self.state.read(cx);
         let cur = st.player.current.clone();
@@ -631,7 +632,7 @@ impl NoxxApp {
 
     /// The compact mini player: cover, title and artist, play/pause and next over a thin
     /// progress line. A tap anywhere but the buttons opens Now Playing (or leaves it).
-    fn mini_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn mini_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let st = self.state.read(cx);
         let cur = st.player.current.clone();
         let dur = st.player.duration_ms;
@@ -676,28 +677,38 @@ impl NoxxApp {
                 .child(play)
                 .child(next)
         });
+        // "Shaped cover in the bottom bar": the bar's turning, morphing shape.
+        let art = cur.as_ref().and_then(|t| t.artwork.as_deref());
+        let art_el = if self.state.read(cx).prefs.m3_cover {
+            self.mini_cover(art, 44.0, window, cx)
+        } else {
+            cover(art, 44.0, 10.0)
+        };
+        // Along the card's bottom edge, inside its rounding.
         let line = div()
             .absolute()
-            .bottom(px(3.0))
-            .left(px(14.0))
-            .right(px(14.0))
-            .h(px(2.5))
-            .rounded(rx(1.25))
+            .bottom_0()
+            .left(px(10.0))
+            .right(px(10.0))
+            .h(px(2.0))
+            .rounded(rx(1.0))
             .bg(c(TEXT).opacity(0.1))
-            .child(div().h_full().w(relative(frac)).rounded(rx(1.25)).bg(c(ACCENT)));
+            .child(div().h_full().w(relative(frac)).rounded(rx(1.0)).bg(c(ACCENT)));
+        // A light tonal card on the page's surface (the dock has no fill of its own), so
+        // it reads as one tap target without a slab behind it.
         let bar = self
-            .surface("mb", c(RAISED), c(RAISED), c(HIGHEST), 16.0, cx)
+            .surface("mb", c(TEXT).opacity(0.07), c(TEXT).opacity(0.1), c(TEXT).opacity(0.14), 14.0, cx)
+            .relative()
             .size_full()
             .overflow_hidden()
             .flex()
             .items_center()
-            .gap(px(10.0))
-            .pl(px(6.0))
+            .gap(px(12.0))
+            .pl(px(8.0))
             .pr(px(4.0))
             .cursor_pointer()
-            .shadow(super::widgets::soft_shadow())
             .on_click(cx.listener(|this, _, _, cx| this.toggle_now_playing(cx)))
-            .child(cover(cur.as_ref().and_then(|t| t.artwork.as_deref()), 44.0, 12.0))
+            .child(art_el)
             .child(text)
             .children(controls)
             .when(cur.is_some(), |d| d.child(line));
@@ -705,7 +716,8 @@ impl NoxxApp {
             .flex_none()
             .h(px(COMPACT_NOW_H))
             .px(px(8.0))
-            .py(px(4.0))
+            .pt(px(4.0))
+            .pb(px(2.0))
             .child(bar)
             .into_any_element()
     }

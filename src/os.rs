@@ -60,6 +60,7 @@ fn handle(
     state: &Entity<AppState>,
     window: AnyWindowHandle,
     sys: &SystemHandle,
+    show_now_playing: &dyn Fn(&mut App),
     cx: &mut App,
 ) {
     match ev {
@@ -88,6 +89,10 @@ fn handle(
         SystemEvent::Media(a) => match a {
             MediaAction::Raise => show_window(window, sys, cx),
             MediaAction::Quit => cx.quit(),
+            MediaAction::ShowNowPlaying => {
+                show_window(window, sys, cx);
+                show_now_playing(cx);
+            }
             a => state.update(cx, |s, cx| match a {
                 MediaAction::Play => {
                     if !s.player.playing {
@@ -107,6 +112,8 @@ fn handle(
                 }
                 MediaAction::SetPosition(d) => s.seek(d.as_millis() as u64, cx),
                 MediaAction::SetVolume(v) => s.set_volume((v as f32 * 100.0).clamp(0.0, 100.0), cx),
+                MediaAction::ToggleLike => s.like_current(cx),
+                MediaAction::ToggleShuffle => s.toggle_shuffle(cx),
                 _ => {}
             }),
         },
@@ -140,6 +147,8 @@ struct Pushed {
     playing: bool,
     duration_ms: u64,
     keep_awake: bool,
+    /// Liked / shuffle last sent (the Android player's buttons).
+    flags: Option<(bool, bool)>,
     /// Position sent with the last playback state, and when.
     position_ms: u64,
     position_at: Instant,
@@ -152,6 +161,7 @@ impl Default for Pushed {
             playing: false,
             duration_ms: 0,
             keep_awake: false,
+            flags: None,
             position_ms: 0,
             position_at: Instant::now(),
         }
@@ -229,6 +239,11 @@ fn sync(state: &Entity<AppState>, sys: &SystemHandle, last: &mut Pushed, cx: &Ap
         last.position_ms = now_ms;
         last.position_at = Instant::now();
     }
+    let flags = (p.current.as_ref().is_some_and(|t| s.is_liked(&t.key)), p.shuffle);
+    if last.flags != Some(flags) {
+        sys.set_media_flags(flags.0, flags.1);
+        last.flags = Some(flags);
+    }
     let awake = s.prefs.keep_awake && p.playing;
     if awake != last.keep_awake {
         sys.set_keep_awake(awake);
@@ -238,11 +253,13 @@ fn sync(state: &Entity<AppState>, sys: &SystemHandle, last: &mut Pushed, cx: &Ap
 
 /// Starts draining `events` and mirrors the player into the OS media session, tray,
 /// thumbnail buttons and keep-awake. Call once the main window is open.
+/// `show_now_playing` opens the Now Playing page (the Android player card was tapped).
 pub fn wire(
     state: Entity<AppState>,
     window: AnyWindowHandle,
     sys: SystemHandle,
     events: flume::Receiver<SystemEvent>,
+    show_now_playing: Rc<dyn Fn(&mut App)>,
     cx: &mut App,
 ) {
     // OS -> app
@@ -251,7 +268,7 @@ pub fn wire(
         cx.spawn(async move |cx| {
             while let Ok(ev) = events.recv_async().await {
                 let (state, sys) = (state.clone(), sys.clone());
-                cx.update(|cx| handle(ev, &state, window, &sys, cx));
+                cx.update(|cx| handle(ev, &state, window, &sys, &*show_now_playing, cx));
             }
         })
         .detach();

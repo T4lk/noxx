@@ -144,6 +144,10 @@ fn ms(t: Instant) -> u64 {
 }
 
 pub const YTDLP_MISSING: &str = "YTDLP_MISSING";
+/// Bytes googlevideo serves without a PO token in a capped session (measured: 1 132 660).
+const CAP_FREE: u64 = 1 << 20;
+/// Visitor sessions tried before settling for a capped link.
+const SESSION_TRIES: usize = 4;
 
 impl Yt {
     pub fn global() -> &'static Yt {
@@ -791,7 +795,38 @@ impl Yt {
     // ------------------------------------------------------------ streams
 
     /// InnerTube player: first client that returns a playable plain audio URL.
+    ///
+    /// Some visitor sessions are in a googlevideo experiment that serves a plain URL only up to
+    /// about 1.1 MB without a PO token (403 for any byte after that, whichever client asked and
+    /// however often the link is renewed: the cap belongs to the session). The link is checked
+    /// with a 1-byte read of its last byte; a capped one gets a new visitor session and another try.
     async fn player(&self, vid: &str) -> Result<(Stream, Value), String> {
+        let mut capped = None;
+        for attempt in 0..SESSION_TRIES {
+            if attempt > 0 {
+                self.forget_visitor();
+            }
+            let (s, v) = match self.player_once(vid).await {
+                Ok(found) => found,
+                Err(e) => match capped {
+                    Some(c) => return Ok(c),
+                    None => return Err(e),
+                },
+            };
+            match self.capped(&s).await {
+                false => return Ok((s, v)),
+                true => {
+                    log::warn!("youtube: {vid}: visitor session capped at ~1 MB (no PO token), new session (try {})", attempt + 1);
+                    capped = Some((s, v));
+                }
+            }
+        }
+        // Every session was capped: the first megabyte still plays.
+        capped.ok_or_else(|| "no player client worked".into())
+    }
+
+    /// One pass over the player clients with the current visitor session.
+    async fn player_once(&self, vid: &str) -> Result<(Stream, Value), String> {
         let visitor = self.visitor().await;
         let mut last = String::from("no player client worked");
         for c in innertube::PLAYER_CLIENTS.iter() {
@@ -814,6 +849,19 @@ impl Yt {
             last = format!("{}: no audio formats", c.name);
         }
         Err(last)
+    }
+
+    /// The link answers 403 for its last byte (see [`Yt::player`]). Files that fit under the cap,
+    /// unknown sizes and network errors count as fine.
+    async fn capped(&self, s: &Stream) -> bool {
+        let Some(len) = s.clen.filter(|&n| n > CAP_FREE) else { return false };
+        let probe = tokio::time::timeout(Duration::from_secs(5), self.fetch_range(&s.url, len - 1, len - 1)).await;
+        matches!(probe, Ok(Ok(r)) if r.status().as_u16() == 403)
+    }
+
+    /// Drops the visitor session so the next call gets a new one.
+    fn forget_visitor(&self) {
+        *lock(&self.visitor) = (String::new(), None);
     }
 
     async fn ytdlp_stream(&self, vid: &str, itag: Option<u32>) -> Result<Stream, String> {
@@ -859,7 +907,8 @@ impl Yt {
         }
         let started = Instant::now();
         let mut direct_err = String::new();
-        if !lock(&self.no_direct).contains(vid) {
+        // `no_direct`: an InnerTube link of this video died mid-stream, yt-dlp first (when there is one).
+        if !lock(&self.no_direct).contains(vid) || self.ytdlp_bin().is_none() {
             match self.player(vid).await {
                 Ok((s, _)) => {
                     println!("[youtube] stream {vid}: innertube itag {:?} in {}ms", s.itag, ms(started));
@@ -1132,6 +1181,26 @@ mod tests {
     }
 
     // ---- live network: cargo test youtube -- --ignored --nocapture --test-threads=1
+
+    #[test]
+    #[ignore]
+    fn youtube_live_whole_file_readable() {
+        // Some visitor sessions only get ~1.1 MB of a plain link (403 after it); `player`
+        // must skip those. Several new sessions in a row, reading past the cap each time.
+        rt().block_on(async {
+            let yt = Yt::global();
+            for round in 0..8 {
+                yt.forget_visitor();
+                let t = Instant::now();
+                let (s, _) = yt.player("kJQP7kiw5Fk").await.unwrap();
+                let len = s.clen.unwrap();
+                let r = yt.fetch_range(&s.url, 2 << 20, (3 << 20) - 1).await.unwrap();
+                println!("session {round}: itag {:?}, {} for 2-3 MiB, resolved in {}ms", s.itag, r.status(), ms(t));
+                assert_eq!(r.status().as_u16(), 206);
+                assert!(!yt.capped(&s).await && len > CAP_FREE);
+            }
+        });
+    }
 
     fn rt() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap()

@@ -59,6 +59,17 @@ pub fn set_system_insets(top: f32, bottom: f32) {
 /// in `android_main`, before [`run`].
 pub use noxx_core::platform;
 
+/// The lock-screen / notification media session: `noxx-android` installs the Java bridge
+/// (`android_media::set_sink`) and reports its buttons (`android_media::action`).
+#[cfg(target_os = "android")]
+pub use system::media::android as android_media;
+
+/// What Android's Back on the first page does: `noxx-android` moves the task to the
+/// background, so the music keeps playing.
+pub fn set_back_to_background(f: Box<dyn Fn() + Send + Sync>) {
+    system::back::set_to_background(f);
+}
+
 /// Runs noxx until it quits. On Android `noxx-android` calls it from `android_main`, after
 /// setting up the platform, logcat and `NOXX_DATA_DIR`.
 pub fn run() {
@@ -193,7 +204,7 @@ pub fn run() {
             }
         });
         cx.spawn(async move |cx| {
-            let (any_window, _root) = open.await.expect("failed to open the window");
+            let (any_window, root) = open.await.expect("failed to open the window");
             cx.update(|cx| {
                 let _ = any_window.update(cx, |_, window, cx| {
                     sys.attach_window(system::window::hwnd_of(window));
@@ -209,7 +220,10 @@ pub fn run() {
                         }
                     });
                 });
-                os::wire(state.clone(), any_window, sys.clone(), sys_events, cx);
+                let show_now_playing: Rc<dyn Fn(&mut App)> = Rc::new(move |cx: &mut App| {
+                    root.update(cx, |app, cx| app.go(ui::Route::NowPlaying, cx));
+                });
+                os::wire(state.clone(), any_window, sys.clone(), sys_events, show_now_playing, cx);
                 {
                     // The mini player's "Open noxx" brings this window back like the tray does.
                     let sys = sys.clone();

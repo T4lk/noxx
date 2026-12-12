@@ -24,7 +24,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// The hero tile's corners.
 const HERO_R: f32 = 28.0;
@@ -53,9 +53,8 @@ struct HeroArt {
 struct HeroCache {
     art: HashMap<String, Arc<HeroArt>>,
     pending: Option<String>,
-    /// The glow: for which cover, at which canvas size, and when it was drawn.
+    /// The glow: for which cover/theme/centre, at which canvas size, and when it was drawn.
     glow: Option<(String, (u32, u32), Arc<RenderImage>, Instant)>,
-    t0: Option<Instant>,
     old: Vec<Arc<RenderImage>>,
 }
 
@@ -76,9 +75,9 @@ fn hero_art(w: f32, body_h: f32) -> f32 {
     (body_h * 0.3).clamp(max.min(112.0), max).floor()
 }
 
-/// The phone hero's centred cover: 60% of the tile, less on short screens.
+/// The phone hero's centred cover: 68% of the tile, less on short screens.
 fn compact_art(w: f32, body_h: f32) -> f32 {
-    (w * 0.6).min(body_h * 0.34).floor()
+    (w * 0.68).min(body_h * 0.38).floor()
 }
 
 /// The hero's cover size: [`compact_art`] on a phone, else [`hero_art`].
@@ -86,11 +85,47 @@ fn art_for(lay: Layout) -> f32 {
     if lay.compact { compact_art(lay.content_w(), lay.body_h) } else { hero_art(lay.content_w(), lay.body_h) }
 }
 
+/// How far the phone's folded bar is in (0..1) with the list scrolled `y` (UI px)
+/// under a hero whose cover is `art` tall: it fades in over 48 px as the hero's title
+/// (pad, tile padding, cover, gap) passes under the bar.
+fn fold_progress(y: f32, art: f32) -> f32 {
+    let title_top = 16.0 + 20.0 + art + 16.0;
+    ((y - (title_top - 64.0)) / 48.0).clamp(0.0, 1.0)
+}
+
+/// Like [`super::widgets::probe`], and draws again when the size changed, so whatever
+/// reads `cell` (the glow's canvas, the rows' room under the hero) catches up at once.
+fn probe_refresh(cell: &super::BoundsCell) -> impl IntoElement {
+    let cell = cell.clone();
+    canvas(
+        move |b, window, _| {
+            let changed = cell.get().size != b.size;
+            cell.set(b);
+            if changed {
+                window.on_next_frame(|w, _| w.refresh());
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
 /// A stable animation key for a page.
 fn page_hash(s: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     s.hash(&mut h);
     h.finish()
+}
+
+/// The error of a failed load.
+pub(super) fn failed_of<T>(l: Option<&Load<T>>) -> Option<String> {
+    match l {
+        Some(Load::Failed(e)) => Some(e.clone()),
+        _ => None,
+    }
 }
 
 /// "A · B · C" without empty or repeated parts.
@@ -172,34 +207,34 @@ impl NoxxApp {
         None
     }
 
-    /// The noxx glow in the cover's colours, drifting around `centre` (host px, with the
-    /// art's width) on its own clock. Still with motion off or in Performance mode; redrawn
-    /// at most ~20 times a second (it moves slowly, and the list below rebuilds with it).
-    fn detail_glow(&mut self, url: &str, host: (f32, f32), centre: (f32, f32, f32), pair: (u32, u32), window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The noxx glow in the cover's colours around `centre` (host px, with the art's
+    /// width). Painted once per (cover, canvas size, theme) and reused: it does not drift,
+    /// so a still page draws nothing new (a fresh texture every few frames lands
+    /// elsewhere in the atlas and the stretched edges shimmered).
+    fn detail_glow(&mut self, url: &str, host: (f32, f32), centre: (f32, f32, f32), pair: (u32, u32), cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = &self.state.read(cx).prefs;
         let light = super::glow::is_light(p, self.glow.auto);
-        let live = motion::ui_motion() && !p.perf_mode;
         let (hw, hh) = host;
         if hw < 1.0 || hh < 1.0 {
             return None;
         }
-        let now = Instant::now();
-        let every = motion::frame().max(Duration::from_millis(50));
         let (w, h) = orb_canvas(hw, hh);
+        // The centre in whole canvas px, so a sub-pixel change of the host cannot repaint it.
+        let (sx, sy) = (w as f32 / hw, h as f32 / hh);
+        let (cx0, cy0, base) = ((centre.0 * sx).round() + 1.0, (centre.1 * sy).round() + 1.0, (centre.2 * sx).round());
+        let key = format!("{url}|{light}|{cx0}|{cy0}|{base}|{:06x}{:06x}", pair.0, pair.1);
         let img_ = HERO.with(|cell| {
             let mut hc = cell.borrow_mut();
-            let t = if live { now.duration_since(*hc.t0.get_or_insert(now)).as_secs_f32() } else { 1.0 };
             let due = match &hc.glow {
-                Some((u, size, _, at)) => u != url || *size != (w, h) || (live && now.duration_since(*at) >= every),
+                Some((k, size, _, _)) => *k != key || *size != (w, h),
                 None => true,
             };
             if due {
-                let (sx, sy) = (w as f32 / hw, h as f32 / hh);
+                let t = 1.0f32;
                 let st = OrbState { energy: 0.55 + 0.2 * (t * 1.1).sin(), mid: 0.5 + 0.2 * (t * 0.8 + 1.7).sin(), t };
                 let (a, b) = (shade(pair.0, 0.2, light), shade(pair.1, 0.14, light));
-                let (cx0, cy0, base) = (centre.0 * sx + 1.0, centre.1 * sy + 1.0, centre.2 * sx);
                 let mut o: Vec<Orb> = orbs(&st, 0.7, (cx0, cy0, base), a, b).to_vec();
-                // A third, faint orb wandering across the tile.
+                // A third, faint orb off to the side of the tile.
                 o.push(Orb {
                     x: w as f32 * (0.55 + 0.25 * (t * 0.23).cos()),
                     y: h as f32 * (0.4 + 0.2 * (t * 0.37).sin()),
@@ -208,24 +243,20 @@ impl NoxxApp {
                     rgb: b,
                 });
                 if let Some(img) = super::glow::render_image(orb_pad(orb_pixels(w + 2, h + 2, &o)))
-                    && let Some((_, _, old, _)) = hc.glow.replace((url.to_string(), (w, h), img, now))
+                    && let Some((_, _, old, _)) = hc.glow.replace((key, (w, h), img, Instant::now()))
                 {
                     hc.old.push(old);
                 }
             }
             hc.glow.as_ref().map(|g| g.2.clone())
         })?;
-        if live {
-            motion::request_tick_in(every, window, cx);
-        }
-        // Exactly over the host, its corners rounded with the host's.
+        // Exactly over the host (whatever its size this frame), corners rounded with it.
         Some(
             div()
                 .absolute()
                 .top_0()
                 .left_0()
-                .w(px(hw))
-                .h(px(hh))
+                .size_full()
                 .child(img(img_).size_full().object_fit(ObjectFit::Fill).opacity(if light { 0.65 } else { 0.85 }).rounded(rx(HERO_R)))
                 .into_any_element(),
         )
@@ -277,26 +308,31 @@ impl NoxxApp {
         let stack = compact || w < 280.0;
         let art_size = if compact { compact_art(w, body_h) } else { hero_art(w, body_h) };
         let cell = self.cell("detail-hero");
-        let measured = f32::from(cell.get().size.height);
-        let hh = if measured > 0.0 { measured } else { art_size + 56.0 };
+        // The tile's last measured size in whole px (the first frame guesses).
+        let msz = cell.get().size;
+        let (mw, mh) = (f32::from(msz.width).round(), f32::from(msz.height).round());
+        let hw = if mw > 0.0 { mw } else { w };
+        let hh = if mh > 0.0 { mh } else { art_size + 56.0 };
         let art = self.detail_art(h.art_src.as_deref(), window, cx);
         let url = h.art_src.as_deref().map(|s| super::images::sized(s, 200.0)).unwrap_or_default();
         let centre = if compact {
-            (w / 2.0, 20.0 + art_size / 2.0, art_size * 1.4)
+            (hw / 2.0, 20.0 + art_size / 2.0, art_size * 1.4)
         } else if !stack {
             (if wide { 32.0 } else { 20.0 } + art_size / 2.0, hh / 2.0, art_size * 1.5)
         } else {
-            (w * 0.3, hh * 0.3, art_size * 1.6)
+            (hw * 0.3, hh * 0.3, art_size * 1.6)
         };
-        let glow = art.as_ref().and_then(|a| self.detail_glow(&url, (w, hh), centre, a.pair, window, cx));
+        let glow = art.as_ref().and_then(|a| self.detail_glow(&url, (hw, hh), centre, a.pair, cx));
         let backdrop = Self::detail_backdrop(art.as_ref(), id);
         let title_size = if wide {
             (w * 0.05).clamp(34.0, 52.0)
-        } else if !compact && w >= 460.0 {
+        } else if compact || w >= 460.0 {
             30.0
         } else {
             24.0
         };
+        // A phone: semibold, a touch tighter.
+        let (title_lh, title_weight) = if compact { (34.0, FontWeight::SEMIBOLD) } else { (title_size * 1.12, FontWeight::MEDIUM) };
         let shadow_r = if round { art_size / 2.0 } else { 24.0 };
         let kicker = div()
             .h(px(26.0))
@@ -316,13 +352,14 @@ impl NoxxApp {
             .flex_col()
             .gap(px(10.0))
             .when(compact, |d| d.w_full().items_center().text_center())
-            .child(enter(div().flex().child(kicker), ("detail-k", id), 1))
+            // A phone drops the "Playlist" / "Artist" chip: the page says what it is.
+            .when(!compact, |d| d.child(enter(div().flex().child(kicker), ("detail-k", id), 1)))
             .child(enter(
                 div()
                     .when(compact, |d| d.w_full())
                     .text_size(tx(title_size))
-                    .line_height(tx(title_size * 1.12))
-                    .font_weight(FontWeight::MEDIUM)
+                    .line_height(tx(title_lh))
+                    .font_weight(title_weight)
                     .text_color(c(TEXT))
                     .line_clamp(2)
                     .child(h.title),
@@ -357,7 +394,7 @@ impl NoxxApp {
             .rounded(rx(HERO_R))
             .overflow_hidden()
             .bg(c(RAISED))
-            .child(super::widgets::probe(&cell))
+            .child(probe_refresh(&cell))
             .children(backdrop)
             .children(glow)
             .child(
@@ -392,25 +429,91 @@ impl NoxxApp {
         }
     }
 
-    /// The list under a hero: the hero padded like a page, then the rows.
-    fn detail_list_page(lay: Layout, hero: AnyElement, body: AnyElement) -> AnyElement {
+    /// The list under a hero: the hero padded like a page, then the rows. A swipe or
+    /// wheel on the hero scrolls the list too.
+    fn detail_list_page(&self, lay: Layout, hero: AnyElement, body: AnyElement, cx: &mut Context<Self>) -> AnyElement {
         div()
             .size_full()
             .flex()
             .flex_col()
-            .child(div().flex_none().px(px(lay.pad())).pt(px(if lay.compact { 16.0 } else { 20.0 })).pb(px(if lay.compact { 10.0 } else { 14.0 })).child(hero))
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(lay.pad()))
+                    .pt(px(if lay.compact { 16.0 } else { 20.0 }))
+                    .pb(px(if lay.compact { 10.0 } else { 14.0 }))
+                    .on_scroll(self.scroll_list_from_header(cx))
+                    .child(hero),
+            )
             .child(body)
             .into_any_element()
     }
 
-    /// Phone: once a list of `n` rows taller than the page is scrolled, the hero gives
-    /// way to [`Self::detail_mini_head`] so the rows get the screen.
-    fn hero_folded(&self, lay: Layout, n: usize) -> bool {
-        if !lay.compact || n as f32 * row_h() <= lay.body_h {
-            return false;
+    /// A page still loading (track-list skeletons on a phone) or failed (with a retry).
+    fn detail_loading(&self, failed: Option<String>, lay: Layout, retry: impl Fn(&mut Self, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> AnyElement {
+        match failed {
+            Some(e) => super::widgets::failed_state(&e, cx.listener(move |this, _, _, cx| retry(this, cx))),
+            _ if lay.compact => {
+                super::tracks::set_compact_rows(true);
+                div().size_full().px(px(lay.pad())).pt(px(16.0)).child(super::widgets::skeleton_rows(8)).into_any_element()
+            }
+            _ => super::widgets::centered_spinner("page-spin"),
         }
-        let y = -f32::from(self.list_scroll.0.borrow().base_handle.offset().y) / scale();
-        y > 24.0
+    }
+
+    /// Phone: the rows' room above them for the hero laid over the list (window px),
+    /// from the hero block's last measured height (a guess on the very first frame).
+    fn overlay_top(&mut self, lay: Layout) -> f32 {
+        let h = f32::from(self.cell("detail-block").get().size.height);
+        if h > 0.0 { h } else { (art_for(lay) + 250.0) * scale() }
+    }
+
+    /// Phone: the list fills the page and the hero lies over its top, moved up with the
+    /// scroll so it leaves with the rows; the folded bar ([`Self::detail_mini_head`])
+    /// fades and slides in as the hero's title reaches the top. Both let scrolls through
+    /// to the list, so a swipe on them moves it.
+    fn detail_overlay_page(&mut self, lay: Layout, hero: AnyElement, mini: AnyElement, body: AnyElement) -> AnyElement {
+        let block = self.cell("detail-block");
+        let y = (-f32::from(self.list_scroll.0.borrow().base_handle.offset().y)).max(0.0);
+        let o = fold_progress(y / scale(), art_for(lay));
+        div()
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(body)
+            .child(
+                div()
+                    .id("detail-block")
+                    .absolute()
+                    .top(gpui_kit::px(-y))
+                    .left_0()
+                    .w_full()
+                    .px(px(lay.pad()))
+                    .pt(px(16.0))
+                    .pb(px(10.0))
+                    .block_mouse_except_scroll()
+                    .child(probe_refresh(&block))
+                    .child(hero),
+            )
+            .when(o > 0.0, |d| {
+                d.child(
+                    div()
+                        .id("detail-mini")
+                        .absolute()
+                        .top(px(-12.0 * (1.0 - o)))
+                        .left_0()
+                        .w_full()
+                        .px(px(lay.pad()))
+                        .py(px(8.0))
+                        .bg(c(PANEL))
+                        .opacity(o)
+                        .block_mouse_except_scroll()
+                        .child(mini),
+                )
+            })
+            .into_any_element()
     }
 
     /// The folded hero: a small cover, the title and subtitle, and a round Play.
@@ -461,42 +564,56 @@ impl NoxxApp {
         let synced = crate::likes::synced_text(st.account.signed_in, st.likes_page.spotify_connected);
         super::tracks::set_compact_rows(lay.compact);
         let sub = join_parts([plural(n, "song", "songs"), fmt_total(total), synced.to_string()]);
-        let hero = if self.hero_folded(lay, n) {
-            let art = Self::detail_cover(PlaylistKind::Liked, None, 48.0);
-            self.detail_mini_head("lk", art, "Liked Songs".into(), sub, ListSrc::Likes, cx)
-        } else {
-            let actions = self.play_buttons("lk", ListSrc::Likes, lay.compact, cx);
-            self.detail_hero(
-                "likes",
-                Hero {
-                    art: Self::detail_cover(PlaylistKind::Liked, None, art_for(lay)),
-                    art_src: first,
-                    kicker: "Playlist".into(),
-                    title: "Liked Songs".into(),
-                    sub,
-                    description: None,
-                },
-                false,
-                lay,
-                actions,
-                window,
-                cx,
-            )
-        };
+        let overlay = lay.compact && n > 0;
+        if overlay {
+            let top = self.overlay_top(lay);
+            super::tracks::set_list_top(top);
+        }
         let body = if n == 0 {
             empty_state(IconName::Heart, "No liked songs yet", Some("Tap the heart on any song.".into()))
         } else {
             self.track_list(ListSrc::Likes, RowOpts { hide_fav: true, like_badges: true }, cx)
         };
-        Self::detail_list_page(lay, hero, body)
+        let actions = self.play_buttons("lk", ListSrc::Likes, lay.compact, cx);
+        let hero = self.detail_hero(
+            "likes",
+            Hero {
+                art: Self::detail_cover(PlaylistKind::Liked, None, art_for(lay)),
+                art_src: first,
+                kicker: "Playlist".into(),
+                title: "Liked Songs".into(),
+                sub: sub.clone(),
+                description: None,
+            },
+            false,
+            lay,
+            actions,
+            window,
+            cx,
+        );
+        if overlay {
+            let art = Self::detail_cover(PlaylistKind::Liked, None, 48.0);
+            let mini = self.detail_mini_head("lk", art, "Liked Songs".into(), sub, ListSrc::Likes, cx);
+            return self.detail_overlay_page(lay, hero, mini, body);
+        }
+        self.detail_list_page(lay, hero, body, cx)
     }
 
     pub(super) fn page_view(&mut self, key: PageKey, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let st = self.state.read(cx);
         let page = match st.pages.get(&key) {
             Some(Load::Ready(p)) => p.clone(),
-            Some(other) => return Self::loading_state(other).unwrap_or_else(|| div().into_any_element()),
-            None => return super::widgets::centered_spinner("page-spin"),
+            other => {
+                let k = key.clone();
+                let failed = failed_of(other);
+                return self.detail_loading(failed, lay, move |this, cx| {
+                    let k = k.clone();
+                    this.state.update(cx, |s, cx| {
+                        s.pages.remove(&k);
+                        s.ensure_page(&k, cx)
+                    })
+                }, cx);
+            }
         };
         super::tracks::set_compact_rows(lay.compact);
         let src = ListSrc::Page(key.clone());
@@ -505,6 +622,11 @@ impl NoxxApp {
         let art_src = page.card.artwork.clone().or_else(|| page.tracks.iter().find_map(|t| t.artwork.clone()));
         // The subtitle may already count the songs ("12 songs"): no repeats.
         let sub = join_parts(page.card.subtitle.split(" · ").map(str::to_string).chain([plural(n, "song", "songs"), fmt_total(total)]));
+        let overlay = lay.compact && n > 0;
+        if overlay {
+            let top = self.overlay_top(lay);
+            super::tracks::set_list_top(top);
+        }
         let body = if n == 0 {
             empty_state(
                 IconName::ListMusic,
@@ -514,11 +636,10 @@ impl NoxxApp {
         } else {
             self.track_list(src.clone(), RowOpts::default(), cx)
         };
-        if self.hero_folded(lay, n) {
+        let mini = overlay.then(|| {
             let art = Self::detail_cover(page.card.kind, art_src.as_deref(), 48.0);
-            let head = self.detail_mini_head("pg", art, page.card.title.clone(), sub, src, cx);
-            return Self::detail_list_page(lay, head, body);
-        }
+            self.detail_mini_head("pg", art, page.card.title.clone(), sub.clone(), src.clone(), cx)
+        });
         let mut actions = self.play_buttons("pg", src.clone(), lay.compact, cx);
         if lay.compact && n > 0 {
             let tracks = page.tracks.clone();
@@ -577,7 +698,10 @@ impl NoxxApp {
             window,
             cx,
         );
-        Self::detail_list_page(lay, hero, body)
+        if let Some(mini) = mini {
+            return self.detail_overlay_page(lay, hero, mini, body);
+        }
+        self.detail_list_page(lay, hero, body, cx)
     }
 
     /// An artist page section: a tile with a shape badge, a title, a caption and an
@@ -618,8 +742,17 @@ impl NoxxApp {
         let st = self.state.read(cx);
         let a = match st.artists.get(id) {
             Some(Load::Ready(a)) => a.clone(),
-            Some(other) => return Self::loading_state(other).unwrap_or_else(|| div().into_any_element()),
-            None => return super::widgets::centered_spinner("artist-spin"),
+            other => {
+                let aid = id.to_string();
+                let failed = failed_of(other);
+                return self.detail_loading(failed, lay, move |this, cx| {
+                    let aid = aid.clone();
+                    this.state.update(cx, |s, cx| {
+                        s.artists.remove(&aid);
+                        s.ensure_artist(&aid, cx)
+                    })
+                }, cx);
+            }
         };
         let light = super::glow::is_light(&st.prefs, self.glow.auto);
         super::tracks::set_compact_rows(lay.compact);

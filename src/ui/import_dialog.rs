@@ -531,21 +531,32 @@ impl NoxxApp {
     fn import_row(&mut self, i: usize, t: &crate::imports::ImportTrack, s: &RowStatus, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let (glyph, color) = match s {
             RowStatus::Found { .. } => (IconName::CircleCheck, c(OK)),
-            RowStatus::NotFound | RowStatus::Failed(_) => (IconName::CircleX, c(DANGER)),
+            RowStatus::NotFound | RowStatus::Missed(_) | RowStatus::Failed(_) => (IconName::CircleX, c(DANGER)),
             RowStatus::Skipped(_) => (IconName::CircleMinus, c(MUTE)),
             RowStatus::Duplicate => (IconName::Copy, c(MUTE)),
             RowStatus::Pending => (IconName::Clock, c(BRIGHTER)),
         };
         let detail: Option<String> = match s {
             RowStatus::Found { title, artist, source } => Some(format!("{} · {}", if artist.is_empty() { title.clone() } else { format!("{artist} – {title}") }, source.label())),
-            RowStatus::NotFound => Some("Not found".into()),
-            RowStatus::Failed(e) => Some(e.clone()),
+            RowStatus::NotFound | RowStatus::Missed(_) => Some("Not found".into()),
+            RowStatus::Failed(_) => Some("Search failed".into()),
             RowStatus::Skipped(why) => Some(why.clone()),
-            RowStatus::Duplicate => Some("Already in the playlist".into()),
+            RowStatus::Duplicate => Some("Same song as another in the list (saved once)".into()),
             RowStatus::Pending => None,
         };
-        let who = if t.artist.is_empty() { String::new() } else { t.artist.clone() };
+        // Why a song wasn't imported goes on its second line (and whole in the tooltip).
+        let why = match s {
+            RowStatus::Missed(w) | RowStatus::Failed(w) if !w.is_empty() => Some(w.clone()),
+            _ => None,
+        };
+        let who = match (&why, t.artist.is_empty()) {
+            (Some(w), true) => w.clone(),
+            (Some(w), false) => format!("{} · {w}", t.artist),
+            (None, _) => t.artist.clone(),
+        };
         let mut row = div()
+            .id(("imp-row", i))
+            .when_some(why, |d, w| d.tooltip(tip(w)))
             .h(px(ROW_H))
             .px(px(14.0))
             .flex()
@@ -602,6 +613,8 @@ mod tests {
     #[test]
     fn filters() {
         assert!(RowFilter::Missing.keep(&RowStatus::NotFound));
+        assert!(RowFilter::Missing.keep(&RowStatus::Missed("Closest was …".into())));
+        assert!(RowFilter::Missing.keep(&RowStatus::Failed("Search failed: HTTP 429".into())));
         assert!(!RowFilter::Found.keep(&RowStatus::NotFound));
         assert!(RowFilter::Skipped.keep(&RowStatus::Skipped("Local file".into())));
         assert!(RowFilter::All.keep(&RowStatus::Pending));

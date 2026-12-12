@@ -26,7 +26,7 @@ impl<T: HasWindowHandle + HasDisplayHandle + ?Sized> ParentWindow for T {}
 /// there is none (the desktop), so callers fall back to their pasted-value flow.
 pub fn web_login(
     url: &'static str,
-    cookie_url: &'static str,
+    cookie_urls: &'static [&'static str],
     cookie: &'static str,
 ) -> Option<impl Future<Output = Result<noxx_core::platform::WebLogin, String>> + 'static> {
     if !noxx_core::platform::has_web_login() {
@@ -36,8 +36,11 @@ pub fn web_login(
     std::thread::Builder::new()
         .name("noxx-web-login".into())
         .spawn(move || {
-            let req = noxx_core::platform::WebLoginRequest { url, cookie_url, cookie };
-            let r = noxx_core::platform::web_login(&req).unwrap_or_else(|| Err("No sign-in page on this device.".into()));
+            let req = noxx_core::platform::WebLoginRequest { url, cookie_urls, cookie, desktop: false, hand_off: &[] };
+            let r = match noxx_core::platform::web_login(&req) {
+                Some(r) => r.map_err(|e| e.to_string()),
+                None => Err("No sign-in page on this device.".into()),
+            };
             let _ = tx.send(r);
         })
         .ok()?;

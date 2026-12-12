@@ -56,7 +56,28 @@ impl NoxxApp {
                 return self.recent_view(lay, recent, cx);
             }
             Some(Load::Ready(p)) => p.clone(),
+            Some(Load::Failed(e)) => {
+                let e = e.clone();
+                let head = self.search_head(lay, "Search".into(), "Search".into(), source, cx);
+                // Again with what the field holds (else the last search).
+                let el = super::widgets::failed_state(
+                    &e,
+                    cx.listener(|this, _, _, cx| {
+                        let typed = this.search.read(cx).value().trim().to_string();
+                        let q = if typed.is_empty() { this.state.read(cx).recent_searches.first().cloned().unwrap_or_default() } else { typed };
+                        this.state.update(cx, |s, cx| s.search(&q, cx));
+                    }),
+                );
+                return self.page("search", vec![head, el]);
+            }
             Some(other) => {
+                // A phone: rows' outlines pulse where the results will land.
+                if lay.compact {
+                    super::tracks::set_compact_rows(true);
+                    let head = self.search_head(lay, "Searching…".into(), format!("Searching {}…", source.label()), source, cx);
+                    let rows = div().mx(px(-8.0)).child(super::widgets::skeleton_rows(8)).into_any_element();
+                    return self.page("search", vec![head, rows]);
+                }
                 let el = Self::loading_state(other).unwrap_or_else(|| div().into_any_element());
                 let head = self.search_head(lay, "Searching…".into(), "Search".into(), source, cx);
                 return self.page("search", vec![head, el]);
@@ -234,6 +255,7 @@ impl NoxxApp {
             112.0
         };
         let tm = t.clone();
+        let tm_aux = t.clone();
         let more = compact.then(|| {
             let cell = self.cell("search-hero-more");
             let tm = t.clone();
@@ -293,6 +315,11 @@ impl NoxxApp {
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.open_track_menu(&tm, None, ev.position, cx)),
             )
+            .on_aux_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                if this.wants_aux_menu(ev) {
+                    this.open_track_menu(&tm_aux, None, ev.position(), cx)
+                }
+            }))
             .into_any_element()
     }
 
@@ -372,6 +399,41 @@ impl NoxxApp {
             );
         for (i, q) in recent.iter().enumerate() {
             let q2 = q.clone();
+            let (q_fill, q_drop) = (q.clone(), q.clone());
+            // Puts the query in the field to edit, without searching.
+            let fill = self
+                .surface(format!("rs-{i}-fill"), c(TEXT).opacity(0.0), c(TEXT).opacity(0.1), c(TEXT).opacity(0.16), 20.0, cx)
+                .size(px(40.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                // An arrow pointing up-left, at the field.
+                .child(icon(IconName::ArrowUpLeft, 17.0, c(DIM)))
+                .tooltip(super::widgets::tip("Edit this search"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    let h = this.search.read(cx).focus_handle(cx);
+                    this.search.update(cx, |s, cx| s.set_value(q_fill.clone(), window, cx));
+                    // Keep the recent searches up (not the last results) until it runs.
+                    this.state.update(cx, |s, cx| {
+                        s.search = None;
+                        cx.notify();
+                    });
+                    window.focus(&h, cx);
+                    cx.notify();
+                }));
+            let drop = self
+                .icon_btn(format!("rs-{i}-drop"), IconName::X, 40.0, 16.0, false, cx)
+                .tooltip(super::widgets::tip("Remove"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    let q = q_drop.clone();
+                    this.state.update(cx, |s, cx| {
+                        s.recent_searches.retain(|r| r != &q);
+                        cx.notify();
+                    });
+                }));
             let row = self
                 .surface(format!("rs-{i}"), c(TEXT).opacity(0.0), c(TEXT).opacity(0.06), c(TEXT).opacity(0.12), 16.0, cx)
                 .h(px(52.0))
@@ -392,7 +454,14 @@ impl NoxxApp {
                         .child(icon(IconName::Clock, 16.0, c(DIM))),
                 )
                 .child(div().flex_1().min_w_0().truncate().text_size(tx(15.0)).text_color(c(TEXT)).child(q.clone()))
-                .child(icon(IconName::ChevronRight, 16.0, c(MUTE)))
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .child(fill)
+                        .child(drop),
+                )
                 .on_click(cx.listener(move |this, _, w, cx| this.run(Cmd::Search(q2.clone()), w, cx)));
             col = col.child(enter(row, ("rs-in", i as u64), 2 + i.min(8)));
         }

@@ -9,7 +9,7 @@
 use std::sync::OnceLock;
 
 type UrlOpener = Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
-type WebLoginFn = Box<dyn Fn(&WebLoginRequest) -> Result<WebLogin, String> + Send + Sync>;
+type WebLoginFn = Box<dyn Fn(&WebLoginRequest) -> Result<WebLogin, WebLoginEnd> + Send + Sync>;
 
 static URL_OPENER: OnceLock<UrlOpener> = OnceLock::new();
 static WEB_LOGIN: OnceLock<WebLoginFn> = OnceLock::new();
@@ -31,15 +31,40 @@ pub fn open_browser(url: &str) -> Result<(), String> {
 pub struct WebLoginRequest<'a> {
     /// The page to open.
     pub url: &'a str,
-    /// Whose cookies to watch, e.g. `https://open.spotify.com/`.
-    pub cookie_url: &'a str,
-    /// Signed in once this cookie is set (non-empty) for `cookie_url`.
+    /// Whose cookies to watch, e.g. `https://open.spotify.com/`. Several when a site keeps
+    /// them on more than one host; [`WebLogin::cookies`] has them all.
+    pub cookie_urls: &'a [&'a str],
+    /// Signed in once this cookie is set (non-empty) for one of `cookie_urls`.
     pub cookie: &'a str,
+    /// Ask for the desktop site (a desktop browser's user agent) instead of the mobile one.
+    pub desktop: bool,
+    /// Hosts the page must not open itself (e.g. `accounts.google.com`, whose sign-in refuses
+    /// embedded pages). Navigating to one closes the page with [`WebLoginEnd::HandOff`], so the
+    /// caller can continue in the system browser, where that account is already signed in.
+    pub hand_off: &'a [&'a str],
+}
+
+/// How an in-app sign-in ended without a login.
+#[derive(Debug)]
+pub enum WebLoginEnd {
+    /// Cancelled, timed out or broken; the message is for the user.
+    Failed(String),
+    /// The page went to one of [`WebLoginRequest::hand_off`] (the host it tried to open).
+    HandOff(String),
+}
+
+impl std::fmt::Display for WebLoginEnd {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WebLoginEnd::Failed(e) => f.write_str(e),
+            WebLoginEnd::HandOff(host) => write!(f, "This sign-in ({host}) has to continue in your browser."),
+        }
+    }
 }
 
 /// What a finished in-app sign-in hands back. Never log these values.
 pub struct WebLogin {
-    /// The `Cookie` header for `cookie_url` (`a=1; b=2`).
+    /// The `Cookie` headers for `cookie_urls`, joined (`a=1; b=2`).
     pub cookies: String,
     /// The user agent of the page that signed in.
     pub user_agent: String,
@@ -75,7 +100,7 @@ pub fn has_web_login() -> bool {
 /// Shows the sign-in page and blocks until `req.cookie` is set, the user closes the page, or
 /// it times out. `None` when the platform has no in-app sign-in page.
 /// Blocking: call it from a thread of its own or `spawn_blocking`.
-pub fn web_login(req: &WebLoginRequest) -> Option<Result<WebLogin, String>> {
+pub fn web_login(req: &WebLoginRequest) -> Option<Result<WebLogin, WebLoginEnd>> {
     WEB_LOGIN.get().map(|f| f(req))
 }
 

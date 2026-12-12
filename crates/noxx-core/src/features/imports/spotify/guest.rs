@@ -252,23 +252,154 @@ async fn query(who: Option<&str>, op: &str, hash_of: fn(&Guest) -> &str, vars: V
 }
 
 /// A Liked Songs entry: `{ addedAt, track: { _uri, data: Track } }`.
+#[cfg(test)]
 fn map_liked(it: &Value) -> Option<Item> {
+    liked_entry(it).ok()
+}
+
+/// A Liked Songs entry as a song to look up, or why it can't be one. A song Spotify can't
+/// play any more (region locked, taken down: `__typename` other than "Track") is still looked
+/// up by its name, and so is a local file (its name is in the uri); only podcast episodes and
+/// nameless entries are skipped.
+fn liked_entry(it: &Value) -> Result<Item, Skip> {
     let t = &it["track"]["data"];
-    if t["__typename"].as_str() != Some("Track") {
-        return None;
-    }
+    let uri = s(&it["track"]["_uri"]);
+    let mut item = song_of(t, &uri)?;
+    item.artwork = cover_url(&t["albumOfTrack"]["coverArt"]["sources"]);
+    Ok(item)
+}
+
+/// A track object of a pathfinder answer (`name`, `artists.items`, a duration) as an [`Item`].
+/// Err says why it isn't a song that can be looked up.
+fn song_of(t: &Value, uri: &str) -> Result<Item, Skip> {
+    let kind = t["__typename"].as_str().unwrap_or("");
     let title = s(&t["name"]);
-    if title.is_empty() {
-        return None;
-    }
     let artist = t["artists"]["items"]
         .as_array()
         .map(|a| a.iter().map(|x| if x["profile"]["name"].is_string() { s(&x["profile"]["name"]) } else { s(&x["name"]) }).filter(|n| !n.is_empty()).collect::<Vec<_>>().join(", "))
         .unwrap_or_default();
-    let ms = if t["duration"]["totalMilliseconds"].is_number() { &t["duration"]["totalMilliseconds"] } else { &t["trackDuration"]["totalMilliseconds"] };
-    let mut item = Item::new(title, artist, secs(ms));
-    item.artwork = cover_url(&t["albumOfTrack"]["coverArt"]["sources"]);
-    Some(item)
+    let ms = [&t["duration"]["totalMilliseconds"], &t["trackDuration"]["totalMilliseconds"]].into_iter().find(|v| v.is_number()).cloned().unwrap_or(Value::Null);
+    if kind == "Episode" || kind == "Chapter" || kind == "Audiobook" || uri.starts_with("spotify:episode:") {
+        return Err(Skip { title: if title.is_empty() { "Unknown entry".into() } else { title }, artist, reason: "Podcast episode".into() });
+    }
+    if uri.starts_with("spotify:local:") {
+        // spotify:local:artist:album:title:secs
+        let parts: Vec<String> = uri.split(':').map(decode_part).collect();
+        let l_title = if title.is_empty() { parts.get(4).cloned().unwrap_or_default() } else { title };
+        let l_artist = if artist.is_empty() { parts.get(2).cloned().unwrap_or_default() } else { artist };
+        let l_secs = parts.get(5).and_then(|x| x.parse::<u64>().ok()).unwrap_or_else(|| secs(&ms));
+        if l_title.trim().is_empty() {
+            return Err(Skip { title: "Unknown entry".into(), artist: l_artist, reason: "Local file on someone's computer".into() });
+        }
+        return Ok(Item::new(l_title, l_artist, l_secs));
+    }
+    if title.is_empty() {
+        let reason = if kind.contains("Unavailable") || kind == "NotFound" || kind.is_empty() { "No longer on Spotify" } else { "Not a song" };
+        return Err(Skip { title: "Unknown entry".into(), artist, reason: reason.into() });
+    }
+    Ok(Item::new(title, artist, secs(&ms)))
+}
+
+/// One part of a local file uri ("Some+Artist", "Caf%C3%A9").
+fn decode_part(p: &str) -> String {
+    let b = p.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < b.len() => match std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()).ok_or(()) {
+                Ok(x) => {
+                    out.push(x);
+                    i += 2;
+                }
+                Err(_) => out.push(b'%'),
+            },
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).trim().to_string()
+}
+
+/// A `fetchLibraryTracks` answer as one [`Page`].
+pub(crate) fn parse_liked(v: &Value) -> Result<Page, String> {
+    let page = &v["data"]["me"]["library"]["tracks"];
+    if !page.is_object() {
+        return Err(format!("spotify liked songs: unexpected answer {}", v.to_string().chars().take(200).collect::<String>()));
+    }
+    let raw = page["items"].as_array().cloned().unwrap_or_default();
+    let mut items = Vec::new();
+    let mut skipped = Vec::new();
+    for it in &raw {
+        match liked_entry(it) {
+            Ok(t) => items.push(t),
+            Err(k) => skipped.push(k),
+        }
+    }
+    Ok(Page { items, entries: raw.len(), total: page["totalCount"].as_u64().unwrap_or(0) as usize, skipped })
+}
+
+/// One page query, tried again (after 2 s, then 6 s) when Spotify fails: rate limits and
+/// server errors pass, and one bad page shouldn't cost the rest of the list. A sign-in
+/// Spotify refuses is not retried.
+async fn with_retries<F, Fut>(mut f: F) -> Result<Value, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<Value, String>>,
+{
+    let mut last = String::new();
+    for wait in [0u64, 2, 6] {
+        if wait > 0 {
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+        }
+        match f().await {
+            Ok(v) => return Ok(v),
+            Err(e) if e.contains("SIGNED_OUT") => return Err(e),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+/// What [`liked`] read.
+#[derive(Debug, Default)]
+pub struct Liked {
+    pub items: Vec<Item>,
+    /// Entries Spotify says the list has.
+    pub total: usize,
+    /// Entries that can't be looked up, and why.
+    pub skipped: Vec<Skip>,
+    /// Why reading stopped before the end, when it did (the rest is still returned).
+    pub error: Option<String>,
+}
+
+/// The signed-in user's Liked Songs, newest first. Read page by page to the end (the next
+/// offset is what each page really held); a failing page is retried, and if it still fails
+/// what was read so far comes back with `error` set instead of nothing. If the list changed
+/// while it was read (a song liked or unliked meanwhile shifts every later offset), it is read
+/// once more, so no song falls between two pages.
+pub async fn liked(sp_dc: &str) -> Result<Liked, String> {
+    let read = || walk(|offset| async move {
+        let v = with_retries(|| user_query(sp_dc, "fetchLibraryTracks", |g| &g.liked_hash, json!({ "offset": offset, "limit": LIKED_PAGE }))).await?;
+        parse_liked(&v)
+    }, MAX_TRACKS, &|_, _| {});
+    let mut w = read().await?;
+    if w.changed && w.error.is_none() {
+        eprintln!("[imports] spotify liked songs changed while reading ({} entries); reading again", w.total);
+        w = read().await?;
+    }
+    Ok(liked_of(w))
+}
+
+fn liked_of(w: Walked) -> Liked {
+    // A song can still show twice when the list moved under the read: keep the first.
+    let mut seen = std::collections::HashSet::new();
+    let items: Vec<Item> = w.items.into_iter().filter(|t| seen.insert((t.title.to_lowercase(), t.artist.to_lowercase(), t.duration))).collect();
+    if !w.skipped.is_empty() {
+        eprintln!("[imports] spotify liked songs: {} entries can't be looked up", w.skipped.len());
+    }
+    Liked { items, total: w.total, skipped: w.skipped, error: w.error }
 }
 
 /// The smallest album cover at least 300 px wide (else the largest), "" when there is none.
@@ -279,29 +410,6 @@ fn cover_url(sources: &Value) -> String {
         .unwrap_or_default();
     all.sort_by_key(|(w, _)| *w);
     all.iter().find(|(w, _)| *w >= 300).or(all.last()).map(|(_, u)| u.clone()).unwrap_or_default()
-}
-
-/// The signed-in user's Liked Songs, newest first: (tracks, how many Spotify says there are).
-pub async fn liked(sp_dc: &str) -> Result<(Vec<Item>, usize), String> {
-    let mut out = Vec::new();
-    let mut offset = 0;
-    let mut total = usize::MAX;
-    while offset < total && offset < MAX_TRACKS {
-        let v = user_query(sp_dc, "fetchLibraryTracks", |g| &g.liked_hash, json!({ "offset": offset, "limit": LIKED_PAGE })).await?;
-        let page = &v["data"]["me"]["library"]["tracks"];
-        if !page.is_object() {
-            return Err(format!("spotify liked songs: unexpected answer {}", v.to_string().chars().take(200).collect::<String>()));
-        }
-        total = page["totalCount"].as_u64().unwrap_or(0) as usize;
-        let items = page["items"].as_array().cloned().unwrap_or_default();
-        if items.is_empty() {
-            break;
-        }
-        out.extend(items.iter().filter_map(map_liked));
-        offset += items.len();
-    }
-    let total = if total == usize::MAX { out.len() } else { total };
-    Ok((out, total))
 }
 
 /// Display name and picture URL of the signed-in user ("" when Spotify doesn't say).
@@ -317,22 +425,6 @@ pub async fn profile(sp_dc: &str) -> Result<(String, String), String> {
     Ok((s(&p["name"]), avatar))
 }
 
-fn map_item(it: &Value) -> Option<Item> {
-    let t = &it["itemV2"]["data"];
-    if t["__typename"].as_str() != Some("Track") {
-        return None;
-    }
-    let title = s(&t["name"]);
-    if title.is_empty() {
-        return None;
-    }
-    let artist = t["artists"]["items"]
-        .as_array()
-        .map(|a| a.iter().map(|x| if x["profile"]["name"].is_string() { s(&x["profile"]["name"]) } else { s(&x["name"]) }).filter(|n| !n.is_empty()).collect::<Vec<_>>().join(", "))
-        .unwrap_or_default();
-    Some(Item::new(title, artist, secs(&t["trackDuration"]["totalMilliseconds"])))
-}
-
 /// One page of a paged list as Spotify sent it.
 #[derive(Debug, Clone)]
 pub(crate) struct Page {
@@ -344,31 +436,6 @@ pub(crate) struct Page {
     pub total: usize,
     /// The entries that can't be imported, and why.
     pub skipped: Vec<Skip>,
-}
-
-/// Why an entry of a playlist page isn't a track that can be imported.
-fn skip_of(it: &Value) -> Skip {
-    let d = &it["itemV2"]["data"];
-    let kind = d["__typename"].as_str().unwrap_or("");
-    let title = s(&d["name"]);
-    let uri = s(&it["itemV2"]["_uri"]);
-    let reason = if uri.starts_with("spotify:local:") {
-        "Local file on someone's computer"
-    } else if kind == "Episode" || kind == "Chapter" {
-        "Podcast episode"
-    } else if kind.contains("Unavailable") || kind == "NotFound" || title.is_empty() {
-        "No longer on Spotify"
-    } else {
-        "Not a song"
-    };
-    // Local files keep their name in the uri: spotify:local:artist:album:title:secs
-    let (mut title, mut artist) = (title, String::new());
-    if title.is_empty() && uri.starts_with("spotify:local:") {
-        let parts: Vec<String> = uri.split(':').map(|p| url::form_urlencoded::parse(p.as_bytes()).map(|(k, v)| format!("{k}{v}")).collect::<String>()).collect();
-        artist = parts.get(2).cloned().unwrap_or_default();
-        title = parts.get(4).cloned().unwrap_or_default();
-    }
-    Skip { title: if title.is_empty() { "Unknown entry".into() } else { title }, artist, reason: reason.into() }
 }
 
 /// A `fetchPlaylistContents` / `fetchPlaylist` answer as one [`Page`]. Err(kind) when Spotify
@@ -383,9 +450,9 @@ pub(crate) fn parse_contents(v: &Value) -> Result<Page, String> {
     let mut items = Vec::new();
     let mut skipped = Vec::new();
     for it in &raw {
-        match map_item(it) {
-            Some(t) => items.push(t),
-            None => skipped.push(skip_of(it)),
+        match song_of(&it["itemV2"]["data"], &s(&it["itemV2"]["_uri"])) {
+            Ok(t) => items.push(t),
+            Err(k) => skipped.push(k),
         }
     }
     Ok(Page { items, entries: raw.len(), total, skipped })
@@ -402,6 +469,8 @@ pub(crate) struct Walked {
     pub read: usize,
     /// Why reading stopped before the end, when it did.
     pub error: Option<String>,
+    /// The list's length changed while it was read (entries may have shifted between pages).
+    pub changed: bool,
 }
 
 /// Reads a paged list from offset 0 to its `totalCount`. The next offset is always the
@@ -418,6 +487,9 @@ where
     while w.read < total.min(cap) {
         match fetch(w.read).await {
             Ok(p) => {
+                if total != usize::MAX && p.total != total {
+                    w.changed = true;
+                }
                 total = p.total;
                 w.total = p.total;
                 if p.entries == 0 {
@@ -444,7 +516,7 @@ where
 /// One page of a playlist, anonymous or as the signed-in user.
 async fn page(who: Option<&str>, id: &str, offset: usize) -> Result<Page, String> {
     let vars = json!({ "uri": format!("spotify:playlist:{id}"), "offset": offset, "limit": PAGE });
-    let v = query(who, "fetchPlaylistContents", |g| &g.hash, vars).await.map_err(|e| format!("spotify pathfinder page {offset}: {e}"))?;
+    let v = with_retries(|| query(who, "fetchPlaylistContents", |g| &g.hash, vars.clone())).await.map_err(|e| format!("spotify pathfinder page {offset}: {e}"))?;
     parse_contents(&v).map_err(|kind| format!("spotify pathfinder page {offset}: {kind}"))
 }
 
@@ -637,12 +709,86 @@ mod tests {
     #[test]
     fn whole_playlist_past_the_first_100() {
         let w = walk_fixture(100, 1234, None);
-        assert_eq!((w.items.len(), w.skipped.len(), w.read, w.total), (1232, 2, 1234, 1234));
-        assert!(w.error.is_none());
+        assert_eq!((w.items.len(), w.skipped.len(), w.read, w.total), (1233, 1, 1234, 1234));
+        assert!(w.error.is_none() && !w.changed);
         assert_eq!(w.items.last().unwrap().title, "Song 1233");
-        assert_eq!(w.skipped[0].reason, "Local file on someone's computer");
-        assert_eq!((w.skipped[0].title.as_str(), w.skipped[0].artist.as_str()), ("Home Recording", "Some Artist"));
-        assert_eq!(w.skipped[1].reason, "No longer on Spotify");
+        // A local file is looked up by the name in its uri instead of being dropped.
+        let local = &w.items[3];
+        assert_eq!((local.title.as_str(), local.artist.as_str(), local.duration), ("Home Recording", "Some Artist", 200));
+        assert_eq!(w.skipped[0].reason, "No longer on Spotify");
+    }
+
+    fn liked_fixture(offset: usize, n: usize, total: usize) -> Value {
+        let items: Vec<Value> = (offset..(offset + n).min(total))
+            .map(|i| match i {
+                // Region locked / taken down: no longer a playable "Track", still has its name.
+                5 => json!({ "track": { "_uri": "spotify:track:gone", "data": { "__typename": "RestrictedContent", "name": "Locked Song",
+                    "artists": { "items": [{ "profile": { "name": "Some Band" } }] }, "duration": { "totalMilliseconds": 201_000 } } } }),
+                7 => json!({ "track": { "_uri": "spotify:episode:e1", "data": { "__typename": "Episode", "name": "Pod 1" } } }),
+                9 => json!({ "track": { "_uri": "spotify:local:Caf%C3%A9+Band:Album:Late+Night:245", "data": { "__typename": "LocalTrack" } } }),
+                _ => json!({ "track": { "_uri": format!("spotify:track:{i}"), "data": { "__typename": "Track", "name": format!("Liked {i}"),
+                    "artists": { "items": [{ "profile": { "name": "Artist" } }] }, "duration": { "totalMilliseconds": 180_000 } } } }),
+            })
+            .collect();
+        json!({ "data": { "me": { "library": { "tracks": { "totalCount": total, "items": items } } } } })
+    }
+
+    #[test]
+    fn liked_songs_keep_unplayable_and_local_entries() {
+        let p = parse_liked(&liked_fixture(0, 50, 120)).expect("page");
+        assert_eq!((p.entries, p.total, p.items.len(), p.skipped.len()), (50, 120, 49, 1));
+        assert!(p.items.iter().any(|t| t.title == "Locked Song" && t.artist == "Some Band" && t.duration == 201));
+        assert!(p.items.iter().any(|t| t.title == "Late Night" && t.artist == "Café Band" && t.duration == 245));
+        assert_eq!((p.skipped[0].title.as_str(), p.skipped[0].reason.as_str()), ("Pod 1", "Podcast episode"));
+        assert!(parse_liked(&json!({ "data": { "me": null } })).is_err());
+    }
+
+    #[test]
+    fn liked_songs_read_to_the_end_and_report_a_failed_page() {
+        let w = futures::executor::block_on(walk(|o| async move { parse_liked(&liked_fixture(o, 50, 260)) }, MAX_TRACKS, &|_, _| {})).unwrap();
+        assert_eq!((w.items.len() + w.skipped.len(), w.read, w.error.is_none()), (260, 260, true));
+        let l = liked_of(w);
+        assert_eq!((l.items.len(), l.total, l.skipped.len()), (259, 260, 1));
+        // A page that keeps failing: what was read before it comes back, with the reason.
+        let w = futures::executor::block_on(walk(
+            |o| async move { if o >= 100 { Err("HTTP 502".to_string()) } else { parse_liked(&liked_fixture(o, 50, 260)) } },
+            MAX_TRACKS,
+            &|_, _| {},
+        ))
+        .unwrap();
+        assert_eq!((w.read, w.error.as_deref()), (100, Some("HTTP 502")));
+    }
+
+    #[test]
+    fn a_list_that_changes_while_read_is_flagged() {
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let w = futures::executor::block_on(walk(
+            |o| {
+                // A song liked after the first page: every later offset moved by one.
+                let total = if calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 { 120 } else { 121 };
+                async move { parse_liked(&liked_fixture(o, 50, total)) }
+            },
+            MAX_TRACKS,
+            &|_, _| {},
+        ))
+        .unwrap();
+        assert!(w.changed);
+    }
+
+    #[test]
+    fn retries_a_failing_page_query() {
+        let n = std::sync::atomic::AtomicUsize::new(0);
+        let r = tokio_test_block_on(with_retries(|| {
+            let k = n.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            async move { if k < 1 { Err("HTTP 503".to_string()) } else { Ok(json!({ "ok": k })) } }
+        }));
+        assert_eq!(r.unwrap()["ok"], 1);
+        let r = tokio_test_block_on(with_retries(|| async { Err::<Value, _>("SIGNED_OUT: expired".to_string()) }));
+        assert!(r.unwrap_err().contains("SIGNED_OUT"));
+    }
+
+    fn tokio_test_block_on<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap().block_on(f)
     }
 
     #[test]

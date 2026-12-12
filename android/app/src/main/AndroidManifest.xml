@@ -7,6 +7,12 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
 
+    <!-- Playback in the background / with the phone locked (dev.noxx.NoxxPlaybackService)
+         and its media notification (asked at runtime on Android 13+). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <!-- Vulkan feature declaration.
          `required="false"` allows the app to fall back to OpenGL ES on
          devices without Vulkan support. -->
@@ -103,6 +109,22 @@
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
         />
 
+        <!-- The media player card's tap: opens noxx on Now Playing, then finishes. -->
+        <activity
+            android:name="dev.noxx.NoxxOpenNowPlaying"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+        />
+
+        <!-- Keeps playback going in the background; carries the media notification. -->
+        <service
+            android:name="dev.noxx.NoxxPlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback"
+        />
 
     </application>
 

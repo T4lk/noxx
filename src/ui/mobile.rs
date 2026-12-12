@@ -40,13 +40,13 @@ fn active_tab(route: &Route, full: bool) -> &'static str {
 }
 
 /// The pages the tabs open: they get no back button.
-fn top_level(route: &Route) -> bool {
+pub(super) fn top_level(route: &Route) -> bool {
     matches!(route, Route::Home | Route::Discover | Route::Search | Route::Library(_))
 }
 
 /// Where a page's back button goes when there is no history (a deep link or start
 /// route): its tab's root, else Home.
-fn tab_root(route: &Route, full: bool) -> Route {
+pub(super) fn tab_root(route: &Route, full: bool) -> Route {
     let tab = active_tab(route, full);
     tabs().into_iter().find(|t| t.0 == tab).map_or(Route::Home, |t| t.3)
 }
@@ -282,7 +282,6 @@ impl NoxxApp {
             .w_full()
             .flex()
             .items_center()
-            .bg(c(GROUND))
             .child(probe(&nav_cell))
             .child(pill);
         for (key, label, glyph, route) in tabs() {

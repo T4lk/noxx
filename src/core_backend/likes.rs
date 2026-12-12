@@ -68,17 +68,61 @@ fn forget(dir: &Path) {
     let _ = std::fs::remove_file(path(dir));
 }
 
-/// The Spotify list as rows (matched ones borrow their match's cover).
-pub fn rows(c: &Cache) -> Vec<TrackRow> {
-    let mut seen = HashSet::new();
-    c.items
+/// The `sp:` key of each entry, None for a repeat of an entry above (the same song twice).
+///
+/// [`crate::likes::spotify_key`] folds "(Live)", "(Acoustic)", "- Remastered" and featured
+/// artists away, so different recordings of one song ("Song" and "Song (Acoustic)") share it;
+/// they used to collapse into one row and the other song vanished from Likes. Now one of
+/// them keeps the plain key (the one with the shortest title, so it doesn't depend on the
+/// list's order) and the others get a key of their own from their full title and length.
+pub fn keys(items: &[Entry]) -> Vec<Option<String>> {
+    let base: Vec<String> = items.iter().map(|e| crate::likes::spotify_key(&e.title, &e.artist)).collect();
+    let ident = |e: &Entry| (e.title.trim().to_lowercase(), e.artist.trim().to_lowercase());
+    // Per base key: the distinct songs (full title, artist, length) that share it.
+    let mut songs: HashMap<&str, Vec<&Entry>> = HashMap::new();
+    let same = |a: &Entry, b: &Entry| ident(a) == ident(b) && a.duration.abs_diff(b.duration) <= 3;
+    for (e, k) in items.iter().zip(&base) {
+        if e.title.trim().is_empty() {
+            continue;
+        }
+        let v = songs.entry(k.as_str()).or_default();
+        if !v.iter().any(|o| same(o, e)) {
+            v.push(e);
+        }
+    }
+    let owner = |k: &str| songs.get(k).and_then(|v| v.iter().min_by_key(|e| (e.title.trim().len(), e.duration, e.title.clone())).copied());
+    let mut seen: Vec<(String, &Entry)> = Vec::new();
+    items
         .iter()
-        .filter(|e| !e.title.trim().is_empty())
-        .filter_map(|e| {
-            let key = crate::likes::spotify_key(&e.title, &e.artist);
-            if !seen.insert(key.clone()) {
+        .zip(&base)
+        .map(|(e, k)| {
+            if e.title.trim().is_empty() || seen.iter().any(|(sk, o)| sk == k && same(o, e)) {
                 return None;
             }
+            seen.push((k.clone(), e));
+            let plain = owner(k).is_none_or(|o| same(o, e));
+            Some(if plain { k.clone() } else { variant_key(k, e) })
+        })
+        .collect()
+}
+
+/// The key of a song whose plain key another recording has.
+fn variant_key(base: &str, e: &Entry) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in format!("{base}|{}|{}|{}", e.title.trim().to_lowercase(), e.artist.trim().to_lowercase(), e.duration).bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("sp:{h:016x}")
+}
+
+/// The Spotify list as rows (matched ones borrow their match's cover).
+pub fn rows(c: &Cache) -> Vec<TrackRow> {
+    c.items
+        .iter()
+        .zip(keys(&c.items))
+        .filter_map(|(e, key)| {
+            let key = key?;
             // Spotify's own cover, else the matched track's.
             let art = Some(e.artwork.trim())
                 .filter(|a| !a.is_empty())
@@ -96,6 +140,18 @@ pub fn rows(c: &Cache) -> Vec<TrackRow> {
             })
         })
         .collect()
+}
+
+/// A new read of the list against the cached one. A read that stopped early (`partial`)
+/// keeps the cached songs it didn't get to, after the new ones, instead of dropping them.
+pub fn merged_items(old: &[Entry], new: Vec<Entry>, partial: bool) -> Vec<Entry> {
+    if !partial {
+        return new;
+    }
+    let have: HashSet<(String, String, u64)> = new.iter().map(|e| (e.title.to_lowercase(), e.artist.to_lowercase(), e.duration)).collect();
+    let mut out = new;
+    out.extend(old.iter().filter(|e| !have.contains(&(e.title.to_lowercase(), e.artist.to_lowercase(), e.duration))).cloned());
+    out
 }
 
 /// Gives Spotify entries (`sp:` ids) without a cover the one the cache holds: sessions saved
@@ -140,11 +196,16 @@ pub async fn spotify_likes(c: Arc<Core>, refresh: bool) -> anyhow::Result<Spotif
     if refresh {
         let v = c.imports().spotify_web_likes().await?;
         let items = entries(&v);
+        let partial = v["error"].is_string();
+        if let Some(e) = v["error"].as_str() {
+            log::warn!("spotify likes: read stopped early ({e}); keeping the songs it didn't reach");
+        }
         let _g = LOCK.lock().unwrap();
         let mut cache = load(&dir);
         // Never wipe the list on an empty answer (like the SoundCloud sync).
         if !items.is_empty() || cache.items.is_empty() {
-            let keep: HashSet<String> = items.iter().map(|e| crate::likes::spotify_key(&e.title, &e.artist)).collect();
+            let items = merged_items(&cache.items, items, partial);
+            let keep: HashSet<String> = keys(&items).into_iter().flatten().collect();
             cache.matched.retain(|k, _| keep.contains(k));
             cache.items = items;
         }
@@ -174,7 +235,7 @@ pub async fn playable(core: &Arc<Core>, t: &Track) -> anyhow::Result<Track> {
     {
         let _g = LOCK.lock().unwrap();
         let mut cache = load(&dir);
-        if cache.items.iter().any(|e| crate::likes::spotify_key(&e.title, &e.artist) == t.id) {
+        if keys(&cache.items).iter().flatten().any(|k| *k == t.id) {
             cache.matched.insert(t.id.clone(), found.clone());
             save(&dir, &cache);
         }
@@ -271,5 +332,40 @@ mod tests {
         assert_eq!(info["yt:x"], LikeInfo { source: LikeSource::Noxx, liked_at: None });
         // A SoundCloud track hearted while signed out is a noxx like (as in the Tauri app).
         assert_eq!(info["sc:2"].source, LikeSource::Noxx);
+    }
+
+    fn e(title: &str, artist: &str, duration: u64) -> Entry {
+        Entry { title: title.into(), artist: artist.into(), duration, artwork: String::new() }
+    }
+
+    #[test]
+    fn different_recordings_with_one_plain_key_all_show() {
+        // "Song (Acoustic)" and "Song - Live" fold to the same plain key as "Song": they used to
+        // be dropped from Likes as duplicates.
+        let items = vec![e("Song (Acoustic)", "Band", 190), e("Song", "Band", 200), e("Song - Live", "Band", 260), e("Song", "Band", 200), e("Other", "Band", 100)];
+        let c = Cache { items: items.clone(), ..Default::default() };
+        let r = rows(&c);
+        assert_eq!(r.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), ["Song (Acoustic)", "Song", "Song - Live", "Other"]);
+        let ks: HashSet<&str> = r.iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(ks.len(), 4, "every song has its own key");
+        // The plain song keeps the plain key, whatever the order.
+        let plain = crate::likes::spotify_key("Song", "Band");
+        assert_eq!(r[1].key, plain);
+        let mut rev = items;
+        rev.reverse();
+        let r2 = rows(&Cache { items: rev, ..Default::default() });
+        let by_title = |rs: &[TrackRow], t: &str| rs.iter().find(|x| x.title == t).unwrap().key.clone();
+        for t in ["Song", "Song (Acoustic)", "Song - Live", "Other"] {
+            assert_eq!(by_title(&r, t), by_title(&r2, t), "{t} keeps its key");
+        }
+    }
+
+    #[test]
+    fn a_partial_read_keeps_the_songs_it_did_not_reach() {
+        let old = vec![e("A", "X", 1), e("B", "Y", 2), e("C", "Z", 3)];
+        let new = vec![e("New", "N", 4), e("A", "X", 1)];
+        assert_eq!(merged_items(&old, new.clone(), false), new);
+        let m = merged_items(&old, new, true);
+        assert_eq!(m.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["New", "A", "B", "C"]);
     }
 }

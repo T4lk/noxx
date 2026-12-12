@@ -304,7 +304,13 @@ impl NoxxApp {
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx_.await else { return };
-            let Some(p) = paths.first().map(|p| p.display().to_string()) else { return };
+            let Some(first) = paths.into_iter().next() else { return };
+            #[cfg(target_os = "android")]
+            let first = match cx.background_executor().spawn(async move { keep_picked(&first, banner) }).await {
+                Some(kept) => kept,
+                None => return,
+            };
+            let p = first.display().to_string();
             let _ = this.update(cx, |this, cx| {
                 this.set_prefs(cx, |prefs| {
                     if banner {
@@ -740,6 +746,42 @@ impl NoxxApp {
         let mut m = Ctls::new();
         m.insert("themes-info", Ctl::text());
         m
+    }
+}
+
+/// Android: the document picker hands back a copy in the app's cache folder, which the
+/// system may clear at any time. Move it under the data folder (`<data>/media`), keeping
+/// one banner and one background (the previous one is removed), and drop the import
+/// folder. A fresh name each time, so the background bake sees a new path.
+#[cfg(target_os = "android")]
+fn keep_picked(picked: &std::path::Path, banner: bool) -> Option<std::path::PathBuf> {
+    let dir = crate::system::paths::data_dir()?.join("media");
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        log::warn!("keep picked image: {e}");
+        return None;
+    }
+    let prefix = if banner { "banner-" } else { "background-" };
+    if let Ok(old) = std::fs::read_dir(&dir) {
+        for e in old.flatten() {
+            if e.file_name().to_string_lossy().starts_with(prefix) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    let ext = picked.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let kept = dir.join(format!("{prefix}{stamp}{ext}"));
+    let moved = std::fs::rename(picked, &kept).or_else(|_| std::fs::copy(picked, &kept).map(|_| ()));
+    // GpuiPathPicker imports into `<cache>/gpui-import-<uuid>/<name>`.
+    if let Some(parent) = picked.parent().filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("gpui-import-"))) {
+        let _ = std::fs::remove_dir_all(parent);
+    }
+    match moved {
+        Ok(()) => Some(kept),
+        Err(e) => {
+            log::warn!("keep picked image: {e}");
+            None
+        }
     }
 }
 
