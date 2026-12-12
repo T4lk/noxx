@@ -312,6 +312,12 @@ impl AppState {
             session_pending = saved.apply(&mut player);
             recent_searches = saved.recent_searches;
         }
+        if cfg!(target_os = "android") {
+            // The phone's volume keys drive the system's music volume: noxx's own gain stays
+            // at full (a lower one saved before had no slider on the phone to raise it).
+            player.volume = 100.0;
+            player.last_volume = 100.0;
+        }
         backend.set_volume(player.volume);
         backend.set_sound(&prefs.sound);
         player.rng ^= Instant::now().elapsed().as_nanos() as u64 | 1;
@@ -814,6 +820,7 @@ impl AppState {
     }
 
     pub fn toggle_like(&mut self, t: &TrackRow, cx: &mut Context<Self>) {
+        crate::system::haptic::tick(crate::system::haptic::HapticKind::Toggle);
         let on = !self.is_liked(&t.key);
         if !on && self.unlike_merged(t, cx) {
             return;
@@ -1260,7 +1267,8 @@ impl AppState {
     }
 
     pub fn set_volume(&mut self, v: f32, cx: &mut Context<Self>) {
-        let v = v.clamp(0.0, 100.0);
+        // Android: full or muted (see `new`); the system volume does the rest.
+        let v = if cfg!(target_os = "android") && v > 0.0 { 100.0 } else { v.clamp(0.0, 100.0) };
         self.player.volume = v;
         if v > 0.0 {
             self.player.last_volume = v;

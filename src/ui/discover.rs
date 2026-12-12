@@ -55,6 +55,7 @@ impl NoxxApp {
                 return self.page("discover", vec![title(), el]);
             }
         };
+        let feed_now = super::home::feed_id(&st.discover, |d| [d.for_you.as_ptr() as usize, d.stations.as_ptr() as usize, d.artists.as_ptr() as usize]);
         let signed_in = st.account.signed_in;
         let wave_on = st.prefs.my_wave;
         let current = st.player.current.clone();
@@ -167,7 +168,8 @@ impl NoxxApp {
             body,
         );
         out.push(enter(radio, "dc-radio-in", 5));
-        self.page("discover", out)
+        let refresh = super::home::Refresh { run: crate::app_state::AppState::load_discover, feed: feed_now };
+        self.refresh_page("discover", out, refresh, cx)
     }
 
     fn wave_card(&mut self, wave: &[TrackRow], basis: &str, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

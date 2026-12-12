@@ -72,6 +72,21 @@ pub fn set_back_to_background(f: Box<dyn Fn() + Send + Sync>) {
     system::back::set_to_background(f);
 }
 
+/// A light haptic tick for touch actions (long-press menus, likes, confirmed swipes):
+/// `noxx-android` plays it with `View.performHapticFeedback`; the desktop has none.
+pub use system::haptic::HapticKind;
+
+pub fn set_haptic(f: Box<dyn Fn(HapticKind) + Send + Sync>) {
+    system::haptic::set(f);
+}
+
+/// Keeps the screen on while "Keep awake" holds (music plays): `noxx-android` sets the
+/// window's `FLAG_KEEP_SCREEN_ON`.
+#[cfg(target_os = "android")]
+pub fn set_keep_screen_on(f: Box<dyn Fn(bool) + Send + Sync>) {
+    system::keepawake::set_screen_on_hook(f);
+}
+
 /// Runs noxx until it quits. On Android `noxx-android` calls it from `android_main`, after
 /// setting up the platform, logcat and `NOXX_DATA_DIR`.
 pub fn run() {

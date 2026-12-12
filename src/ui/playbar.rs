@@ -67,14 +67,60 @@ fn pb_round(size: f32, glyph: f32, on: bool) -> Round {
     Round::new(size, glyph).fill(Fill::wash(0.0, 0.08, 0.14)).on(on)
 }
 
-/// A transport button: a tonal accent fill with the glyph in the accent when on
-/// (shuffle, repeat).
-fn ctrl_round(on: bool) -> Round {
-    let r = Round::new(40.0, 18.0);
+/// A transport button `size` across with a `glyph` px icon: a tonal accent fill with the
+/// glyph in the accent when on (shuffle, repeat).
+fn ctrl_round(on: bool, (size, glyph): (f32, f32)) -> Round {
+    let r = Round::new(size, glyph);
     if on { r.fill(Fill::ink(c(ACCENT), 0.16, 0.22, 0.3)).fg(c(ACCENT)) } else { r.fill(Fill::wash(0.0, 0.08, 0.14)) }
 }
 
+/// A transport row's sizes: play, then (button, glyph) for previous / next and for
+/// shuffle / repeat. `spread` lays the row across the whole width; `strong` draws the
+/// skip glyphs in the text colour instead of dim.
+#[derive(Clone, Copy)]
+pub struct Transport {
+    pub play: f32,
+    pub skip: (f32, f32),
+    pub toggle: (f32, f32),
+    pub spread: bool,
+    pub strong: bool,
+}
+
+impl Transport {
+    /// The usual row: 40 px buttons around a `play` px play button.
+    pub fn new(play: f32) -> Self {
+        Transport { play, skip: (40.0, 18.0), toggle: (40.0, 18.0), spread: false, strong: false }
+    }
+
+    /// The phone's Now Playing: big, thumb-sized buttons across the width.
+    pub fn phone() -> Self {
+        Transport { play: 76.0, skip: (56.0, 30.0), toggle: (48.0, 22.0), spread: true, strong: true }
+    }
+}
+
 impl NoxxApp {
+    /// The like heart for `t` on a round button `r` (the heart is `r.glyph` px): the
+    /// outline in `r`'s glyph colours, filled in the accent while liked. A tap toggles it
+    /// (and goes no further, so it works inside a tappable bar).
+    pub fn heart_btn(&mut self, key: &str, t: &crate::model::TrackRow, r: Round, cx: &mut Context<Self>) -> Stateful<Div> {
+        let liked = self.state.read(cx).is_liked(&t.key);
+        let fg = if liked {
+            c(ACCENT)
+        } else if self.is_hover(key) {
+            r.fg.1
+        } else {
+            r.fg.0
+        };
+        let tl = t.clone();
+        self.round_surface(key.to_string(), r, cx)
+            .child(crate::assets::heart(liked, r.glyph, fg))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                let t = tl.clone();
+                this.state.update(cx, |s, cx| s.toggle_like(&t, cx))
+            }))
+    }
+
     /// The seek bar: solid played part, dotted rest, knob, hover time.
     pub fn seek_bar(&mut self, key: &'static str, width: Option<f32>, cx: &mut Context<Self>) -> AnyElement {
         let st = self.state.read(cx);
@@ -222,6 +268,11 @@ impl NoxxApp {
     /// Play/pause: a shape badge in the accent (a nine-lobed cookie breathing into a
     /// soft burst as it slowly turns), lighter on hover, deeper while pressed.
     pub fn play_button(&mut self, key: &str, size: f32, cx: &mut Context<Self>) -> AnyElement {
+        self.play_button_with(key, size, size * 0.4, cx)
+    }
+
+    /// [`Self::play_button`] with a `glyph` px icon.
+    pub fn play_button_with(&mut self, key: &str, size: f32, glyph_px: f32, cx: &mut Context<Self>) -> AnyElement {
         let st = self.state.read(cx);
         let (playing, loading) = (st.player.playing, st.player.loading);
         let glyph = if playing { IconName::Pause } else { IconName::Play };
@@ -241,7 +292,7 @@ impl NoxxApp {
             fillc,
             glyph,
             if busy { c(ON_ACCENT).opacity(0.0) } else { c(ON_ACCENT) },
-            size * 0.4,
+            glyph_px,
         );
         let clear = c(ACCENT).opacity(0.0);
         self.surface(key.to_string(), clear, clear, clear, size / 2.0, cx)
@@ -267,32 +318,37 @@ impl NoxxApp {
     }
 
     pub fn transport(&mut self, prefix: &str, play_size: f32, cx: &mut Context<Self>) -> AnyElement {
+        self.transport_with(prefix, Transport::new(play_size), cx)
+    }
+
+    /// Shuffle, previous, play, next, repeat at the sizes of `look`.
+    pub fn transport_with(&mut self, prefix: &str, look: Transport, cx: &mut Context<Self>) -> AnyElement {
         let (shuffle, repeat) = {
             let p = &self.state.read(cx).player;
             (p.shuffle, p.repeat)
         };
+        let skip = |r: Round| if look.strong { r.fg(c(TEXT)) } else { r };
         let shuffle_b = self
-            .round_btn(format!("{prefix}-shuffle"), IconName::Shuffle, ctrl_round(shuffle), cx)
+            .round_btn(format!("{prefix}-shuffle"), IconName::Shuffle, ctrl_round(shuffle, look.toggle), cx)
             .tooltip(tip("Shuffle (H)"))
             .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.toggle_shuffle(cx))));
         let prev = self
-            .round_btn(format!("{prefix}-prev"), IconName::SkipBack, ctrl_round(false), cx)
+            .round_btn(format!("{prefix}-prev"), IconName::SkipBack, skip(ctrl_round(false, look.skip)), cx)
             .tooltip(tip("Previous (Ctrl+←)"))
             .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.prev(cx))));
-        let play = self.play_button(&format!("{prefix}-play"), play_size, cx);
+        let play = self.play_button(&format!("{prefix}-play"), look.play, cx);
         let next = self
-            .round_btn(format!("{prefix}-next"), IconName::SkipForward, ctrl_round(false), cx)
+            .round_btn(format!("{prefix}-next"), IconName::SkipForward, skip(ctrl_round(false, look.skip)), cx)
             .tooltip(tip("Next (Ctrl+→)"))
             .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.next(cx))));
         let repeat_b = self
-            .round_btn(format!("{prefix}-repeat"), if repeat == Repeat::One { IconName::Repeat1 } else { IconName::Repeat }, ctrl_round(repeat != Repeat::Off), cx)
+            .round_btn(format!("{prefix}-repeat"), if repeat == Repeat::One { IconName::Repeat1 } else { IconName::Repeat }, ctrl_round(repeat != Repeat::Off, look.toggle), cx)
             .tooltip(tip("Repeat (R)"))
             .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.cycle_repeat(cx))));
         div()
             .flex()
             .items_center()
-            .justify_center()
-            .gap(px(10.0))
+            .map(|d| if look.spread { d.w_full().justify_between() } else { d.justify_center().gap(px(10.0)) })
             .child(shuffle_b)
             .child(prev)
             .child(play)
@@ -455,7 +511,7 @@ impl NoxxApp {
                 None => div()
                     .flex_1()
                     .text_size(tx(13.5))
-                    .text_color(c(MUTE))
+                    .text_color(c(MUTE_TEXT))
                     .child("Nothing playing")
                     .into_any_element(),
             };
@@ -472,13 +528,8 @@ impl NoxxApp {
                 let tm = t.clone();
                 row = row
                     .child(
-                        self.round_btn("pb-like", IconName::Heart, pb_round(38.0, 18.0, false), cx)
-                            .when(liked, |d| d.child(div().absolute().size_full().flex().items_center().justify_center().child(crate::assets::heart(true, 18.0, c(ACCENT)))))
-                            .tooltip(tip(if liked { "Remove from likes (L)" } else { "Add to likes (L)" }))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let t = t2.clone();
-                                this.state.update(cx, |s, cx| s.toggle_like(&t, cx))
-                            })),
+                        self.heart_btn("pb-like", &t2, pb_round(38.0, 18.0, false), cx)
+                            .tooltip(tip(if liked { "Remove from likes (L)" } else { "Add to likes (L)" })),
                     )
                     .when(wide, |d| d.child(
                         self.round_btn("pb-more", IconName::Ellipsis, pb_round(38.0, 18.0, false), cx)
@@ -591,9 +642,12 @@ impl NoxxApp {
             .into_any_element()
     }
 
-    /// The compact mini player: cover, title and artist, play/pause and next over a thin
-    /// progress line. A tap anywhere but the buttons opens Now Playing (or leaves it).
+    /// The compact mini player: cover, title and artist, like, play/pause and next over a
+    /// thin progress line along its bottom edge. A tap anywhere but the buttons opens Now
+    /// Playing; a swipe sideways skips (left: next, right: previous), a swipe up opens it.
     fn mini_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        const SWIPE_X: &str = "mb-swipe-x";
+        const SWIPE_Y: &str = "mb-swipe-y";
         let st = self.state.read(cx);
         let cur = st.player.current.clone();
         let dur = st.player.duration_ms;
@@ -619,13 +673,14 @@ impl NoxxApp {
                         .child(t.title.clone()),
                 )
                 .child(div().truncate().text_size(tx(12.5)).text_color(c(DIM)).child(t.artist.clone())),
-            None => div().flex_1().min_w_0().text_size(tx(13.5)).text_color(c(MUTE)).child("Nothing playing"),
+            None => div().flex_1().min_w_0().text_size(tx(13.5)).text_color(c(MUTE_TEXT)).child("Nothing playing"),
         };
         // The buttons keep their taps to themselves (the bar behind opens Now Playing).
-        let controls = cur.is_some().then(|| {
-            let play = self.play_button("mb-play", 44.0, cx);
+        let controls = cur.as_ref().map(|t| {
+            let like = self.heart_btn("mb-like", t, pb_round(40.0, 20.0, false), cx);
+            let play = self.play_button_with("mb-play", 40.0, 18.0, cx);
             let next = self
-                .round_btn("mb-next", IconName::SkipForward, pb_round(44.0, 20.0, false), cx)
+                .round_btn("mb-next", IconName::SkipForward, pb_round(40.0, 20.0, false), cx)
                 .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.next(cx))));
             div()
                 .id("mb-ctrls")
@@ -635,26 +690,72 @@ impl NoxxApp {
                 .gap(px(2.0))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(|_, _, cx| cx.stop_propagation())
+                .child(like)
                 .child(play)
                 .child(next)
         });
         // "Shaped cover in the bottom bar": the bar's turning, morphing shape.
         let art = cur.as_ref().and_then(|t| t.artwork.as_deref());
-        let art_el = if self.state.read(cx).prefs.m3_cover {
-            self.mini_cover(art, 44.0, window, cx)
-        } else {
-            cover(art, 44.0, 10.0)
-        };
-        // Along the card's bottom edge, inside its rounding.
+        // Where Now Playing's cover grows from when it opens.
+        let art_cell = self.cell("mb-cover");
+        let art_el = div()
+            .relative()
+            .flex_none()
+            .child(probe(&art_cell))
+            .child(if self.state.read(cx).prefs.m3_cover { self.mini_cover(art, 44.0, window, cx) } else { cover(art, 44.0, 10.0) });
+        // Along the card's bottom edge, the whole width (the card's rounding clips it).
         let line = div()
             .absolute()
             .bottom_0()
-            .left(px(10.0))
-            .right(px(10.0))
-            .h(px(2.0))
-            .rounded(rx(1.0))
+            .left_0()
+            .right_0()
+            .h(px(3.0))
             .bg(c(TEXT).opacity(0.1))
-            .child(div().h_full().w(relative(frac)).rounded(rx(1.0)).bg(c(ACCENT)));
+            .child(div().h_full().w(relative(frac)).bg(c(ACCENT)));
+        // The swipes: the card's contents follow a sideways finger and fade as they go;
+        // up lifts them a little toward the page they open.
+        let has = cur.is_some();
+        let dx = self.swipe_at(SWIPE_X);
+        let dy = self.swipe_at(SWIPE_Y).min(0.0);
+        let bar_w = f32::from(self.cell("mb").get().size.width) / scale().max(0.01);
+        let fade = if bar_w > 0.0 { (1.0 - dx.abs() / bar_w).clamp(0.0, 1.0) } else { 1.0 };
+        let skip = super::touch::swipe(
+            SWIPE_X,
+            super::touch::Axis::X,
+            move |this, _, cx| this.state.read(cx).player.current.is_some(),
+            move |this, r, _, cx| {
+                let w = f32::from(this.cell("mb").get().size.width) / scale().max(0.01);
+                let dir = if r.past(-1.0, w * 0.25, 800.0) {
+                    -1.0
+                } else if r.past(1.0, w * 0.25, 800.0) {
+                    1.0
+                } else {
+                    super::touch::settle_swipe(SWIPE_X, 0.0, 200);
+                    return;
+                };
+                this.swipe_then(SWIPE_X, dir * w, 160, cx, move |this, cx| {
+                    this.state.update(cx, |s, cx| if dir < 0.0 { s.next(cx) } else { s.prev(cx) })
+                });
+            },
+            cx,
+        );
+        let open = super::touch::swipe(
+            SWIPE_Y,
+            super::touch::Axis::Y,
+            |_, _, _| true,
+            |this, r, _, cx| {
+                if r.past(-1.0, 40.0, 600.0) {
+                    super::touch::reset_swipe(SWIPE_Y);
+                    if this.route != super::Route::NowPlaying {
+                        this.go(super::Route::NowPlaying, cx);
+                    }
+                } else {
+                    super::touch::settle_swipe(SWIPE_Y, 0.0, 200);
+                }
+            },
+            cx,
+        );
+        let bar_cell = self.cell("mb");
         // A light tonal card on the page's surface (the dock has no fill of its own), so
         // it reads as one tap target without a slab behind it.
         let bar = self
@@ -662,17 +763,28 @@ impl NoxxApp {
             .relative()
             .size_full()
             .overflow_hidden()
-            .flex()
-            .items_center()
-            .gap(px(12.0))
-            .pl(px(8.0))
-            .pr(px(4.0))
             .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| this.toggle_now_playing(cx)))
-            .child(art_el)
-            .child(text)
-            .children(controls)
-            .when(cur.is_some(), |d| d.child(line));
+            .child(probe(&bar_cell))
+            .child(skip)
+            .child(open)
+            .child(
+                div()
+                    .size_full()
+                    .relative()
+                    .left(px(dx))
+                    .top(px(dy * 0.25))
+                    .opacity(fade)
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .pl(px(8.0))
+                    .pr(px(4.0))
+                    .child(art_el)
+                    .child(text)
+                    .children(controls),
+            )
+            .when(has, |d| d.child(line));
         div()
             .flex_none()
             .h(px(COMPACT_NOW_H))

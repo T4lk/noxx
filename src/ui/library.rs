@@ -548,7 +548,7 @@ impl NoxxApp {
             .pl(px(15.0))
             .pr(px(6.0))
             .gap(px(8.0))
-            .child(icon(IconName::Search, 15.0, if focused { c(ACCENT) } else { c(MUTE) }))
+            .child(icon(IconName::Search, 15.0, if focused { c(ACCENT) } else { c(MUTE_TEXT) }))
             .child(div().flex_1().min_w_0().text_size(tx(14.0)).child(Input::new(&input).appearance(false)))
             .children(clear)
             .into_any_element()

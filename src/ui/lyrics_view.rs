@@ -255,6 +255,8 @@ impl NoxxApp {
         // the first line starts in sight in a short view.
         let pad: f32 = match size {
             LyricsSize::Panel => 120.0,
+            // The phone's player: its lyrics fill a short box.
+            LyricsSize::Page if super::frame_layout().compact => 56.0,
             LyricsSize::Page => 160.0,
             LyricsSize::Tv => 260.0,
         };
@@ -296,12 +298,16 @@ impl NoxxApp {
         let ink = if tv { c(0xFFFFFF) } else { c(TEXT) };
         let weight = if tv { FontWeight::MEDIUM } else { FontWeight::NORMAL };
         let line_h = if tv { 1.5 } else { 1.45 };
+        // The phone: the current line semibold, the others one even dim (readable at arm's
+        // length; the fall-off by distance made the far lines too faint on a small screen).
+        let phone = !tv && super::frame_layout().compact;
         let active = anim.active;
         let now = Instant::now();
         let mut out = Vec::with_capacity(lyr.lines.len());
         for (i, l) in lyr.lines.iter().enumerate() {
             let is_active = active == Some(i);
-            let opacity = anim.opacity(i);
+            let opacity = if phone { anim.mix(i, |act, i| if act == Some(i) { 1.0 } else { 0.45 }) } else { anim.opacity(i) };
+            let weight = if phone && is_active { FontWeight::SEMIBOLD } else { weight };
             let scale = anim.scale(i);
             let seek_to = (l.t_ms as i64 - offset).max(0) as u64;
             let mut line = self
@@ -324,7 +330,7 @@ impl NoxxApp {
             if l.text.is_empty() {
                 line = line
                     .text_size(tx(font * 0.78))
-                    .text_color(c(MUTE).opacity(opacity))
+                    .text_color(c(MUTE_TEXT).opacity(opacity))
                     .child("• • •");
                 out.push(line.into_any_element());
                 continue;
@@ -547,7 +553,7 @@ impl NoxxApp {
             .items_center()
             .gap(px(6.0))
             .child(mode)
-            .child(div().flex_1().min_w_0().truncate().text_size(tx(11.5)).text_color(c(MUTE)).px(px(4.0)).children(status))
+            .child(div().flex_1().min_w_0().truncate().text_size(tx(11.5)).text_color(c(MUTE_TEXT)).px(px(4.0)).children(status))
             .child(offset)
             .children(reset)
             .children(translate)
@@ -732,7 +738,7 @@ fn translation_line(tr: Option<&[String]>, i: usize, size: f32) -> Option<AnyEle
             .text_size(tx(size))
             .line_height(tx(size * 1.35))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(c(MUTE))
+            .text_color(c(MUTE_TEXT))
             .child(text.to_string())
             .into_any_element()
     })

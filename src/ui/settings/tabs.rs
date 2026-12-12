@@ -417,7 +417,7 @@ impl NoxxApp {
                 // A phone has no right-click: the song's menu button opens the same menu.
                 let compact = crate::ui::frame_layout().compact;
                 let how = if compact { "Open a song's menu" } else { "Right-click a song" };
-                Ctl::text().extra(div().text_size(tx(13.0)).text_color(c(MUTE)).child(format!("Nothing yet. {how} and pick “Don't play this song”.")))
+                Ctl::text().extra(div().text_size(tx(13.0)).text_color(c(MUTE_TEXT)).child(format!("Nothing yet. {how} and pick “Don't play this song”.")))
             } else {
                 Ctl::text().desc(format!("{n} blocked. {def}")).extra(list)
             };
@@ -515,7 +515,7 @@ impl NoxxApp {
                     .cursor_pointer()
                     .child(div().w(px(16.0)).flex_none().children(on.then(|| icon(IconName::Check, 14.0, c(ACCENT)))))
                     .child(div().flex_1().text_size(tx(13.0)).text_color(if on || hovered { c(TEXT) } else { c(DIM) }).child(lang))
-                    .child(div().text_size(tx(11.5)).text_color(c(MUTE)).child(code))
+                    .child(div().text_size(tx(11.5)).text_color(c(MUTE_TEXT)).child(code))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.settings_ui.lang_open = false;
                         this.set_prefs(cx, |p| p.lyrics_lang = code.to_string());

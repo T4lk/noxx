@@ -22,6 +22,7 @@
 
 pub mod back;
 pub mod dialogs;
+pub mod haptic;
 pub mod insets;
 #[cfg(not(target_os = "android"))]
 pub mod hotkeys;

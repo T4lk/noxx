@@ -81,7 +81,7 @@ fn compact_art(w: f32, body_h: f32) -> f32 {
 }
 
 /// The hero's cover size: [`compact_art`] on a phone, else [`hero_art`].
-fn art_for(lay: Layout) -> f32 {
+pub(super) fn art_for(lay: Layout) -> f32 {
     if lay.compact { compact_art(lay.content_w(), lay.body_h) } else { hero_art(lay.content_w(), lay.body_h) }
 }
 
@@ -366,7 +366,7 @@ impl NoxxApp {
                     .gap(px(4.0))
                     .when(compact, |d| d.w_full())
                     .child(div().when(compact, |d| d.truncate()).text_size(tx(14.0)).text_color(c(DIM)).child(h.sub))
-                    .children(h.description.map(|d| div().text_size(tx(13.0)).text_color(c(MUTE)).line_clamp(2).child(d))),
+                    .children(h.description.map(|d| div().text_size(tx(13.0)).text_color(c(MUTE_TEXT)).line_clamp(2).child(d))),
                 ("detail-s", id),
                 3,
             ))

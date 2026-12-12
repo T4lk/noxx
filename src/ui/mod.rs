@@ -53,6 +53,29 @@ use std::time::{Duration, Instant};
 
 pub type BoundsCell = Rc<Cell<Bounds<Pixels>>>;
 
+/// Where a page's scrolls were (`NoxxApp::page_scroll`, `list_scroll`).
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+struct PageScroll {
+    page: Point<Pixels>,
+    list: Point<Pixels>,
+}
+
+/// A bottom tab's history while another tab is open.
+struct TabStack {
+    route: Route,
+    back: Vec<(Route, PageScroll)>,
+    fwd: Vec<(Route, PageScroll)>,
+    scroll: PageScroll,
+}
+
+/// A scroll being put back (see `NoxxApp::keep_restoring`).
+struct Restore {
+    to: PageScroll,
+    until: Instant,
+    /// The page has been laid out once since the scroll was set.
+    laid: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LibTab {
     Likes,
@@ -189,11 +212,30 @@ pub struct NoxxApp {
     pub(crate) state: Entity<AppState>,
     focus: FocusHandle,
     route: Route,
-    back: Vec<Route>,
-    fwd: Vec<Route>,
+    /// History, each page with where it was scrolled (restored on back / forward).
+    back: Vec<(Route, PageScroll)>,
+    fwd: Vec<(Route, PageScroll)>,
+    /// Phone: the bottom tab whose history `route`, `back` and `fwd` are, and the other
+    /// tabs' histories (a tab reopens where it was left).
+    nav_tab: &'static str,
+    tab_stacks: HashMap<&'static str, TabStack>,
+    /// A scroll position being put back on a page that may not be tall enough yet in
+    /// its first frame (see [`NoxxApp::keep_restoring`]).
+    restore: Option<Restore>,
     view_gen: u64,
+    /// The page's enter animation: bumped with `view_gen`, except where the page shows
+    /// at once (phone: Now Playing in and out, which moves itself).
+    page_gen: u64,
+    /// The page's enter animation rises 4 px (off for a phone's tab switch: fade only).
+    page_rise: bool,
     hover: Option<SharedString>,
     pressed: Option<SharedString>,
+    /// Touch: a press shown from the finger's landing stays at least until then, so a
+    /// quick tap still flashes (see [`touch::touch_press`]).
+    press_until: Option<Instant>,
+    /// Touch: where and when the last press was shown (nested surfaces: the innermost
+    /// takes it).
+    press_touch: Option<(Point<Pixels>, Instant)>,
     fades: Fades,
     /// Sliding selection pills (segmented controls, chips, panel tabs).
     pills: motion::Pills,
@@ -349,9 +391,16 @@ impl NoxxApp {
             route: Route::Home,
             back: Vec::new(),
             fwd: Vec::new(),
+            nav_tab: "home",
+            tab_stacks: HashMap::new(),
+            restore: None,
             view_gen: 0,
+            page_gen: 0,
+            page_rise: true,
             hover: None,
             pressed: None,
+            press_until: None,
+            press_touch: None,
             fades: Fades::default(),
             pills: Default::default(),
             tweens: Default::default(),
@@ -478,6 +527,14 @@ impl NoxxApp {
                 "album" => self.go(Route::Album(arg.to_string()), cx),
                 "artist" => self.go(Route::Artist(arg.to_string()), cx),
                 "np" => self.go(Route::NowPlaying, cx),
+                // `scroll:600` (a page), `lscroll:600` (a track list): scrolled down that
+                // far once it has filled in.
+                "scroll" | "lscroll" => {
+                    let y = -arg.parse::<f32>().unwrap_or(0.0) * scale();
+                    let to = point(gpui_kit::px(0.0), gpui_kit::px(y));
+                    let to = if k == "scroll" { PageScroll { page: to, ..Default::default() } } else { PageScroll { list: to, ..Default::default() } };
+                    self.restore = Some(Restore { to, until: Instant::now() + Duration::from_secs(10), laid: false });
+                }
                 // `wrapped:week`, `wrapped:year/story`, `wrapped:all/story3`.
                 "wrapped" => {
                     let (period, story) = arg.split_once('/').unwrap_or((arg, ""));
@@ -526,49 +583,141 @@ impl NoxxApp {
         if route == self.route {
             return;
         }
+        // Phone: a tab's page opens in its own tab (its history comes back with it).
+        if frame_layout().compact && mobile::top_level(&route) {
+            let tab = mobile::tab_of(&route);
+            if tab != self.nav_tab {
+                self.switch_tab(tab, Some(route), cx);
+                return;
+            }
+        }
+        let leaving = self.scroll_now();
         let old = std::mem::replace(&mut self.route, route);
-        self.back.push(old);
+        self.back.push((old, leaving));
         if self.back.len() > 100 {
             self.back.remove(0);
         }
         self.fwd.clear();
-        self.entered(cx);
+        self.entered(None, cx);
+    }
+
+    /// Shows `route` in place of the current page, leaving no way back to it (a page
+    /// opened without history going up to its tab).
+    fn replace(&mut self, route: Route, cx: &mut Context<Self>) {
+        self.route = route;
+        self.fwd.clear();
+        self.entered(None, cx);
     }
 
     /// Opens `NOXX_START_ROUTE`'s page, if set (see [`start_route`]).
     pub fn open_start_route(&mut self, cx: &mut Context<Self>) {
         if let Some(r) = start_route() {
+            self.nav_tab = mobile::tab_of(&r);
+            // A demo's `scroll:` (set just before) is for this page.
+            let demo_scroll = self.restore.take();
             self.go(r, cx);
             self.back.clear();
+            self.restore = demo_scroll.or(self.restore.take());
         }
     }
 
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
-        if let Some(r) = self.back.pop() {
+        if let Some((r, s)) = self.back.pop() {
+            let leaving = self.scroll_now();
             let cur = std::mem::replace(&mut self.route, r);
-            self.fwd.push(cur);
-            self.entered(cx);
+            self.fwd.push((cur, leaving));
+            self.entered(Some(s), cx);
         }
     }
 
     pub fn go_forward(&mut self, cx: &mut Context<Self>) {
-        if let Some(r) = self.fwd.pop() {
+        if let Some((r, s)) = self.fwd.pop() {
+            let leaving = self.scroll_now();
             let cur = std::mem::replace(&mut self.route, r);
-            self.back.push(cur);
-            self.entered(cx);
+            self.back.push((cur, leaving));
+            self.entered(Some(s), cx);
         }
     }
 
-    /// A page was entered: reset scroll, replay the page animation, load data.
-    fn entered(&mut self, cx: &mut Context<Self>) {
+    /// Phone: up from a page (the top bar's back, the system Back): back through its
+    /// tab's history, or without one (a deep link) to the tab's root.
+    pub(super) fn go_up(&mut self, cx: &mut Context<Self>) {
+        if self.back.is_empty() {
+            self.replace(mobile::tab_route(self.nav_tab), cx);
+        } else {
+            self.go_back(cx);
+        }
+    }
+
+    /// Phone: switches to the bottom tab `tab`, which comes back as it was left (its
+    /// page, history and scroll), or at its root; `want` then opens on top of it.
+    /// Now Playing is not part of a tab: it closes first.
+    pub(super) fn switch_tab(&mut self, tab: &'static str, want: Option<Route>, cx: &mut Context<Self>) {
+        let (route, scroll) = match self.route {
+            Route::NowPlaying if !self.back.is_empty() => self.back.pop().unwrap_or((Route::Home, PageScroll::default())),
+            _ => (self.route.clone(), self.scroll_now()),
+        };
+        let left = TabStack { route, back: std::mem::take(&mut self.back), fwd: std::mem::take(&mut self.fwd), scroll };
+        self.tab_stacks.insert(self.nav_tab, left);
+        self.nav_tab = tab;
+        let restore = match self.tab_stacks.remove(tab) {
+            Some(s) => {
+                self.route = s.route;
+                self.back = s.back;
+                self.fwd = s.fwd;
+                Some(s.scroll)
+            }
+            None => {
+                self.route = mobile::tab_route(tab);
+                None
+            }
+        };
+        self.page_rise = false;
+        self.entered(restore, cx);
+        if let Some(r) = want.filter(|r| *r != self.route) {
+            self.go(r, cx);
+        }
+        self.page_rise = true;
+    }
+
+    /// Where the page's two scrolls (`page_scroll`, `list_scroll`) are.
+    fn scroll_now(&self) -> PageScroll {
+        PageScroll { page: self.page_scroll.offset(), list: self.list_scroll.0.borrow().base_handle.offset() }
+    }
+
+    fn set_scroll(&self, s: PageScroll) {
+        self.page_scroll.set_offset(s.page);
+        self.list_scroll.0.borrow().base_handle.set_offset(s.list);
+    }
+
+    /// How far the current page is scrolled down (UI px): whichever of its scrolls moved
+    /// (a page leaves the other one at 0).
+    pub(super) fn scrolled_y(&self) -> f32 {
+        let s = self.scroll_now();
+        (-f32::from(s.page.y)).max(-f32::from(s.list.y)).max(0.0) / scale()
+    }
+
+    /// A page was entered: put its scroll back (`restore`, from history) or at the top,
+    /// replay the page animation, load data. Opening Now Playing leaves the scrolls alone
+    /// (it has its own), so the page under it is as it was.
+    fn entered(&mut self, restore: Option<PageScroll>, cx: &mut Context<Self>) {
         self.view_gen += 1;
+        let np = self.route == Route::NowPlaying;
+        // Phone: Now Playing animates itself in and out; the page it closes back to just
+        // shows.
+        let closed_np = restore.is_some() && self.fwd.last().is_some_and(|f| f.0 == Route::NowPlaying);
+        if !(frame_layout().compact && (np || closed_np)) {
+            self.page_gen += 1;
+        }
         self.menu = None;
-        self.page_scroll.set_offset(point(gpui_kit::px(0.0), gpui_kit::px(0.0)));
-        self.list_scroll
-            .0
-            .borrow()
-            .base_handle
-            .set_offset(point(gpui_kit::px(0.0), gpui_kit::px(0.0)));
+        self.restore = None;
+        if !np {
+            let s = restore.unwrap_or_default();
+            self.set_scroll(s);
+            if s != PageScroll::default() {
+                self.restore = Some(Restore { to: s, until: Instant::now() + Duration::from_millis(600), laid: false });
+            }
+        }
         let route = self.route.clone();
         self.state.update(cx, |s, cx| match &route {
             Route::Playlist(id) if id != "likes" => s.ensure_page(&PageKey::Playlist(id.clone()), cx),
@@ -580,6 +729,34 @@ impl NoxxApp {
             _ => {}
         });
         cx.notify();
+    }
+
+    /// A restored scroll is clamped to the page's height in each layout: a page that
+    /// was not tall enough in its first frame (still filling in) gets it again, until it
+    /// sticks or 600 ms pass. A scroll by the user ends it.
+    fn keep_restoring(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(r) = &mut self.restore else { return };
+        if !r.laid {
+            r.laid = true;
+            motion::request_tick(window, cx);
+            return;
+        }
+        let (to, until) = (r.to, r.until);
+        if self.scroll_now() == to || Instant::now() >= until {
+            self.restore = None;
+            return;
+        }
+        self.set_scroll(to);
+        motion::request_tick(window, cx);
+    }
+
+    /// Touch: the finger moved the page (or a long press took it): no button is held.
+    pub(super) fn touch_moved(&mut self, cx: &mut Context<Self>) {
+        self.restore = None;
+        self.press_until = None;
+        if self.pressed.take().is_some() {
+            cx.notify();
+        }
     }
 
     fn run_search(&mut self, q: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -880,6 +1057,28 @@ impl NoxxApp {
         self.pressed.as_deref() == Some(key)
     }
 
+    /// The pointer let go: the pressed fill lifts, after the touch press's minimum
+    /// showing time if a quick tap is still inside it.
+    fn release_press(&mut self, cx: &mut Context<Self>) {
+        let left = self.press_until.take().map(|t| t.saturating_duration_since(Instant::now())).unwrap_or_default();
+        if left.is_zero() {
+            if self.pressed.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
+        let key = self.pressed.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(left).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.pressed == key && this.pressed.take().is_some() {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// An element whose fill cross-fades between rest, hover and press (the
     /// switcher's `surface`). The fill layer is already its first child.
     pub fn surface(
@@ -903,7 +1102,7 @@ impl NoxxApp {
         let k1 = key.clone();
         let k2 = key.clone();
         div()
-            .id(ElementId::Name(key))
+            .id(ElementId::Name(key.clone()))
             .relative()
             .rounded(rx(radius))
             .on_hover(cx.listener(move |this, h: &bool, _w, cx| {
@@ -925,6 +1124,9 @@ impl NoxxApp {
                 }),
             )
             .child(layer)
+            // Touch: a tap's down and up both come on release, so show the press as the
+            // finger lands.
+            .when(frame_layout().compact, |d| d.child(touch::touch_press(key, cx)))
     }
 
     // ------------------------------------------------------------ sliders
@@ -1029,7 +1231,7 @@ impl NoxxApp {
     pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.rebinding.take().is_some() {
         } else if self.menu.is_some() {
-            self.menu = None;
+            self.close_menu(cx);
         } else if self.modal.is_some() {
             self.close_modal(window, cx);
         } else if self.import_dialog.open {
@@ -1047,19 +1249,22 @@ impl NoxxApp {
             window.focus(&self.focus, cx);
             self.search_open = false;
         } else if self.route == Route::NowPlaying {
-            self.go_back(cx);
+            // Phone: the sheet slides away first (and goes Home without history).
+            if self.layout(window, cx).compact {
+                self.np_close(cx);
+            } else {
+                self.go_back(cx);
+            }
         } else if self.layout(window, cx).compact {
-            // Android's Back arrives as escape: back through the pages, then to Home, then
-            // the app goes to the background (finishing the activity would stop the music).
+            // Android's Back arrives as escape: back through the tab's pages, then to its
+            // root, then to Home, then the app goes to the background (finishing the
+            // activity would stop the music).
             if self.route == Route::Home {
                 crate::system::back::to_background();
             } else if !mobile::top_level(&self.route) {
-                if self.back.is_empty() {
-                    let full = glow::full_layout(&self.state.read(cx).prefs);
-                    self.go(mobile::tab_root(&self.route, full), cx);
-                } else {
-                    self.go_back(cx);
-                }
+                self.go_up(cx);
+            } else if self.nav_tab != "home" {
+                self.switch_tab("home", None, cx);
             } else {
                 self.go(Route::Home, cx);
             }
@@ -1341,6 +1546,8 @@ impl Render for NoxxApp {
         let lay = self.layout(window, cx);
         let lay = if lay.compact { lay } else { self.rail_motion(lay, window, cx) };
         FRAME_LAYOUT.set(Some(lay));
+        crate::theme::set_compact(lay.compact);
+        self.keep_restoring(window, cx);
         let view = lay;
 
         let main: AnyElement = match self.route.clone() {
@@ -1357,7 +1564,8 @@ impl Render for NoxxApp {
             Route::Settings(tab) => self.settings_view(tab, view, window, cx),
             Route::Wrapped => self.wrapped_view(view, window, cx),
         };
-        let epoch = self.view_gen;
+        let epoch = self.page_gen;
+        let rise = if self.page_rise { 4.0 } else { 0.0 };
         // Phone: edge to edge. The page's surface fills the window behind the status bar,
         // the top bar, the mini player, the tabs and the gesture area, which all sit on it
         // with no fill of their own; the page itself is padded clear of them. Now Playing
@@ -1392,8 +1600,8 @@ impl Render for NoxxApp {
                                 .size_full()
                                 .relative()
                                 .child(main)
-                                .with_animation(("page", epoch), motion::anim(motion::PAGE_MS), |d, t| {
-                                    d.opacity(t).mt(px(4.0 * (1.0 - t)))
+                                .with_animation(("page", epoch), motion::anim(motion::PAGE_MS), move |d, t| {
+                                    d.opacity(t).mt(px(rise * (1.0 - t)))
                                 }),
                         )
                         // No edge fades: PANEL can be see-through, and a PANEL fade over
@@ -1486,11 +1694,10 @@ impl Render for NoxxApp {
                 )
             })
             .capture_any_mouse_up(cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                if this.pressed.take().is_some() {
-                    cx.notify();
-                }
+                this.release_press(cx);
                 this.end_drag(cx);
             }))
+            .when(lay.compact, |d| d.child(touch::touch_moves(cx)))
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
                 cx.listener(|this, _, _, cx| this.go_back(cx)),
@@ -1506,15 +1713,11 @@ impl Render for NoxxApp {
             .map(|d| {
                 if lay.compact {
                     // The status bar and the top bar: clear, on the page's own surface.
-                    let bar = (self.route != Route::NowPlaying).then(|| self.compact_top_bar(lay, window, cx));
-                    d.child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .flex_col()
-                            .child(div().h(px(lay.inset_top)).flex_none())
-                            .children(bar),
-                    )
+                    if self.route == Route::NowPlaying {
+                        d.child(div().h(px(lay.inset_top)).flex_none())
+                    } else {
+                        d.child(self.compact_top_bar(lay, window, cx))
+                    }
                 } else {
                     d.child(self.top_bar(lay, window, cx).into_any_element())
                 }

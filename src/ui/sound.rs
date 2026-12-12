@@ -469,7 +469,7 @@ impl NoxxApp {
                 .px(px(4.0))
                 .text_size(tx(12.5))
                 .line_height(tx(17.0))
-                .text_color(c(MUTE))
+                .text_color(c(MUTE_TEXT))
                 .child("Speed keeps the pitch. Speed (pitch) and Pitch change it like a tape, and then Speed is ignored.")
                 .into_any_element(),
         ]
@@ -570,7 +570,7 @@ impl NoxxApp {
         vec![self.fx_card(vec![
             hero,
             chips.into_any_element(),
-            div().text_size(tx(12.5)).text_color(c(MUTE)).child("Fades out over 4 seconds and pauses when the timer runs out.").into_any_element(),
+            div().text_size(tx(12.5)).text_color(c(MUTE_TEXT)).child("Fades out over 4 seconds and pauses when the timer runs out.").into_any_element(),
         ])]
     }
 
@@ -697,7 +697,7 @@ impl NoxxApp {
             rows.push(
                 div()
                     .text_size(tx(12.5))
-                    .text_color(c(MUTE))
+                    .text_color(c(MUTE_TEXT))
                     .child("Shape a sound in the other tabs, then Save current to keep it here.")
                     .into_any_element(),
             );
@@ -767,7 +767,7 @@ impl NoxxApp {
                 .flex()
                 .flex_col()
                 .items_center()
-                .child(div().text_size(tx(10.5)).text_color(if bands[i] != 0.0 { c(TEXT) } else { c(MUTE) }).child(format!("{:+.0}", bands[i])))
+                .child(div().text_size(tx(10.5)).text_color(if bands[i] != 0.0 { c(TEXT) } else { c(MUTE_TEXT) }).child(format!("{:+.0}", bands[i])))
                 .child(div().text_size(tx(11.0)).text_color(c(DIM)).child(hz(*f)))
         }));
         let scale = div()
@@ -777,7 +777,7 @@ impl NoxxApp {
             .flex_col()
             .justify_between()
             .text_size(tx(10.5))
-            .text_color(c(MUTE))
+            .text_color(c(MUTE_TEXT))
             .children(["+12", "+6", "0", "−6", "−12"].map(|l| div().child(l)));
         div()
             .flex()

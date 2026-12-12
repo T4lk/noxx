@@ -6,9 +6,11 @@ use super::touch::MenuExt;
 use super::expressive::{
     CLOVER_4, CLOVER_8, COOKIE_9, COOKIE_12, FLOWER, PUFFY_SQUARE, SOFT_BURST, SUNNY, TILE_R, count_up, enter, gauge, shape_badge, tile,
 };
-use super::widgets::{avatar, cover, image_source, load_state, placeholder, scrollbar, shelf};
+use super::widgets::{avatar, cover, image_source, load_state, placeholder, pop_shadow, scrollbar, shelf, spinner};
 use super::{Layout, ListSrc, NoxxApp, Route};
-use crate::app_state::Load;
+use crate::app_state::{AppState, Load};
+use crate::motion;
+use std::time::{Duration, Instant};
 use crate::assets::icon;
 use crate::model::{ArtistCard, MixCard, MixKind, PlaylistCard, PlaylistKind, TrackRow, WrapPeriod, greeting};
 use crate::theme::*;
@@ -140,6 +142,49 @@ fn fmt_listened(minutes: u64) -> String {
     }
 }
 
+/// Pull to refresh: pulled this far down (unscaled px) at a page's top, it reloads.
+const PULL_REFRESH: f32 = 72.0;
+/// The longest a refresh spinner waits for the new feed, and the shortest it shows.
+const REFRESH_MAX: Duration = Duration::from_secs(8);
+const REFRESH_MIN: Duration = Duration::from_millis(500);
+
+/// A page's pull to refresh ([`NoxxApp::refresh_page`]): `run` reloads it, and `feed`
+/// tells the feed on screen apart from the one that replaces it ([`feed_id`]), which
+/// ends the spinner.
+pub struct Refresh {
+    pub run: fn(&mut AppState, &mut Context<AppState>),
+    pub feed: usize,
+}
+
+/// Identifies a loaded feed by where its lists live: a reload builds new lists while the
+/// old ones are still held, so a new feed never has the same addresses.
+pub fn feed_id<T>(load: &Load<T>, lists: impl Fn(&T) -> [usize; 3]) -> usize {
+    match load {
+        Load::Ready(t) => lists(t).iter().fold(3, |a, p| a.rotate_left(7) ^ p),
+        Load::Loading => 1,
+        Load::Failed(_) => 2,
+    }
+}
+
+thread_local! {
+    /// Pages reloading from a pull: since when, and the feed being replaced.
+    static REFRESHING: std::cell::RefCell<std::collections::HashMap<&'static str, (Instant, usize)>> = Default::default();
+}
+
+/// Whether the page `id` still waits for a fresh feed (it was `feed` when pulled).
+fn refreshing(id: &'static str, feed: usize) -> bool {
+    REFRESHING.with(|m| {
+        let mut m = m.borrow_mut();
+        let Some(&(at, was)) = m.get(id) else { return false };
+        let age = at.elapsed();
+        let on = age < REFRESH_MIN || (was == feed && age < REFRESH_MAX);
+        if !on {
+            m.remove(id);
+        }
+        on
+    })
+}
+
 /// This week's numbers for the home gauges.
 struct WeekStats {
     minutes: u64,
@@ -153,6 +198,70 @@ struct WeekStats {
 impl NoxxApp {
     /// A scrolling page with the main panel's padding (the frame's [`Layout::pad`]).
     pub fn page(&mut self, id: &'static str, children: Vec<AnyElement>) -> AnyElement {
+        self.page_frame(id, children).into_any_element()
+    }
+
+    /// [`Self::page`] with pull to refresh on a phone: pulled down more than
+    /// [`PULL_REFRESH`] at its top, it reloads (`refresh`), with a spinner in a raised
+    /// circle that follows the finger and turns until the new feed is in.
+    pub fn refresh_page(&mut self, id: &'static str, children: Vec<AnyElement>, refresh: Refresh, cx: &mut Context<Self>) -> AnyElement {
+        let frame = self.page_frame(id, children);
+        if !super::frame_layout().compact {
+            return frame.into_any_element();
+        }
+        let key = format!("pull-{id}");
+        let pulled = self.swipe_at(&key).max(0.0);
+        let Refresh { run, feed } = refresh;
+        let busy = refreshing(id, feed);
+        let pull = super::touch::swipe(
+            key.clone(),
+            super::touch::Axis::Y,
+            // Only from the very top, and not while it reloads.
+            move |this, _, _| !refreshing(id, feed) && f32::from(this.page_scroll.offset().y) >= -0.5,
+            move |this, r, _, cx| {
+                if r.d > PULL_REFRESH {
+                    crate::system::haptic::tick(crate::system::haptic::HapticKind::Confirm);
+                    REFRESHING.with(|m| m.borrow_mut().insert(id, (Instant::now(), feed)));
+                    this.state.update(cx, |s, cx| run(s, cx));
+                }
+                super::touch::settle_swipe(&key, 0.0, motion::FADE_MS);
+            },
+            cx,
+        );
+        let spinner_el = (pulled > 0.5 || busy).then(|| {
+            let reached = pulled > PULL_REFRESH;
+            let top = if busy { 16.0 } else { -44.0 + pulled.min(PULL_REFRESH * 1.6) * 0.8 };
+            let glyph = if busy {
+                spinner("pull-spin", 20.0, c(ACCENT))
+            } else {
+                icon(IconName::RefreshCw, 20.0, if reached { c(ACCENT) } else { c(DIM) })
+                    .with_transformation(Transformation::rotate(radians(pulled / PULL_REFRESH * std::f32::consts::PI)))
+                    .into_any_element()
+            };
+            div()
+                .absolute()
+                .top(px(top))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .size(px(40.0))
+                        .rounded_full()
+                        .bg(c(RAISED))
+                        .shadow(pop_shadow())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .opacity(if busy { 1.0 } else { (pulled / PULL_REFRESH).min(1.0) })
+                        .child(glyph),
+                )
+        });
+        frame.child(pull).children(spinner_el).into_any_element()
+    }
+
+    fn page_frame(&mut self, id: &'static str, children: Vec<AnyElement>) -> Div {
         let lay = super::frame_layout();
         let (pad, compact) = (lay.pad(), lay.compact);
         div()
@@ -176,7 +285,6 @@ impl NoxxApp {
                     ),
             )
             .child(scrollbar(&self.page_scroll))
-            .into_any_element()
     }
 
     /// An Expressive section: a small turning shape badge and the title in light type
@@ -629,6 +737,7 @@ impl NoxxApp {
                 return self.page("home", vec![header, el]);
             }
         };
+        let feed = feed_id(&st.home, |h| [h.made_for_you.as_ptr() as usize, h.quick_picks.as_ptr() as usize, h.trending.as_ptr() as usize]);
         let jump = st.prefs.jump_back;
         let cw = lay.content_w();
         let mut out: Vec<AnyElement> = vec![header];
@@ -723,7 +832,7 @@ impl NoxxApp {
             let body = shelf("jump-row", lay.bleed(), rise("jump-row", k + 1, cards), gap(14.0));
             out.push(self.home_section("jump-row", k, IconName::RotateCcw, (CLOVER_4, PUFFY_SQUARE), "Jump back in", None, body));
         }
-        self.page("home", out)
+        self.refresh_page("home", out, Refresh { run: AppState::load_home, feed }, cx)
     }
 }
 

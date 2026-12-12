@@ -13,8 +13,8 @@ use gpui_kit::component::input::Input;
 pub(super) const NAV_CELL: &str = "m-nav-box";
 
 /// The active tab's pill under the icon.
-const NAV_PILL_W: f32 = 60.0;
-const NAV_PILL_H: f32 = 30.0;
+const NAV_PILL_W: f32 = 64.0;
+const NAV_PILL_H: f32 = 32.0;
 /// Top bar buttons: a 40 px round tap target.
 const BTN: f32 = 40.0;
 /// The search field in the top bar.
@@ -30,13 +30,15 @@ fn tabs() -> [(&'static str, &'static str, IconName, Route); 4] {
     ]
 }
 
-/// The tab a page belongs to.
-fn active_tab(route: &Route, full: bool) -> &'static str {
-    match (route, rail_active(route, full)) {
-        (Route::Search, _) => "search",
-        (Route::Library(_) | Route::Playlist(_) | Route::Album(_), _) => "library",
-        (_, a) => a,
-    }
+/// The tab a page belongs to (Home for pages of none: Settings, Wrapped, Now Playing).
+pub(super) fn tab_of(route: &Route) -> &'static str {
+    let tab = match route {
+        Route::Search => "search",
+        Route::Library(_) | Route::Playlist(_) | Route::Album(_) => "library",
+        // `rail_active`'s full-layout split only concerns the routes above.
+        _ => rail_active(route, false),
+    };
+    tabs().iter().find(|t| t.0 == tab).map_or("home", |t| t.0)
 }
 
 /// The pages the tabs open: they get no back button.
@@ -44,11 +46,15 @@ pub(super) fn top_level(route: &Route) -> bool {
     matches!(route, Route::Home | Route::Discover | Route::Search | Route::Library(_))
 }
 
-/// Where a page's back button goes when there is no history (a deep link or start
-/// route): its tab's root, else Home.
-pub(super) fn tab_root(route: &Route, full: bool) -> Route {
-    let tab = active_tab(route, full);
+/// A tab's root page.
+pub(super) fn tab_route(tab: &str) -> Route {
     tabs().into_iter().find(|t| t.0 == tab).map_or(Route::Home, |t| t.3)
+}
+
+/// Pages whose hero folds into a bar under the top bar as it scrolls away (detail.rs's
+/// `detail_overlay_page`): that bar carries the title, the top bar shows none.
+fn folds(route: &Route) -> bool {
+    matches!(route, Route::Playlist(_) | Route::Album(_) | Route::Mix(_))
 }
 
 /// The top bar's title for a page (Home shows the noxx mark instead).
@@ -77,23 +83,24 @@ fn bar_round(glyph: f32, fg: Hsla, rest: f32) -> Round {
 }
 
 impl NoxxApp {
-    /// The compact top bar: back (on pages below the tabs), the page's title (the noxx
-    /// mark on Home), the account and Settings. On Search it holds the search field.
+    /// The compact top bar, under the status bar's room: back (on pages below the tabs),
+    /// the page's title (the noxx mark on Home), and on the tabs' roots the account and
+    /// Settings. On Search it holds the search field. It lifts (a raised fill and a
+    /// hairline) once the page is scrolled.
     pub(super) fn compact_top_bar(&mut self, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let route = self.route.clone();
+        let root = top_level(&route);
         // Without history (deep link, start route) back goes to the page's tab root.
-        let back = (!top_level(&route)).then(|| {
+        let back = (!root).then(|| {
             self.round_btn("m-back", IconName::ChevronLeft, bar_round(22.0, c(TEXT), 0.0), cx)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if this.back.is_empty() {
-                        let full = super::glow::full_layout(&this.state.read(cx).prefs);
-                        this.go(tab_root(&this.route, full), cx);
-                    } else {
-                        this.go_back(cx);
-                    }
-                }))
+                .on_click(cx.listener(|this, _, _, cx| this.go_up(cx)))
         });
         let has_back = back.is_some();
+        // Scrolled: the bar lifts off the page (a raised fill and a hairline fade in).
+        let y = self.scrolled_y();
+        let lifted = y > 1.0;
+        let fill = self.fades.layer("m-top-fill", c(RAISED).opacity(if lifted { 1.0 } else { 0.0 }), 0.0);
+        let line = self.fades.layer("m-top-line", ca(SEP).opacity(if lifted { 1.0 } else { 0.0 }), 0.0);
         let mut bar = div()
             .id("m-top")
             .h(px(COMPACT_TOPBAR_H))
@@ -105,14 +112,26 @@ impl NoxxApp {
             .pl(px(if has_back { 6.0 } else { lay.pad() }))
             .pr(px(6.0))
             .children(back);
+        // The status bar's strip above lifts with the bar.
+        let lift = |bar: Stateful<Div>| {
+            div()
+                .relative()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .pt(px(lay.inset_top))
+                .child(fill)
+                .child(div().absolute().bottom_0().left_0().w_full().h(gpui_kit::px(1.0)).child(line))
+                .child(bar)
+                .into_any_element()
+        };
 
         if route == Route::Search {
-            return bar
-                .pr(px(lay.pad()))
-                .child(self.m_search_field(window, cx))
-                .into_any_element();
+            return lift(bar.pr(px(lay.pad())).child(self.m_search_field(window, cx)));
         }
 
+        // How much of the title shows (detail pages: see below).
+        let mut shown = 1.0;
         let title = if route == Route::Home {
             div()
                 .flex_1()
@@ -129,6 +148,29 @@ impl NoxxApp {
                         .child("noxx"),
                 )
         } else {
+            // A detail page's hero holds its title: an artist's name comes up here as the
+            // hero's title passes under the bar; the pages that fold their hero into a
+            // bar of their own leave it to that bar.
+            let (text, o): (SharedString, f32) = match &route {
+                _ if folds(&route) => ("".into(), 0.0),
+                Route::Artist(id) => {
+                    let st = self.state.read(cx);
+                    let name = match st.artists.get(id) {
+                        Some(crate::app_state::Load::Ready(a)) => a.artist.name.clone(),
+                        _ => String::new(),
+                    };
+                    // The hero tile (where it was last drawn): its title sits under the
+                    // picture (tile padding 20, gap 16).
+                    let k = scale();
+                    let hero = self.cell("detail-hero").get();
+                    let title_top = f32::from(hero.top()) / k + 20.0 + super::detail::art_for(lay) + 16.0;
+                    let under = lay.inset_top + COMPACT_TOPBAR_H - title_top;
+                    let o = if hero.size.height > gpui_kit::px(0.0) { (under / 56.0).clamp(0.0, 1.0) } else { 0.0 };
+                    (name.into(), o)
+                }
+                _ => (page_title(&route).into(), 1.0),
+            };
+            shown = o;
             div()
                 .flex_1()
                 .min_w_0()
@@ -136,23 +178,22 @@ impl NoxxApp {
                 .text_size(tx(20.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(c(TEXT))
-                .child(page_title(&route))
+                .child(text)
         };
         bar = bar.child(title.with_animation(
             SharedString::from(format!("m-title-{}", self.view_gen)),
             crate::motion::anim(crate::motion::FADE_MS),
-            |d, t| d.opacity(t),
+            move |d, t| d.opacity(t * shown),
         ));
-        if top_level(&route) {
+        // The account and Settings live on the tabs' roots; a page below has its own ⋯.
+        if root {
             bar = bar.child(self.m_account(cx));
-        }
-        if !matches!(route, Route::Settings(_)) {
             bar = bar.child(self.round_btn("m-settings", IconName::Settings, bar_round(20.0, c(DIM), 0.08), cx).on_click(cx.listener(|this, _, _, cx| {
                 let tab = this.settings_tab;
                 this.go(Route::Settings(tab), cx)
             })));
         }
-        bar.into_any_element()
+        lift(bar)
     }
 
     /// The search field: the same input as the desktop top bar, full width.
@@ -187,7 +228,7 @@ impl NoxxApp {
             .pr(px(1.0))
             .gap(px(10.0))
             .on_click(cx.listener(|this, _, window, cx| this.focus_search(window, cx)))
-            .child(icon(IconName::Search, 17.0, if focused { c(ACCENT) } else { c(MUTE) }))
+            .child(icon(IconName::Search, 17.0, if focused { c(ACCENT) } else { c(MUTE_TEXT) }))
             .child(
                 div()
                     .flex_1()
@@ -229,10 +270,10 @@ impl NoxxApp {
     /// The bottom tab bar: an accent pill slides to the picked tab's icon. Tapping the
     /// tab you are on scrolls its page back to the top (Search: focuses the field).
     pub(super) fn bottom_nav(&mut self, _lay: Layout, cx: &mut Context<Self>) -> AnyElement {
-        let full = super::glow::full_layout(&self.state.read(cx).prefs);
-        let active = active_tab(&self.route, full);
-        let sel = tabs().iter().any(|t| t.0 == active).then(|| format!("m-tab-{active}"));
-        let (pill, grp) = self.group_pill("m-nav", sel.as_deref(), c(ACCENT), NAV_PILL_H / 2.0, crate::motion::Path::Slide, 220);
+        // Each tab keeps its own history: the lit tab is the one whose history is open.
+        let active = if top_level(&self.route) { tab_of(&self.route) } else { self.nav_tab };
+        let sel = format!("m-tab-{active}");
+        let (pill, grp) = self.group_pill("m-nav", Some(&sel), c(ACCENT), NAV_PILL_H / 2.0, crate::motion::Path::Slide, 220);
         let nav_cell = self.cell(NAV_CELL);
         let mut row = div()
             .id("m-nav")
@@ -262,7 +303,7 @@ impl NoxxApp {
                 .items_center()
                 .justify_center()
                 .child(probe)
-                .child(icon(glyph, 20.0, if on { c(ON_ACCENT) } else { c(DIM) }));
+                .child(icon(glyph, 20.0, if on { c(ON_ACCENT) } else { c(TEXT).opacity(0.72) }));
             row = row.child(
                 div()
                     .id(SharedString::from(format!("m-tab-hit-{key}")))
@@ -274,18 +315,7 @@ impl NoxxApp {
                     .justify_center()
                     .gap(px(4.0))
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let full = super::glow::full_layout(&this.state.read(cx).prefs);
-                        if active_tab(&this.route, full) == key && top_level(&this.route) {
-                            this.page_scroll.set_offset(point(gpui_kit::px(0.0), gpui_kit::px(0.0)));
-                            cx.notify();
-                        } else {
-                            this.go(route.clone(), cx);
-                        }
-                        if key == "search" {
-                            this.focus_search(window, cx);
-                        }
-                    }))
+                    .on_click(cx.listener(move |this, _, window, cx| this.tab_tapped(key, &route, window, cx)))
                     .child(target)
                     .child(
                         div()
@@ -297,5 +327,24 @@ impl NoxxApp {
             );
         }
         row.into_any_element()
+    }
+
+    /// A bottom tab tapped: another tab opens as it was left; the open one closes Now
+    /// Playing, goes up to its root, or on its root scrolls back to the top (Search:
+    /// focuses the field).
+    fn tab_tapped(&mut self, key: &'static str, root: &Route, window: &mut Window, cx: &mut Context<Self>) {
+        if key != self.nav_tab {
+            self.switch_tab(key, None, cx);
+        } else if self.route == Route::NowPlaying {
+            self.go_up(cx);
+        } else if top_level(&self.route) {
+            self.set_scroll(Default::default());
+            cx.notify();
+        } else {
+            self.go(root.clone(), cx);
+        }
+        if key == "search" {
+            self.focus_search(window, cx);
+        }
     }
 }

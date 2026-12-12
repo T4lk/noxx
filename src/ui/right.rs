@@ -24,6 +24,19 @@ pub struct QueueDrag {
     pub track: TrackRow,
 }
 
+/// A queue row being dragged by its grip on a touch screen: the row, how far the
+/// finger has moved (UI px) and the row it would land on.
+#[derive(Clone, Copy)]
+struct Reorder {
+    from: usize,
+    dy: f32,
+    to: usize,
+}
+
+thread_local! {
+    static REORDER: std::cell::Cell<Option<Reorder>> = const { std::cell::Cell::new(None) };
+}
+
 /// Queue rows: height, cover side and the hover pill's radius.
 const ROW_H: f32 = 54.0;
 const ROW_COVER: f32 = 40.0;
@@ -99,15 +112,16 @@ fn rp_round(size: f32, tonal: bool, on: bool) -> Round {
 
 impl NoxxApp {
     /// One upcoming song: drag to reorder, click to play, × to remove; a
-    /// round pill on hover. `touch` (compact): × and a menu button always show,
-    /// and there is no drag (it would fight the list's scrolling).
+    /// round pill on hover. `touch` (compact): a menu button and a grip to drag it by
+    /// instead (the list's own scrolling keeps the rest of the row), and a swipe left
+    /// removes it.
     pub fn queue_row(&mut self, t: &TrackRow, ix: usize, removable: bool, touch: bool, cx: &mut Context<Self>) -> AnyElement {
         let tm = t.clone();
         let tmore = t.clone();
         let drag = QueueDrag { ix, track: t.clone() };
         let group: SharedString = "q-row".into();
-        let x_btn = removable.then(|| {
-            self.round_btn(format!("q-x-{ix}"), IconName::X, rp_round(if touch { 40.0 } else { 28.0 }, false, false), cx)
+        let x_btn = (removable && !touch).then(|| {
+            self.round_btn(format!("q-x-{ix}"), IconName::X, rp_round(28.0, false, false), cx)
                 .tooltip(super::widgets::tip("Remove from queue"))
                 .on_click(cx.listener(move |this, _, w, cx| {
                     cx.stop_propagation();
@@ -121,8 +135,23 @@ impl NoxxApp {
                     this.open_track_menu(&tmore, Some(ix), ev.position(), cx)
                 }))
         });
+        // Touch reordering: this row lifted and following the finger, or where it lands.
+        let lift = REORDER.get().filter(|r| r.from == ix).map(|r| r.dy);
+        let target = REORDER.get().is_some_and(|r| r.to == ix && r.from != ix);
+        let grip = touch.then(|| {
+            div()
+                .relative()
+                .size(px(40.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(IconName::GripVertical, 18.0, c(DIM)))
+                .child(super::touch::touch_pan(format!("q-grip-{ix}"), move |this, moved, done, cx| this.queue_reorder(ix, moved, done, cx), cx))
+        });
         let clear = c(TEXT).opacity(0.0);
-        self.surface(format!("q-{ix}"), clear, c(TEXT).opacity(0.07), c(TEXT).opacity(0.12), ROW_R, cx)
+        let row = self
+            .surface(format!("q-{ix}"), clear, c(TEXT).opacity(0.07), c(TEXT).opacity(0.12), ROW_R, cx)
             .group(group.clone())
             .h(px(ROW_H))
             .w_full()
@@ -151,6 +180,8 @@ impl NoxxApp {
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.open_track_menu(&tm, Some(ix), ev.position, cx)),
             )
+            // Where a touch drag lands: the same wash as a mouse drag's.
+            .when(target, |d| d.bg(c(ACCENT).opacity(0.14)))
             .child(cover(t.artwork.as_deref(), ROW_COVER, 12.0))
             .child(
                 div()
@@ -176,7 +207,7 @@ impl NoxxApp {
             )
             .map(|d| {
                 if touch {
-                    return d.children(x_btn).children(more);
+                    return d.children(more).children(grip);
                 }
                 d.when_some(x_btn, |d, x| {
                     // Only on hover, so titles get the whole width otherwise.
@@ -191,8 +222,90 @@ impl NoxxApp {
                             .child(icon(IconName::GripVertical, 14.0, c(MUTE))),
                     )
                 })
+            });
+        if !touch {
+            return row.into_any_element();
+        }
+        // Swiped left, the row uncovers the red "remove" under it; past 40% of its width
+        // (or flung) it goes. Lifted (dragged by its grip), it floats over the list.
+        let key = format!("q-swipe-{ix}");
+        let dx = self.swipe_at(&key).min(0.0);
+        let cell = self.cell(&format!("q-cell-{ix}"));
+        let w_cell = cell.clone();
+        let swipe = removable.then(|| {
+            let key = key.clone();
+            super::touch::swipe(
+                key.clone(),
+                super::touch::Axis::X,
+                |this, _, _| REORDER.get().is_none() && this.drag.is_none(),
+                move |this, r, _, cx| {
+                    let w = f32::from(w_cell.get().size.width) / scale().max(0.01);
+                    if w > 0.0 && r.past(-1.0, w * 0.4, 1000.0) {
+                        this.swipe_then(&key, -w, 160, cx, move |this, cx| this.state.update(cx, |s, cx| s.remove_upcoming(ix, cx)));
+                    } else {
+                        super::touch::settle_swipe(&key, 0.0, 200);
+                    }
+                },
+                cx,
+            )
+        });
+        let under = (dx < 0.0).then(|| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .rounded(rx(ROW_R))
+                .bg(c(DANGER))
+                .flex()
+                .items_center()
+                .justify_end()
+                .pr(px(20.0))
+                .child(icon(IconName::Trash, 20.0, c(ON_ACCENT)))
+        });
+        let row = div()
+            .relative()
+            .left(px(dx))
+            .when_some(lift, |d, dy| d.top(px(dy)).rounded(rx(ROW_R)).bg(c(RAISED)).shadow(super::widgets::soft_shadow()))
+            .child(row);
+        let el = div()
+            .relative()
+            .w_full()
+            .child(super::widgets::probe(&cell))
+            .children(under)
+            .child(row)
+            .children(swipe);
+        // Drawn after the rest of the list, so the lifted row stays on top of it.
+        if lift.is_some() { deferred(el).with_priority(1).into_any_element() } else { el.into_any_element() }
+    }
+
+    /// A queue row's grip moved by `moved` (finger travel; `done` on release): the row
+    /// follows, the row it would land on lights up, and the release moves it there.
+    fn queue_reorder(&mut self, ix: usize, moved: Point<Pixels>, done: bool, cx: &mut Context<Self>) {
+        let k = scale().max(0.01);
+        let dy = f32::from(moved.y) / k;
+        let from = self.cell(&format!("q-cell-{ix}")).get();
+        let mid = f32::from(from.origin.y) + f32::from(from.size.height) / 2.0 + f32::from(moved.y);
+        // The upcoming rows drawn (the queue view shows at most 300).
+        let n = self.state.read(cx).player.upcoming_len().min(300);
+        let to = (0..n)
+            .filter_map(|j| {
+                let b = self.cells.get(format!("q-cell-{j}").as_str())?.get();
+                (f32::from(b.size.height) > 0.0).then(|| (j, (f32::from(b.origin.y) + f32::from(b.size.height) / 2.0 - mid).abs()))
             })
-            .into_any_element()
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(j, _)| j)
+            .unwrap_or(ix);
+        if done {
+            REORDER.set(None);
+            if to != ix {
+                crate::system::haptic::tick(crate::system::haptic::HapticKind::Confirm);
+                self.state.update(cx, |s, cx| s.move_upcoming(ix, to, cx));
+            }
+        } else {
+            REORDER.set(Some(Reorder { from: ix, dy, to }));
+        }
+        cx.notify();
     }
 
     /// The song playing now as a queue row: a tonal accent pill.
@@ -676,7 +789,7 @@ impl NoxxApp {
                         .track_scroll(&self.right_scroll)
                         .pb(px(4.0))
                         .children(rows)
-                        .when(empty, |d| d.child(div().px(px(14.0)).py(px(10.0)).text_size(tx(13.0)).text_color(c(MUTE)).child("Nothing queued"))),
+                        .when(empty, |d| d.child(div().px(px(14.0)).py(px(10.0)).text_size(tx(13.0)).text_color(c(MUTE_TEXT)).child("Nothing queued"))),
                 )
                 .child(scrollbar(&self.right_scroll));
             let list = if leaving {
@@ -868,7 +981,7 @@ impl NoxxApp {
                 k += 1;
             }
             if up.is_empty() {
-                t = t.child(div().px(px(14.0)).pb(px(10.0)).text_size(tx(13.0)).text_color(c(MUTE)).child("Nothing queued"));
+                t = t.child(div().px(px(14.0)).pb(px(10.0)).text_size(tx(13.0)).text_color(c(MUTE_TEXT)).child("Nothing queued"));
             }
             col = col.child(t);
         }

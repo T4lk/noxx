@@ -7,7 +7,7 @@
 
 use super::lyrics_view::LyricsSize;
 use super::expressive::{CLOVER_4, CLOVER_8, COOKIE_9, COOKIE_12, FLOWER, PUFFY_SQUARE, SUNNY, TILE_R, enter, shape_badge};
-use super::widgets::{Fill, Round, cover, soft_shadow};
+use super::widgets::{Fill, Round, SegLook, cover, soft_shadow};
 use super::{Cmd, Layout, NoxxApp, RightMode, Route};
 use crate::assets::icon;
 use crate::model::{Source, TrackRow, fmt_count, fmt_time};
@@ -17,10 +17,36 @@ use crate::theme::{px, rx, tx};
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use std::cell::Cell;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::time::Instant;
 
 /// The cover's corners (a little rounder than a tile's).
 const ART_R: f32 = TILE_R + 8.0;
+
+/// The phone sheet's swipes: down to close, the cover sideways to skip.
+const SHEET_SWIPE: &str = "np-sheet";
+const COVER_SWIPE: &str = "np-cover-x";
+
+/// The phone's Now Playing as a sheet (see `np_compact`), kept across frames.
+#[derive(Clone, Copy)]
+struct Sheet {
+    /// The page generation it opened in (a new one opens it again).
+    epoch: u64,
+    opened: Instant,
+    /// The song it opened on: its cover and title come with the sheet, not rising in.
+    sid: u64,
+    /// Closing since, from this offset and opacity.
+    closing: Option<(Instant, f32, f32)>,
+    /// The cover's place at rest and the page size then: where the shared cover lands.
+    rest: Option<(Bounds<Pixels>, Size<Pixels>)>,
+    /// The offset and opacity drawn last.
+    shown: (f32, f32),
+}
+
+thread_local! {
+    static SHEET: Cell<Option<Sheet>> = const { Cell::new(None) };
+}
 
 /// A stable number for a song's key: entrance animations are keyed by it, so
 /// they replay when the song changes rather than on every frame.
@@ -95,20 +121,7 @@ impl NoxxApp {
         let art = (lay.body_h - fixed).clamp(96.0, col_w);
         let title_size = (col_w / 13.0).clamp(24.0, 32.0);
 
-        let banner = self.glow.banner.clone().filter(|_| p.banners);
-        let bg = banner.map(|b| {
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .child(div().absolute().top_0().left_0().size_full().opacity(0.35).child(super::widgets::stretched_image(b, ObjectFit::Cover, gpui_kit::px(0.0))))
-                .child(div().absolute().top_0().left_0().size_full().bg(linear_gradient(
-                    180.0,
-                    linear_color_stop(c(PANEL).opacity(0.2), 0.0),
-                    linear_color_stop(c(PANEL), 0.92),
-                )))
-        });
+        let bg = self.np_banner(&p, 0.35);
         // The glow (nowplaying.js:453-536): two music-reactive orbs in the cover's
         // colours, on a small canvas stretched over the whole page, centred on the cover.
         let host = self.cell("np-host");
@@ -318,9 +331,11 @@ impl NoxxApp {
             .into_any_element()
     }
 
-    /// The phone player: a collapse button and the song's menu, the cover (or the
-    /// lyrics or the queue in its place, `self.right` picks), the song with like, the
-    /// seek bar and transport, then sound, add to playlist, radio, lyrics and queue.
+    /// The phone player, a sheet over the app: collapse, where it plays from, sound and the
+    /// song's menu on top; the cover (or the lyrics or the queue in its place, `self.right`
+    /// picks); the song with like, the seek bar and the transport centred under it; "Up
+    /// next | Lyrics" at the bottom. It slides up as it opens (the cover growing out of the
+    /// mini player's), follows a finger down to close, and its cover swipes sideways to skip.
     fn np_compact(&mut self, t: TrackRow, lay: Layout, dt: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let st = self.state.read(cx);
         let p = st.prefs.clone();
@@ -330,42 +345,66 @@ impl NoxxApp {
             .map(|f| (f * dur as f32) as u64)
             .unwrap_or_else(|| st.player.position_now());
         let radio = st.player.radio.clone();
-        let local = t.source == Source::Local;
         let sound_marked = !p.sound.is_default() || st.sleep.is_some();
         // The phone has no player bar: "Shaped cover in the bottom bar" shapes this one too.
         let shaped = p.np_cover == crate::model::NpCover::Shaped || p.m3_cover;
         let sid = song_id(&t.key);
         let mode = self.right;
+        let cover_only = mode == RightMode::NowPlaying;
         let w = lay.content_w();
         // No hover on a touch screen: the seek bar's time bubble would stay up after a tap.
         if self.drag.is_none() {
             self.seek_hover = None;
         }
 
-        // Header (44), song (52), seek + times (46), transport (64), actions (44), the
-        // gaps and padding: the cover takes the rest, at most the width. What a width-bound
-        // cover leaves goes 40% above it, the rest above the actions (a bottom bar).
-        let room = lay.body_h - 44.0 - 52.0 - 46.0 - 64.0 - 44.0 - 5.0 * 14.0 - 8.0 - 16.0;
-        let art = room.clamp(120.0, w);
-        let art_top = ((room - art) * 0.4).max(0.0).floor();
-        let cover_only = mode == RightMode::NowPlaying;
+        // The sheet: sliding up as it opens, following a finger down, sliding away as it
+        // closes. `y` moves the page down, `op` fades it.
+        let now = Instant::now();
+        let rise = (lay.body_h * 0.15).min(120.0);
+        let mut sheet = match SHEET.get().filter(|s| s.epoch == self.view_gen) {
+            Some(s) => s,
+            None => {
+                super::touch::reset_swipe(SHEET_SWIPE);
+                super::touch::reset_swipe(COVER_SWIPE);
+                Sheet { epoch: self.view_gen, opened: now, sid, closing: None, rest: SHEET.get().and_then(|s| s.rest), shown: (rise, 0.4) }
+            }
+        };
+        let open_ms = crate::motion::ui_ms(200) as f32;
+        let t_open = if open_ms <= 0.0 { 1.0 } else { (now.duration_since(sheet.opened).as_millis() as f32 / open_ms).min(1.0) };
+        let e_open = crate::motion::ease(t_open);
+        let pull = self.swipe_at(SHEET_SWIPE).max(0.0);
+        let (mut y, mut op) = (rise * (1.0 - e_open) + pull, (0.4 + 0.6 * e_open) * (1.0 - pull / 600.0).clamp(0.0, 1.0));
+        let mut close_e = None;
+        if let Some((at, y0, op0)) = sheet.closing {
+            let ms = crate::motion::ui_ms(160) as f32;
+            let e = crate::motion::ease(if ms <= 0.0 { 1.0 } else { (now.duration_since(at).as_millis() as f32 / ms).min(1.0) });
+            y = y0 + rise.max(48.0) * e;
+            op = op0 * (1.0 - e);
+            close_e = Some(e);
+        }
+        if t_open < 1.0 || sheet.closing.is_some() {
+            self.fx.use_transition();
+        }
+        sheet.shown = (y, op);
 
+        // Header: collapse, where it plays from, sound, the song's menu.
         let collapse = self
             .round_btn("npc-down", IconName::ChevronDown, np_round(40.0, false), cx)
-            .on_click(cx.listener(|this, _, _, cx| {
-                if this.back.is_empty() {
-                    this.go(Route::Home, cx);
-                } else {
-                    this.go_back(cx);
-                }
-            }));
+            .on_click(cx.listener(|this, _, _, cx| this.np_close(cx)));
+        let sound = self
+            .round_btn("npc-sound", IconName::SlidersHorizontal, np_round(40.0, false), cx)
+            .when(sound_marked, |d| {
+                d.child(div().absolute().top(px(7.0)).right(px(7.0)).size(px(7.0)).rounded_full().bg(c(ACCENT)))
+            })
+            .child(self.sound_anchor())
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_sound_panel(cx)));
         let t_more = t.clone();
         let more = self
             .round_btn("npc-more", IconName::Ellipsis, np_round(40.0, false), cx)
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.open_track_menu(&t_more, None, ev.position(), cx)));
         let from = match (&radio, mode) {
             (_, RightMode::Lyrics) => "Lyrics".to_string(),
-            (_, RightMode::Queue) => "Queue".to_string(),
+            (_, RightMode::Queue) => "Up next".to_string(),
             (Some(r), _) => format!("{r} radio"),
             (None, _) => "Now playing".to_string(),
         };
@@ -384,15 +423,59 @@ impl NoxxApp {
                     .justify_center()
                     .child(div().truncate().text_size(tx(13.5)).font_weight(FontWeight::MEDIUM).text_color(c(DIM)).child(from)),
             )
+            .child(sound)
             .child(more);
+
+        // Header (44), the song (56), seek + times (46), the transport (80), Up next |
+        // Lyrics (40), the gaps and padding: the cover takes the rest, at most the width,
+        // a little room above it; the song block centres in what is left under it.
+        let pad_top = lay.inset_top + 8.0;
+        // Below the page: the system bar and whatever the shell keeps under the sheet.
+        let pad_bottom = (lay.vh - lay.inset_top - lay.body_h).max(0.0) + 16.0;
+        let room = lay.body_h - 24.0 - 44.0 - 40.0 - 3.0 * 14.0 - (56.0 + 46.0 + 80.0 + 2.0 * 12.0);
+        let art = room.clamp(120.0, w);
+        let art_top = ((room - art) * 0.2).clamp(0.0, 24.0).floor();
 
         // The cover, or the lyrics or the queue in its place.
         let host = self.cell("np-host");
+        let frame = self.cell("np-frame");
         let cover_cell = self.cell("np-cover");
+        let stage_cell = self.cell("np-stage");
+        let (hb, cb, fb) = (host.get(), cover_cell.get(), frame.get());
+        let dx = self.swipe_at(COVER_SWIPE);
+        // The shared cover: from the mini player's to this one's place as the sheet opens,
+        // back as it closes (a plain cover: a shape would change mid-flight).
+        let mini = self.cell("mb-cover").get();
+        if cover_only && t_open >= 1.0 && pull == 0.0 && dx == 0.0 && sheet.closing.is_none() && f32::from(cb.size.width) > 0.0 {
+            sheet.rest = Some((cb, fb.size));
+        }
+        let fly = sheet
+            .rest
+            .filter(|(_, at)| !shaped && cover_only && f32::from(mini.size.width) > 0.0 && f32::from(fb.size.width) > 0.0 && *at == fb.size)
+            .and_then(|(rest, _)| {
+                let f = match close_e {
+                    Some(e) => 1.0 - e,
+                    None if t_open < 1.0 => e_open,
+                    None => return None,
+                };
+                let k = scale();
+                let y0 = sheet.closing.map(|c| c.1).unwrap_or(0.0) * k;
+                let lerp = crate::motion::lerp;
+                let x = lerp(f32::from(mini.origin.x), f32::from(rest.origin.x), f) - f32::from(fb.origin.x);
+                let top = lerp(f32::from(mini.origin.y), f32::from(rest.origin.y) + y0, f) - f32::from(fb.origin.y);
+                let side = lerp(f32::from(mini.size.width), f32::from(rest.size.width), f) / k;
+                Some(
+                    div()
+                        .absolute()
+                        .left(gpui_kit::px(x))
+                        .top(gpui_kit::px(top))
+                        .child(cover(t.artwork.as_deref(), side, lerp(10.0, ART_R, f))),
+                )
+            });
         let stage: AnyElement = match mode {
             RightMode::Lyrics => {
                 let bar = self.lyrics_bar(true, cx);
-                let lyrics = self.lyrics_panel(LyricsSize::Panel, dt, window, cx);
+                let lyrics = self.lyrics_panel(LyricsSize::Page, dt, window, cx);
                 div()
                     .size_full()
                     .flex()
@@ -407,9 +490,34 @@ impl NoxxApp {
                 div().size_full().flex().flex_col().child(q).into_any_element()
             }
             RightMode::NowPlaying => {
+                // Sideways: the cover follows the finger and fades; past 30% of its width
+                // (or flung) it slides out and the next (left) or previous (right) song comes.
+                let skip = super::touch::swipe(
+                    COVER_SWIPE,
+                    super::touch::Axis::X,
+                    |this, _, cx| this.state.read(cx).player.current.is_some(),
+                    move |this, r, _, cx| {
+                        let dir = if r.past(-1.0, art * 0.3, 800.0) {
+                            -1.0
+                        } else if r.past(1.0, art * 0.3, 800.0) {
+                            1.0
+                        } else {
+                            super::touch::settle_swipe(COVER_SWIPE, 0.0, 200);
+                            return;
+                        };
+                        let out = super::frame_layout().vw;
+                        this.swipe_then(COVER_SWIPE, dir * out, 180, cx, move |this, cx| {
+                            this.state.update(cx, |s, cx| if dir < 0.0 { s.next(cx) } else { s.prev(cx) })
+                        });
+                    },
+                    cx,
+                );
+                let fade = (1.0 - dx.abs() / (art * 1.5)).clamp(0.0, 1.0);
                 let art_el = div()
                     .relative()
                     .size(px(art))
+                    .left(px(dx))
+                    .opacity(if fly.is_some() { 0.0 } else { fade })
                     .child(super::widgets::probe(&cover_cell))
                     .child(
                         div()
@@ -422,18 +530,14 @@ impl NoxxApp {
                             } else {
                                 cover(t.artwork.as_deref(), art, ART_R)
                             }),
-                    );
-                div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(enter(art_el, ("np-in-cover", sid), 0))
-                    .into_any_element()
+                    )
+                    .child(skip);
+                // The song it opened on arrives with the sheet; a new one rises in.
+                let art_el = if sid == sheet.sid { art_el.into_any_element() } else { enter(art_el, ("np-in-cover", sid), 0) };
+                div().size_full().flex().items_center().justify_center().child(art_el).into_any_element()
             }
         };
-        let glow = if mode == RightMode::NowPlaying {
-            let (hb, cb) = (host.get(), cover_cell.get());
+        let glow = if cover_only {
             let (hw, hh) = (f32::from(hb.size.width), f32::from(hb.size.height));
             let rect = (
                 f32::from(cb.origin.x - hb.origin.x),
@@ -447,14 +551,13 @@ impl NoxxApp {
         };
 
         // The song, left-aligned, with like on the right.
-        let t_artist = t.clone();
         let song = div()
             .w_full()
-            .h(px(52.0))
+            .h(px(56.0))
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(12.0))
+            .gap(px(8.0))
             .child(
                 div()
                     .flex_1()
@@ -465,27 +568,17 @@ impl NoxxApp {
                     .child(
                         div().flex().min_w_0().child(
                             self.title_link("np-title", &t, cx)
-                                .text_size(tx(22.0))
-                                .line_height(tx(28.0))
-                                .font_weight(FontWeight::NORMAL)
+                                .text_size(tx(24.0))
+                                .line_height(tx(30.0))
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(c(TEXT)),
                         ),
                     )
-                    .child(
-                        div().flex().min_w_0().child(
-                            div()
-                                .id("np-artist")
-                                .min_w_0()
-                                .truncate()
-                                .text_size(tx(15.0))
-                                .text_color(c(DIM))
-                                .cursor_pointer()
-                                .child(t.artist.clone())
-                                .on_click(cx.listener(move |this, _, w, cx| this.run(Cmd::GoArtist(t_artist.clone()), w, cx))),
-                        ),
-                    ),
+                    .child(div().flex().min_w_0().child(self.artist_link("np-artist", &t, cx).text_size(tx(16.0)).text_color(c(DIM)))),
             )
-            .child(self.np_like_btn(&t, cx));
+            // A bare heart with a thumb-sized target, its glyph lined up with the page edge.
+            .child(self.heart_btn("np-like", &t, Round::new(48.0, 26.0).fg(c(TEXT)), cx).mr(px(-11.0)));
+        let song = if sid == sheet.sid { song.into_any_element() } else { enter(song, ("np-in-song", sid), 1) };
 
         // The seek bar with the times under its ends; the bar's own inset hangs into the
         // padding so the track lines up with the song and the times.
@@ -505,68 +598,52 @@ impl NoxxApp {
                     .child(fmt_time(pos))
                     .child(fmt_time(dur)),
             );
-
-        // Sound, add to playlist, radio, lyrics, queue.
-        let sound = self
-            .round_btn("npc-sound", IconName::SlidersHorizontal, np_round(44.0, false), cx)
-            .when(sound_marked, |d| {
-                d.child(div().absolute().top(px(8.0)).right(px(8.0)).size(px(7.0)).rounded_full().bg(c(ACCENT)))
-            })
-            .child(self.sound_anchor())
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_sound_panel(cx)));
-        let tp = t.clone();
-        let add = self
-            .round_btn("npc-add", IconName::ListPlus, np_round(44.0, false), cx)
-            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                let items = this.playlist_items(&tp, cx);
-                this.open_menu(ev.position(), items, 230.0, cx)
-            }));
-        let tr = t.clone();
-        let radio_b = self
-            .round_btn("npc-radio", IconName::Radio, np_round(44.0, radio.is_some()), cx)
-            .on_click(cx.listener(move |this, _, w, cx| this.run(Cmd::StartRadio(tr.clone()), w, cx)));
-        let td = t.clone();
-        let dl = (!local).then(|| {
-            self.round_btn("npc-dl", IconName::Download, np_round(44.0, false), cx)
-                .on_click(cx.listener(move |this, _, w, cx| this.run(Cmd::Download(td.clone()), w, cx)))
-        });
-        let lyrics = self
-            .round_btn("npc-lyrics", IconName::MicVocal, np_round(44.0, mode == RightMode::Lyrics), cx)
-            .on_click(cx.listener(|this, _, _, cx| this.set_right(RightMode::Lyrics, cx)));
-        let queue = self
-            .round_btn("npc-queue", IconName::ListEnd, np_round(44.0, mode == RightMode::Queue), cx)
-            .on_click(cx.listener(|this, _, _, cx| this.set_right(RightMode::Queue, cx)));
-        let actions = div()
+        let transport = div()
             .w_full()
+            .h(px(80.0))
             .flex_none()
             .flex()
             .items_center()
-            .justify_between()
-            .child(sound)
-            .child(add)
-            .child(radio_b)
-            .children(dl)
-            .child(lyrics)
-            .child(queue);
+            .child(self.transport_with("np", super::playbar::Transport::phone(), cx));
+        let block = div().w_full().flex().flex_col().gap(px(12.0)).child(song).child(seek).child(transport);
 
-        let banner = self.glow.banner.clone().filter(|_| p.banners);
-        let bg = banner.map(|b| {
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .child(div().absolute().top_0().left_0().size_full().opacity(0.35).child(super::widgets::stretched_image(b, ObjectFit::Cover, gpui_kit::px(0.0))))
-                .child(div().absolute().top_0().left_0().size_full().bg(linear_gradient(
-                    180.0,
-                    linear_color_stop(c(PANEL).opacity(0.2), 0.0),
-                    linear_color_stop(c(PANEL), 0.92),
-                )))
-        });
-        div()
+        // Up next | Lyrics: tapping the open one again goes back to the cover.
+        let tabs = self.segmented_with(
+            "npc-tabs",
+            &[(RightMode::Queue, "Up next"), (RightMode::Lyrics, "Lyrics")],
+            mode,
+            |this, m, _, cx| this.set_right(m, cx),
+            SegLook { h: 32.0, track: c(TEXT).opacity(0.08), text: 13.5, stretch: true },
+            cx,
+        );
+
+        // Down: the sheet follows the finger and closes past 120 px (or flung). Over the
+        // lyrics or the queue, a vertical pan scrolls them instead.
+        let close = super::touch::swipe(
+            SHEET_SWIPE,
+            super::touch::Axis::Y,
+            move |this, at, _| this.right == RightMode::NowPlaying || !stage_cell.get().contains(&at),
+            |this, r, _, cx| {
+                if r.past(1.0, 120.0, 800.0) {
+                    this.np_close(cx);
+                } else {
+                    super::touch::settle_swipe(SHEET_SWIPE, 0.0, 200);
+                }
+            },
+            cx,
+        );
+        let stage_probe = super::widgets::probe(&self.cell("np-stage")).into_any_element();
+        let bg = self.np_banner(&p, 0.35 * (p.banner_opacity / 100.0).clamp(0.0, 1.0));
+        SHEET.set(Some(sheet));
+        // The sheet (its own surface, banner and glow) moves and fades as one over the
+        // page under it; the shared cover and the swipe area stay put.
+        let sheet_el = div()
             .size_full()
             .relative()
+            .top(px(y))
+            .opacity(op)
             .overflow_hidden()
+            .bg(c(PANEL))
             .child(super::widgets::probe(&host))
             .children(bg)
             .children(glow)
@@ -578,27 +655,96 @@ impl NoxxApp {
                     .px(px(lay.pad()))
                     // The page fills the window (glow and banner under the status bar and
                     // the tabs); its content keeps clear of them.
-                    .pt(px(lay.inset_top + 8.0))
-                    .pb(px(16.0 + COMPACT_NAV_H + lay.inset_bottom))
+                    .pt(px(pad_top))
+                    .pb(px(pad_bottom))
                     .flex()
                     .flex_col()
                     .gap(px(14.0))
                     .child(header)
                     .child(if cover_only {
-                        div().flex_none().h(px(art_top + art)).pt(px(art_top)).child(stage)
+                        div().flex_none().h(px(art_top + art)).pt(px(art_top)).relative().child(stage_probe).child(stage)
                     } else {
-                        div().flex_1().min_h_0().child(stage)
+                        div().flex_1().min_h_0().relative().child(stage_probe).child(stage)
                     })
-                    .child(enter(song, ("np-in-song", sid), 1))
-                    .child(seek)
-                    .child(self.transport("np", 64.0, cx))
                     .child(if cover_only {
-                        div().flex_1().min_h_0().flex().flex_col().justify_end().child(actions)
+                        div().flex_1().min_h_0().flex().flex_col().justify_center().child(block)
                     } else {
-                        div().flex_none().child(actions)
-                    }),
-            )
+                        div().flex_none().child(block)
+                    })
+                    .child(tabs),
+            );
+        div()
+            .size_full()
+            .relative()
+            .child(super::widgets::probe(&frame))
+            .child(close)
+            .child(sheet_el)
+            .children(fly)
             .into_any_element()
+    }
+
+    /// Close the phone's Now Playing: the sheet slides away (the cover flying back into
+    /// the mini player's), then the page goes back to where it was.
+    pub(super) fn np_close(&mut self, cx: &mut Context<Self>) {
+        let epoch = self.view_gen;
+        let first = match SHEET.get() {
+            Some(s) if s.epoch == epoch && s.closing.is_some() => false,
+            Some(mut s) if s.epoch == epoch => {
+                s.closing = Some((Instant::now(), s.shown.0, s.shown.1));
+                SHEET.set(Some(s));
+                true
+            }
+            _ => true,
+        };
+        if !first {
+            return;
+        }
+        super::touch::reset_swipe(SHEET_SWIPE);
+        let wait = crate::motion::ui_ms(160);
+        if wait == 0 {
+            self.np_leave(cx);
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(wait)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.view_gen == epoch {
+                    this.np_leave(cx);
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Leave Now Playing for the page it was opened over (Home if none).
+    fn np_leave(&mut self, cx: &mut Context<Self>) {
+        if self.route != Route::NowPlaying {
+            return;
+        }
+        if self.back.is_empty() {
+            self.go(Route::Home, cx);
+        } else {
+            self.go_back(cx);
+        }
+    }
+
+    /// The blurred banner behind Now Playing at `opacity`, fading into the page.
+    fn np_banner(&self, p: &crate::model::Prefs, opacity: f32) -> Option<Div> {
+        let b = self.glow.banner.clone().filter(|_| p.banners)?;
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .child(div().absolute().top_0().left_0().size_full().opacity(opacity).child(super::widgets::stretched_image(b, ObjectFit::Cover, gpui_kit::px(0.0))))
+                .child(div().absolute().top_0().left_0().size_full().bg(linear_gradient(
+                    180.0,
+                    linear_color_stop(c(PANEL).opacity(0.2), 0.0),
+                    linear_color_stop(c(PANEL), 0.92),
+                ))),
+        )
     }
 
     /// Like / unlike the playing song (a round button, filled while liked).

@@ -23,6 +23,9 @@ pub const BRIGHTER: u32 = 0x46464A;
 pub const TEXT: u32 = 0xECECF0;
 pub const DIM: u32 = 0x8B8B91;
 pub const MUTE: u32 = 0x6A6A70;
+/// MUTE for text: the same on desktop; on a phone lifted towards DIM so small grey text
+/// reads (MUTE is 3.5:1 on PANEL, this 4.6:1). Follows the theme (see [`set_compact`]).
+pub const MUTE_TEXT: u32 = 0x7E7E84;
 pub const ACCENT: u32 = 0xE2E2E8;
 pub const ACCENT_HOVER: u32 = 0xF2F2F6;
 pub const ACCENT_PRESS: u32 = 0xCFCFD6;
@@ -66,7 +69,7 @@ pub const COMPACT_TOPBAR_H: f32 = 52.0;
 /// Compact mini player (cover, title, play), above the tab bar.
 pub const COMPACT_NOW_H: f32 = 64.0;
 /// Compact bottom tab bar.
-pub const COMPACT_NAV_H: f32 = 60.0;
+pub const COMPACT_NAV_H: f32 = 68.0;
 /// Page side padding: compact, regular.
 pub const COMPACT_PAD: f32 = 16.0;
 pub const PAGE_PAD: f32 = 28.0;
@@ -116,6 +119,8 @@ struct Look {
     font: f32,
     radius: f32,
     density: Density,
+    /// The compact (phone) layout is drawn: MUTE_TEXT is lifted.
+    compact: bool,
 }
 
 impl Default for Look {
@@ -126,6 +131,7 @@ impl Default for Look {
             font: 1.0,
             radius: 1.0,
             density: Density::Comfortable,
+            compact: false,
         }
     }
 }
@@ -234,6 +240,9 @@ pub fn apply(a: &Appearance<'_>) {
     for &(k, v) in a.overrides {
         map.insert(k, (v, 1.0));
     }
+    // 60% of the way from MUTE to DIM, in whatever the theme made of them.
+    let (mute, dim) = (map.get(&MUTE).map_or(MUTE, |m| m.0), map.get(&DIM).map_or(DIM, |m| m.0));
+    map.insert(MUTE_TEXT, (mix_hex(mute, dim, 0.6), 1.0));
     if a.see_through {
         let g = a.glass.clamp(0.2, 1.0);
         for (k, alpha) in [(PANEL, g), (FIELD, (g + 0.06).min(1.0)), (RAISED, (g + 0.08).min(1.0))] {
@@ -243,7 +252,9 @@ pub fn apply(a: &Appearance<'_>) {
         }
     }
     LOOK.with(|l| {
+        let compact = l.borrow().compact;
         *l.borrow_mut() = Look {
+            compact,
             map,
             scale: a.scale.clamp(0.8, 1.3),
             // The Text size slider's whole range (80–130 %): a narrower clamp left its
@@ -256,7 +267,17 @@ pub fn apply(a: &Appearance<'_>) {
 }
 
 fn mapped(hex: u32) -> (u32, f32) {
-    LOOK.with(|l| l.borrow().map.get(&hex).copied().unwrap_or((hex, 1.0)))
+    LOOK.with(|l| {
+        let l = l.borrow();
+        let hex = if hex == MUTE_TEXT && !l.compact { MUTE } else { hex };
+        l.map.get(&hex).copied().unwrap_or((hex, 1.0))
+    })
+}
+
+/// Whether the compact (phone) layout is being drawn (set each frame): MUTE_TEXT is
+/// MUTE on desktop and lifted on a phone.
+pub fn set_compact(on: bool) {
+    LOOK.with(|l| l.borrow_mut().compact = on);
 }
 
 pub fn c(hex: u32) -> Hsla {
@@ -422,5 +443,18 @@ mod tests {
         assert!((crate::palette::hex_to_hsl(family(-30.0, None)).0 - 330.0).abs() <= 1.0);
         assert_eq!(accent_pair().0, red);
         look(&[]);
+    }
+
+    #[test]
+    fn mute_text_is_lifted_only_on_a_phone() {
+        look(&[]);
+        set_compact(false);
+        assert_eq!(c(MUTE_TEXT), c(MUTE));
+        set_compact(true);
+        assert_eq!(mapped(MUTE_TEXT).0, 0x7E7E84);
+        // Contrast on PANEL: at least 4.5:1.
+        let ratio = (lum(0x7E7E84) + 0.05) / (lum(PANEL) + 0.05);
+        assert!(ratio >= 4.5, "{ratio}");
+        set_compact(false);
     }
 }

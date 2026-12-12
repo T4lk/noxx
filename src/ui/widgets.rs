@@ -20,7 +20,7 @@ pub fn tiny(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(tx(10.5))
         .font_weight(FontWeight::BOLD)
-        .text_color(c(MUTE))
+        .text_color(c(MUTE_TEXT))
         .child(text.into().to_uppercase())
 }
 
@@ -238,7 +238,7 @@ pub fn failed_state(err: &str, on_retry: impl Fn(&ClickEvent, &mut Window, &mut 
         .gap(px(12.0))
         .child(retry)
         .when(!err.trim().is_empty(), |d| {
-            d.child(div().max_w(px(420.0)).text_center().text_size(tx(12.0)).text_color(c(MUTE)).line_clamp(2).child(err.trim().to_string()))
+            d.child(div().max_w(px(420.0)).text_center().text_size(tx(12.0)).text_color(c(MUTE_TEXT)).line_clamp(2).child(err.trim().to_string()))
         })
         .into_any_element();
     empty_state_with(IconName::TriangleAlert, "Couldn't load this", Some("Check your connection and try again.".into()), Some(action))
@@ -445,6 +445,23 @@ impl Round {
     }
 }
 
+/// A segmented control's look (see [`NoxxApp::segmented_with`]): the option height, the
+/// track's fill, the label size, and whether it runs across the width (options share it).
+#[derive(Clone, Copy)]
+pub struct SegLook {
+    pub h: f32,
+    pub track: Hsla,
+    pub text: f32,
+    pub stretch: bool,
+}
+
+impl SegLook {
+    /// The settings' control: 32 px options on the highest surface, sized to its labels.
+    pub fn new() -> Self {
+        SegLook { h: SEG_H, track: c(HIGHEST), text: 13.0, stretch: false }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     /// The one near-white accent.
@@ -616,15 +633,30 @@ impl NoxxApp {
         on_pick: impl Fn(&mut Self, T, &mut Window, &mut Context<Self>) + Clone + 'static,
         cx: &mut Context<Self>,
     ) -> Div {
+        self.segmented_with(key, options, current, on_pick, SegLook::new(), cx)
+    }
+
+    /// [`Self::segmented`] in the look `look` (taller, across the width, on its own track).
+    pub fn segmented_with<T: Copy + PartialEq + 'static>(
+        &mut self,
+        key: &str,
+        options: &[(T, &'static str)],
+        current: T,
+        on_pick: impl Fn(&mut Self, T, &mut Window, &mut Context<Self>) + Clone + 'static,
+        look: SegLook,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let h = look.h;
         let sel = options.iter().position(|(v, _)| *v == current).map(|i| format!("{key}-{i}"));
-        let (thumb, grp) = self.group_pill(&format!("seg:{key}"), sel.as_deref(), c(ACCENT), SEG_H / 2.0, motion::Path::Slide, motion::FADE_MS);
+        let (thumb, grp) = self.group_pill(&format!("seg:{key}"), sel.as_deref(), c(ACCENT), h / 2.0, motion::Path::Slide, motion::FADE_MS);
         let mut seg = div()
             .relative()
             .p(px(4.0))
-            .rounded(rx(SEG_H / 2.0 + 4.0))
-            .bg(c(HIGHEST))
+            .rounded(rx(h / 2.0 + 4.0))
+            .bg(look.track)
             .flex()
-            .flex_none()
+            .when(look.stretch, |d| d.w_full())
+            .when(!look.stretch, |d| d.flex_none())
             .gap(px(4.0))
             .child(thumb);
         for (i, (val, label)) in options.iter().enumerate() {
@@ -641,17 +673,18 @@ impl NoxxApp {
                     clear,
                     if on { clear } else { c(BRIGHT) },
                     if on { clear } else { c(BRIGHTER) },
-                    SEG_H / 2.0,
+                    h / 2.0,
                     cx,
                 )
                 .child(probe)
-                .h(px(SEG_H))
-                .min_w(px(SEG_H))
+                .h(px(h))
+                .min_w(px(h))
+                .when(look.stretch, |d| d.flex_1())
                 .px(px(14.0))
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(tx(13.0))
+                .text_size(tx(look.text))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if on {
                     c(ON_ACCENT)

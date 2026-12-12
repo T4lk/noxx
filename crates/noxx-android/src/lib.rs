@@ -36,6 +36,16 @@ fn android_main(app: android_activity::AndroidApp) {
     noxx::android_media::set_sink(Box::new(media::update));
     // Back on the first page: to the background, playing on (finishing would end the process).
     noxx::set_back_to_background(Box::new(to_background));
+    // A light tick on long-press menus, likes and confirmed swipes.
+    noxx::set_haptic(Box::new(haptic));
+    // "Keep awake" while playing: the window keeps the screen on. NativeActivity posts the
+    // flag change to the UI thread, so this may run on any thread.
+    let window = app.clone();
+    noxx::set_keep_screen_on(Box::new(move |on| {
+        use android_activity::WindowManagerFlags as F;
+        let (add, remove) = if on { (F::KEEP_SCREEN_ON, F::empty()) } else { (F::empty(), F::KEEP_SCREEN_ON) };
+        window.set_window_flags(add, remove);
+    }));
     noxx::run();
     log::info!("android_main: noxx returned");
 
@@ -524,5 +534,52 @@ fn to_background() {
     });
     if let Err(e) = res {
         log::warn!("back to background: {e}");
+    }
+}
+
+/// `getWindow().getDecorView().performHapticFeedback(..)`: the system's own feedback, so it
+/// follows the user's touch-feedback setting and needs no VIBRATE permission.
+#[cfg(target_os = "android")]
+fn haptic(kind: noxx::HapticKind) {
+    use gpui_mobile::android::jni::{activity, with_env};
+    use jni::objects::JValue;
+    use jni::{jni_sig, jni_str};
+    use noxx::HapticKind as K;
+    // HapticFeedbackConstants: CONTEXT_CLICK 6, CLOCK_TICK 4, CONFIRM 16 (API 30), and
+    // VIRTUAL_KEY 1 where CONFIRM is unknown (it then returns false).
+    let (first, fallback) = match kind {
+        K::LongPress => (6, None),
+        K::Toggle => (4, None),
+        K::Confirm => (16, Some(1)),
+    };
+    let res = with_env(|env| {
+        let act = activity(env)?;
+        let r = (|| -> jni::errors::Result<()> {
+            let window = env.call_method(&act, jni_str!("getWindow"), jni_sig!("()Landroid/view/Window;"), &[])?.l()?;
+            if window.is_null() {
+                return Ok(());
+            }
+            let decor = env.call_method(&window, jni_str!("getDecorView"), jni_sig!("()Landroid/view/View;"), &[])?.l()?;
+            if decor.is_null() {
+                return Ok(());
+            }
+            for c in std::iter::once(first).chain(fallback) {
+                let done = env
+                    .call_method(&decor, jni_str!("performHapticFeedback"), jni_sig!("(I)Z"), &[JValue::Int(c)])?
+                    .z()?;
+                if done {
+                    break;
+                }
+            }
+            Ok(())
+        })()
+        .map_err(|e| e.to_string());
+        if env.exception_check() {
+            env.exception_clear();
+        }
+        r
+    });
+    if let Err(e) = res {
+        log::warn!("haptic: {e}");
     }
 }

@@ -1,13 +1,30 @@
 //! Keep the display (and system) awake while music plays (system.rs `keep_awake`).
 //! Uses the `keepawake` crate: `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED |
 //! ES_DISPLAY_REQUIRED)` on Windows, `org.freedesktop.ScreenSaver.Inhibit` (+ logind idle
-//! inhibit) on Linux, IOKit assertions on macOS.
+//! inhibit) on Linux, IOKit assertions on macOS. On Android the window's `FLAG_KEEP_SCREEN_ON`
+//! (noxx-android's hook, [`set_screen_on_hook`]).
 //!
 //! On Windows the request lasts only while the calling thread lives, so one parked thread
 //! owns the guard; dropping its sender ends the request (same trick as the Tauri app).
 
 use std::sync::Mutex;
 use std::sync::mpsc;
+
+/// Android: keeps the screen on (the window's `FLAG_KEEP_SCREEN_ON`); noxx-android sets it.
+#[cfg(target_os = "android")]
+static SCREEN_ON: std::sync::OnceLock<Box<dyn Fn(bool) + Send + Sync>> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "android")]
+pub fn set_screen_on_hook(f: Box<dyn Fn(bool) + Send + Sync>) {
+    let _ = SCREEN_ON.set(f);
+}
+
+#[cfg(target_os = "android")]
+fn screen_on(on: bool) {
+    if let Some(f) = SCREEN_ON.get() {
+        f(on);
+    }
+}
 
 #[derive(Default)]
 pub struct KeepAwake {
@@ -22,12 +39,15 @@ impl KeepAwake {
         }
         if !on {
             holder.take(); // the thread wakes, drops the guard and exits
+            #[cfg(target_os = "android")]
+            screen_on(false);
             return;
         }
-        // Android: nothing to hold yet (the playback service will take a wake lock); only
-        // the on/off state is kept.
+        // Android: the window keeps the screen on (the playback service holds the CPU);
+        // only the on/off state is kept here.
         #[cfg(target_os = "android")]
         {
+            screen_on(true);
             *holder = Some(mpsc::channel::<()>().0);
         }
         #[cfg(not(target_os = "android"))]

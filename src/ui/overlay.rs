@@ -5,7 +5,7 @@
 
 use super::actions::combo_label;
 use super::expressive::{CLOVER_4, COOKIE_9, COOKIE_12, FLOWER, SOFT_BURST, SUNNY, shape_badge};
-use super::widgets::{Kind, pop_shadow, tiny};
+use super::widgets::{Kind, cover, pop_shadow, tiny};
 use super::{Cmd, NoxxApp};
 use crate::app_state::ToastKind;
 use crate::assets::icon;
@@ -25,6 +25,13 @@ const TOUCH_ITEM_H: f32 = 48.0;
 const SEP_H: f32 = 11.0;
 const HEAD_H: f32 = 30.0;
 const PAD: f32 = 8.0;
+/// Compact sheet: the track header (a 48 px cover) and the grab handle above it.
+const SHEET_HEAD_H: f32 = 64.0;
+const GRAB_H: f32 = 22.0;
+/// Compact sheet: dragged down this far, it closes.
+const SHEET_DISMISS: f32 = 80.0;
+const SHEET_IN_MS: u64 = 200;
+const SHEET_OUT_MS: u64 = 160;
 /// Menus, their item pills, modals.
 const MENU_R: f32 = 20.0;
 const ITEM_R: f32 = 14.0;
@@ -79,8 +86,12 @@ impl Item {
         self
     }
     fn height(&self) -> f32 {
+        self.height_at(ITEM_H)
+    }
+    /// With rows `row_h` tall (the touch sheet's are taller).
+    fn height_at(&self, row_h: f32) -> f32 {
         match self {
-            Item::Act { .. } | Item::Sub { .. } => ITEM_H,
+            Item::Act { .. } | Item::Sub { .. } => row_h,
             Item::Sep => SEP_H,
             Item::Head(_) => HEAD_H,
         }
@@ -95,6 +106,13 @@ pub struct Menu {
     pub hi: Option<usize>,
     pub sub: Option<usize>,
     pub sub_gen: u64,
+    /// Compact sheet: how far its grab handle is dragged down.
+    pub drag: f32,
+    /// Compact sheet: let go short of closing, it slides back up from here (`.1` counts
+    /// the releases, so each one plays).
+    pub settle: (f32, u64),
+    /// Compact sheet: sliding away; the menu goes once it is out.
+    pub closing: bool,
 }
 
 impl Menu {
@@ -107,6 +125,9 @@ impl Menu {
             hi: None,
             sub: None,
             sub_gen: 0,
+            drag: 0.0,
+            settle: (0.0, 0),
+            closing: false,
         }
     }
 }
@@ -415,19 +436,52 @@ impl NoxxApp {
         )
     }
 
-    /// Compact: the menu as a bottom sheet over a scrim, with touch-sized rows. A
-    /// submenu replaces the list, under a row that goes back.
+    /// Closes the menu. The compact sheet slides away first ([`SHEET_OUT_MS`]); a desktop
+    /// menu goes at once.
+    pub fn close_menu(&mut self, cx: &mut Context<Self>) {
+        let Some(m) = self.menu.as_mut() else { return };
+        if !super::frame_layout().compact || motion::style() == motion::Style::Off {
+            self.menu = None;
+            cx.notify();
+            return;
+        }
+        if m.closing {
+            return;
+        }
+        m.closing = true;
+        let epoch = m.epoch;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(motion::scaled(SHEET_OUT_MS) + 10)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.menu.as_ref().is_some_and(|m| m.epoch == epoch && m.closing) {
+                    this.menu = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Compact: the menu as a bottom sheet over a scrim, with touch-sized rows under the
+    /// song it is about. A submenu replaces the list, under a row that goes back. It slides
+    /// up from its full height, slides away when closed, and follows its grab handle down
+    /// (past [`SHEET_DISMISS`] it closes).
     fn menu_sheet(&mut self, lay: super::Layout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(m) = self.menu.as_mut() else {
             return div().into_any_element();
         };
         let (epoch, sub_gen, sub) = (m.epoch, m.sub_gen, m.sub);
+        let (drag, settle, closing) = (m.drag, m.settle, m.closing);
         let mut items = std::mem::take(&mut m.items);
         let sub_label = sub.and_then(|s| match items.get(s) {
             Some(Item::Sub { label, .. }) => Some(label.clone()),
             _ => None,
         });
+        let head = menu_track(&items).map(sheet_track_head);
+        let sep = || div().h(px(SEP_H)).flex().items_center().px(px(12.0)).child(div().h(px(1.0)).w_full().bg(ca(SEP)));
         let mut rows = Vec::new();
+        let mut rows_h = PAD;
         match (sub, &sub_label) {
             (Some(s), Some(label)) => {
                 let back = self
@@ -459,28 +513,76 @@ impl NoxxApp {
                             .child(label.clone()),
                     );
                 rows.push(back.into_any_element());
-                rows.push(div().h(px(SEP_H)).flex().items_center().px(px(12.0)).child(div().h(px(1.0)).w_full().bg(ca(SEP))).into_any_element());
+                rows.push(sep().into_any_element());
+                rows_h += TOUCH_ITEM_H + SEP_H;
                 if let Some(Item::Sub { items: list, .. }) = items.get_mut(s) {
                     let list_items = std::mem::take(list);
+                    rows_h += list_items.iter().map(|i| i.height_at(TOUCH_ITEM_H)).sum::<f32>();
                     rows.extend(self.menu_rows(&list_items, 1, None, None, true, cx));
                     if let Some(Item::Sub { items: list, .. }) = items.get_mut(s) {
                         *list = list_items;
                     }
                 }
             }
-            _ => rows = self.menu_rows(&items, 0, None, None, true, cx),
+            _ => {
+                rows_h += items.iter().map(|i| i.height_at(TOUCH_ITEM_H)).sum::<f32>();
+                rows = self.menu_rows(&items, 0, None, None, true, cx);
+            }
         }
         if let Some(m) = self.menu.as_mut() {
             m.items = items;
         }
+        let k = crate::theme::scale();
         let vh = f32::from(window.viewport_size().height);
+        let max_h = vh * 0.8;
+        // The sheet's height (as laid out below), for sliding it in and out by all of it.
+        let head_h = if head.is_some() { SHEET_HEAD_H + SEP_H } else { 0.0 };
+        let full_h = ((10.0 + GRAB_H + head_h + rows_h) * k + lay.inset_bottom + 10.0).min(max_h);
+
+        // The grab handle and the song: dragging them down pulls the sheet with the finger.
+        let grab = div()
+            .flex_none()
+            .relative()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .h(px(GRAB_H))
+                    .flex()
+                    .justify_center()
+                    .child(div().w(px(36.0)).h(px(4.0)).rounded(rx(2.0)).bg(c(TEXT).opacity(0.24))),
+            )
+            .when_some(head, |d, h| d.child(h).child(sep()))
+            .child(super::touch::touch_pan(
+                "menu-sheet",
+                |this, moved, done, cx| {
+                    let Some(m) = this.menu.as_mut() else { return };
+                    if m.closing {
+                        return;
+                    }
+                    let y = f32::from(moved.y).max(0.0);
+                    if !done {
+                        m.drag = y;
+                    } else if y > SHEET_DISMISS {
+                        crate::system::haptic::tick(crate::system::haptic::HapticKind::Confirm);
+                        this.close_menu(cx);
+                        return;
+                    } else {
+                        m.settle = (y, m.settle.1 + 1);
+                        m.drag = 0.0;
+                    }
+                    cx.notify();
+                },
+                cx,
+            ));
+
         let sheet = div()
             .id(SharedString::from(format!("sheet-{epoch}")))
             .absolute()
             .left_0()
             .right_0()
             .bottom_0()
-            .max_h(gpui_kit::px(vh * 0.8))
+            .max_h(gpui_kit::px(max_h))
             .pt(px(10.0))
             .px(px(8.0))
             .pb(px(lay.inset_bottom + 10.0))
@@ -491,31 +593,38 @@ impl NoxxApp {
             .flex_col()
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            // The grab handle.
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .justify_center()
-                    .pb(px(8.0))
-                    .child(div().w(px(36.0)).h(px(4.0)).rounded(rx(2.0)).bg(c(TEXT).opacity(0.24))),
-            )
+            .child(grab)
             .child(
                 div()
                     .id(SharedString::from(format!("sheet-rows-{epoch}-{sub_gen}")))
                     .flex_shrink_1()
                     .min_h_0()
+                    .pt(px(PAD))
                     .overflow_y_scroll().restrict_scroll_to_axis()
                     .flex()
                     .flex_col()
                     .children(rows)
                     .with_animation(("sheet-rows", sub_gen), motion::anim(motion::FADE_MS), |d, t| d.opacity(t)),
-            )
-            // Slides up from the bottom edge.
-            .with_animation(("sheet-in", epoch), motion::anim(motion::MODAL_MS + 80), |d, t| {
-                d.opacity((t * 1.6).min(1.0)).bottom(px(-48.0 * (1.0 - t)))
-            });
-        div()
+            );
+        // One motion at a time: sliding away (from where the finger left it), sliding back
+        // up after a short drag, or sliding in from its full height. The finger's drag adds.
+        let at = move |d: Stateful<Div>, off: f32| d.bottom(gpui_kit::px(-(off + drag)));
+        let sheet = if closing {
+            sheet
+                .with_animation(("sheet-out", epoch), motion::anim(SHEET_OUT_MS), move |d, t| at(d, (full_h - drag) * t))
+                .into_any_element()
+        } else if settle.1 > 0 {
+            sheet
+                .with_animation(("sheet-settle", settle.1), motion::anim(motion::FADE_MS), move |d, t| at(d, settle.0 * (1.0 - t)))
+                .into_any_element()
+        } else {
+            sheet
+                .with_animation(("sheet-in", epoch), motion::anim(SHEET_IN_MS), move |d, t| at(d, full_h * (1.0 - t)))
+                .into_any_element()
+        };
+        // The scrim lightens as the sheet is pulled down, and fades with it.
+        let dim = 1.0 - (drag / full_h.max(1.0)).clamp(0.0, 1.0) * 0.6;
+        let layer = div()
             .id("menu-layer")
             .absolute()
             .top_0()
@@ -523,16 +632,17 @@ impl NoxxApp {
             .size_full()
             .bg(ca(SCRIM))
             .occlude()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.menu = None;
-                    cx.notify();
-                }),
-            )
-            .child(sheet)
-            .with_animation(("sheet-scrim", epoch), motion::anim(120), |d, t| d.opacity(t))
-            .into_any_element()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_menu(cx)))
+            .child(sheet);
+        if closing {
+            layer
+                .with_animation(("sheet-scrim-out", epoch), motion::anim(SHEET_OUT_MS), move |d, t| d.opacity(dim * (1.0 - t)))
+                .into_any_element()
+        } else {
+            layer
+                .with_animation(("sheet-scrim", epoch), motion::anim(120), move |d, t| d.opacity(t * dim))
+                .into_any_element()
+        }
     }
 
     // ------------------------------------------------------------ modals
@@ -954,6 +1064,35 @@ impl NoxxApp {
 // (shared with the import dialog and the sound panel)
 
 /// Under a dialog: a hairline ring and a deep, soft drop.
+/// The song a track menu is about: its "Play next" (or like) row carries it.
+fn menu_track(items: &[Item]) -> Option<&TrackRow> {
+    items.iter().find_map(|i| match i {
+        Item::Act { cmd: Cmd::PlayNext(t) | Cmd::ToggleLike(t), .. } => Some(t),
+        _ => None,
+    })
+}
+
+/// The compact menu sheet's header: the song's cover, title and artist.
+fn sheet_track_head(t: &TrackRow) -> Div {
+    div()
+        .h(px(SHEET_HEAD_H))
+        .px(px(10.0))
+        .flex()
+        .items_center()
+        .gap(px(14.0))
+        .child(cover(t.artwork.as_deref(), 48.0, 10.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(div().truncate().text_size(tx(15.0)).font_weight(FontWeight::MEDIUM).text_color(c(TEXT)).child(t.title.clone()))
+                .child(div().truncate().text_size(tx(13.5)).text_color(c(DIM)).child(t.artist.clone())),
+        )
+}
+
 pub(super) fn sheet_shadow() -> Vec<BoxShadow> {
     vec![
         BoxShadow { color: ca(RING), offset: point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(1.0), inset: true },

@@ -271,7 +271,7 @@ impl NoxxApp {
         );
         let (ok, bad) = parse_links(&self.import_dialog.text);
         let (line, color, glyph) = if self.import_dialog.text.trim().is_empty() {
-            ("Several links import as several playlists.".to_string(), c(MUTE), IconName::Info)
+            ("Several links import as several playlists.".to_string(), c(MUTE_TEXT), IconName::Info)
         } else if ok.is_empty() {
             ("That isn't a playlist link noxx can read.".to_string(), c(DANGER), IconName::TriangleAlert)
         } else if bad > 0 {
@@ -389,7 +389,7 @@ impl NoxxApp {
                 .when(busy, |d| d.child(spinner("imp-spin", 15.0, c(DIM))))
                 .child(div().flex_1().text_size(tx(14.0)).font_weight(FontWeight::MEDIUM).text_color(color).child(line))
                 .when(matches!(j.phase, ImportPhase::Matching), |d| {
-                    d.child(div().text_size(tx(12.5)).text_color(c(MUTE)).child(format!("{} of {total} searched", j.done)))
+                    d.child(div().text_size(tx(12.5)).text_color(c(MUTE_TEXT)).child(format!("{} of {total} searched", j.done)))
                 })
                 .into_any_element(),
         );
@@ -446,7 +446,7 @@ impl NoxxApp {
                             .flex_1()
                             .when(!compact, |d| d.text_right())
                             .text_size(tx(12.0))
-                            .text_color(c(MUTE))
+                            .text_color(c(MUTE_TEXT))
                             .child(format!("{found} found · {missing} not found · {skipped} skipped")),
                     )
                     .into_any_element(),
@@ -497,7 +497,7 @@ impl NoxxApp {
                 .items_center()
                 .justify_center()
                 .text_size(tx(13.0))
-                .text_color(c(MUTE))
+                .text_color(c(MUTE_TEXT))
                 .child("Nothing here")
                 .into_any_element();
         }

@@ -375,11 +375,12 @@ impl NoxxApp {
             self.slider(key, v, lo, hi, step, Some(reset), None, move |this, v, cx| this.set_prefs(cx, |p| set(p, v)), cx)
         };
         let el = div().flex().flex_col().gap(px(4.0)).child(slider).children(ends.map(|(a, b)| {
+            // A phone: the end labels a step larger.
             div()
                 .flex()
                 .justify_between()
-                .text_size(tx(11.5))
-                .text_color(c(MUTE))
+                .text_size(tx(if super::frame_layout().compact { 12.5 } else { 11.5 }))
+                .text_color(c(MUTE_TEXT))
                 .child(a.to_string())
                 .child(b.to_string())
         }));
@@ -997,11 +998,13 @@ impl NoxxApp {
                 .text_color(if ctl.on == Some(true) { c(ACCENT) } else { c(DIM) })
                 .child(v)
         };
+        // A phone: the description a step larger and brighter, readable at arm's length.
+        let (desc_size, desc_line, desc_c) = if compact { (13.5, 19.0, c(DIM)) } else { (12.5, 18.0, c(MUTE)) };
         let desc_el = (!desc.is_empty()).then(|| {
             div()
-                .text_size(tx(12.5))
-                .line_height(tx(18.0))
-                .text_color(if ctl.warn { c(WARN) } else { c(MUTE) })
+                .text_size(tx(desc_size))
+                .line_height(tx(desc_line))
+                .text_color(if ctl.warn { c(WARN) } else { desc_c })
                 .child(mark(&desc))
         });
         let see = d.see.filter(|_| !searching).and_then(|id| def(id).map(|t| (id, t)));
@@ -1015,7 +1018,7 @@ impl NoxxApp {
                 .flex()
                 .items_center()
                 .gap(px(4.0))
-                .text_size(tx(12.5))
+                .text_size(tx(desc_size))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if hovered { c(TEXT) } else { c(ACCENT) })
                 .cursor_pointer()

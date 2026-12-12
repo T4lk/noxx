@@ -180,7 +180,7 @@ impl NoxxApp {
         } else {
             div()
                 .text_size(tx(13.0))
-                .text_color(c(MUTE))
+                .text_color(c(MUTE_TEXT))
                 .child((ix + 1).to_string())
                 .into_any_element()
         };
@@ -281,7 +281,7 @@ impl NoxxApp {
                     .flex()
                     .justify_end()
                     .text_size(tx(13.0))
-                    .text_color(c(MUTE))
+                    .text_color(c(MUTE_TEXT))
                     .child(fmt_time(t.duration_ms)),
             )
             .into_any_element()

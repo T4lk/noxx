@@ -244,7 +244,20 @@ pub const DEFS: &[Def] = &[
     Def { tab: Tracks, group: "Lyrics", id: "ly-lang", title: "Translate to", desc: "The language of the translation.", keys: "translation language", need: Need::Translate, ..D },
     Def { tab: Tracks, group: "Lyrics", id: "ly-auto", title: "Translate automatically", desc: "Translates every song's lyrics without asking.", keys: "auto-translate translation", need: Need::Translate, ..D },
     Def { tab: Tracks, group: "Devices", id: "unplug", title: "Pause when headphones disconnect", desc: "Pauses when an audio output goes away, like unplugged headphones or lost Bluetooth.", keys: "bluetooth", ..D },
-    Def { tab: Tracks, group: "Devices", id: "awake", title: "Keep the PC awake while playing", desc: "Stops the screen and PC from sleeping while music plays (also keeps HDMI and some USB audio on).", keys: "sleep screen", ..D },
+    Def {
+        tab: Tracks,
+        group: "Devices",
+        id: "awake",
+        // Android: the window keeps the screen on (the playback service keeps the music going).
+        title: if cfg!(target_os = "android") { "Keep the screen on while playing" } else { "Keep the PC awake while playing" },
+        desc: if cfg!(target_os = "android") {
+            "Stops the screen from turning off while music plays in noxx."
+        } else {
+            "Stops the screen and PC from sleeping while music plays (also keeps HDMI and some USB audio on)."
+        },
+        keys: "sleep screen awake",
+        ..D
+    },
     // ------------------------------------------------------------ Integrations (Tauri order)
     Def { tab: Integrations, group: "SoundCloud", id: "sc", title: "SoundCloud", desc: "", keys: "account connect sign in likes sync", ..D },
     Def { tab: Integrations, group: "Discord", id: "discord", title: "Discord Rich Presence", desc: "", keys: "status activity", ..D },
@@ -325,7 +338,7 @@ pub fn def(id: &str) -> Option<&'static Def> {
 /// Rows about things a phone does not have (windows, the tray, the mouse,
 /// media keys, Discord, yt-dlp, opening folders, the desktop updater).
 const DESKTOP_ONLY: &[&str] = &[
-    "no-hand", "mini-open", "mini-pos", "mini-cover", "mini-viz", "mini-min", "awake",
+    "no-hand", "mini-open", "mini-pos", "mini-cover", "mini-viz", "mini-min",
     "discord", "dc-shows", "dc-line1", "dc-line2", "dc-image", "dc-large-text", "dc-logo", "dc-time", "dc-listen",
     "dc-custom-label", "dc-custom-url", "dc-paused", "dc-reset", "yt-tools", "tools", "logs",
     "tray", "media-keys", "multi", "keys", "updates",
@@ -351,8 +364,6 @@ const NO_EFFECT_ON_PHONE: &[&str] = &[
     // The right panel: phone Now playing shows neither Up next nor the artist and
     // credits cards, and has no right-panel banner.
     "np-next", "np-artist", "np-credits", "ban-track",
-    // Phone Now playing draws the banner at a fixed opacity (nowplaying.rs `np_compact`).
-    "ban-op",
     // Glass blur frosts the floating cards (glow.rs `card_rects` is empty when compact).
     "nx-blur",
 ];

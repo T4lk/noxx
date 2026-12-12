@@ -540,7 +540,7 @@ impl NoxxApp {
                                 .flex_col()
                                 .child(div().text_size(tx(12.5)).text_color(c(DIM)).child(label.to_string()))
                                 .child(div().text_size(tx(20.0)).text_color(c(TEXT)).truncate().child(value))
-                                .child(div().text_size(tx(13.0)).text_color(c(MUTE)).truncate().child(sub)),
+                                .child(div().text_size(tx(13.0)).text_color(c(MUTE_TEXT)).truncate().child(sub)),
                         ),
                     ("wrap-fact", pkey << 8 | k as u64),
                     k + 5,
@@ -563,8 +563,8 @@ impl NoxxApp {
                     .items_center()
                     .gap(px(8.0))
                     .text_size(tx(12.5))
-                    .text_color(c(MUTE))
-                    .child(icon(IconName::Info, 14.0, c(MUTE)))
+                    .text_color(c(MUTE_TEXT))
+                    .child(icon(IconName::Info, 14.0, c(MUTE_TEXT)))
                     .child("Plays from before noxx kept count of listening time are counted as heard in full.")
                     .into_any_element(),
             );
@@ -750,7 +750,7 @@ impl NoxxApp {
                         .w(px(22.0))
                         .flex_none()
                         .text_size(tx(20.0))
-                        .text_color(if i == 0 { accent } else { c(MUTE) })
+                        .text_color(if i == 0 { accent } else { c(MUTE_TEXT) })
                         .child((i + 1).to_string()),
                 )
                 .child(div().rounded(rx(10.0)).shadow(soft_shadow()).child(cover(t.artwork.as_deref(), 48.0, 10.0)))
@@ -815,7 +815,7 @@ impl NoxxApp {
                         .w(px(22.0))
                         .flex_none()
                         .text_size(tx(20.0))
-                        .text_color(if i == 0 { accent } else { c(MUTE) })
+                        .text_color(if i == 0 { accent } else { c(MUTE_TEXT) })
                         .child((i + 1).to_string()),
                 )
                 .child(div().rounded_full().shadow(soft_shadow()).child(avatar(a.artwork.as_deref(), 48.0)))
@@ -1336,7 +1336,7 @@ impl NoxxApp {
                             .gap(px(8.0))
                             .text_size(tx(if small { 15.0 } else { 17.0 }))
                             .child(div().text_color(accent).child(format!("{} minutes", fmt_thousands(a.minutes))))
-                            .child(div().text_color(c(MUTE)).child("·"))
+                            .child(div().text_color(c(MUTE_TEXT)).child("·"))
                             .child(div().text_color(c(DIM)).child(plural(a.plays as usize, "play", "plays"))),
                         id(4),
                         3,
@@ -1372,7 +1372,7 @@ impl NoxxApp {
                                     .child(div().truncate().text_size(tx(15.0)).text_color(c(TEXT)).child(t.title.clone()))
                                     .child(div().truncate().text_size(tx(13.0)).text_color(c(DIM)).child(format!("{} · {}", t.artist, plural(plays as usize, "play", "plays")))),
                             )
-                            .child(div().flex_none().text_size(tx(22.0)).text_color(c(MUTE)).child((k + 1).to_string())),
+                            .child(div().flex_none().text_size(tx(22.0)).text_color(c(MUTE_TEXT)).child((k + 1).to_string())),
                         id(10 + k as u64),
                         2 + k,
                     ));
@@ -1450,7 +1450,7 @@ impl NoxxApp {
                                     .flex_col()
                                     .child(div().text_size(tx(12.5)).text_color(c(DIM)).child(label.to_string()))
                                     .child(div().text_size(tx(20.0)).text_color(c(TEXT)).truncate().child(value))
-                                    .child(div().text_size(tx(12.5)).text_color(c(MUTE)).truncate().child(sub)),
+                                    .child(div().text_size(tx(12.5)).text_color(c(MUTE_TEXT)).truncate().child(sub)),
                             );
                     }
                     glass()
@@ -1462,7 +1462,7 @@ impl NoxxApp {
                         .child(shape_badge(id(40 + k), a, b, 56.0, accent, glyph, on_acc, 22.0))
                         .child(div().text_size(tx(13.0)).text_color(c(DIM)).child(label.to_string()))
                         .child(div().text_size(tx(28.0)).text_color(c(TEXT)).truncate().child(value))
-                        .child(div().text_size(tx(13.0)).text_color(c(MUTE)).truncate().child(sub))
+                        .child(div().text_size(tx(13.0)).text_color(c(MUTE_TEXT)).truncate().child(sub))
                 };
                 if let Some((t, n, d)) = &w.on_repeat {
                     tiles.push(enter(rec(0, COOKIE_9, FLOWER, IconName::Repeat, "On repeat", format!("{n} plays"), format!("{} · {}", t.title, fmt_date(d, false))), id(10), 2));
@@ -1504,7 +1504,7 @@ impl NoxxApp {
                 .flex()
                 .items_center()
                 .gap(px(10.0))
-                .child(div().w(px(14.0)).flex_none().text_size(tx(14.0)).text_color(if k == 1 { accent } else { c(MUTE) }).child(k.to_string()))
+                .child(div().w(px(14.0)).flex_none().text_size(tx(14.0)).text_color(if k == 1 { accent } else { c(MUTE_TEXT) }).child(k.to_string()))
                 .child(if round { avatar(art, 34.0) } else { cover(art, 34.0, 8.0) })
                 .child(
                     div()
