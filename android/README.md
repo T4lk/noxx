@@ -43,19 +43,6 @@ rm -f android/app/src/main/jniLibs/arm64-v8a/libgpui_mobile.so
 The APK is `android/app/build/outputs/apk/debug/app-debug.apk`. Each PC signs debug builds with
 its own key, so switching PCs means uninstalling the app first.
 
-## gpui-mobile fix not in the fork yet
-
-`patches/gpui-mobile.patch` (the start-up deadlock fix, long press as right click, touch hover reset) has to be in the gpui-mobile fork (branch
-`noxx/gpui-pre-0.3.16`): without it the app hangs on a black screen at start (the window opens
-from a main-thread task while `AndroidPlatform::flush_main_thread_tasks` holds its state lock,
-and `primary_display` takes the same lock). Until it is pushed, apply it to a local checkout and
-point Cargo at it:
-
-```toml
-[patch."https://github.com/T4lk/gpui-mobile"]
-gpui-pre-mobile = { path = "../gpui-mobile" }
-```
-
 ## Layout
 
 - `crates/noxx-android`: the native library the APK loads (`android_main`).
