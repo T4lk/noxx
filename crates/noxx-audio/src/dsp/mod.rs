@@ -430,6 +430,11 @@ impl Chain {
         self.s = s;
     }
 
+    /// Reverb or echo is on, so silence going in still rings out for a while.
+    pub fn has_tail(&self) -> bool {
+        self.active && (self.s.audio.reverb > 0.0 || self.s.audio.echo > 0.0)
+    }
+
     /// fx.js `flushEffects()` on a user pause: fresh delay line and a fresh random impulse.
     pub fn flush(&mut self, kernel: Kernel) {
         for d in &mut self.delay {

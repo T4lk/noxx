@@ -13,6 +13,12 @@ use std::sync::Arc;
 
 /// Pause / play fade.
 pub const PLAY_FADE_SECS: f32 = 0.010;
+/// After a pause the reverb / echo ring out until this quiet (peak, ≈ -80 dBFS)...
+const TAIL_FLOOR: f32 = 1e-4;
+/// ...for this long,
+const TAIL_QUIET_SECS: f32 = 0.25;
+/// or at most this long.
+const TAIL_MAX_SECS: f32 = 12.0;
 /// NeedNext fires this long before the crossfade point (or before the end when gapless).
 pub const NEED_NEXT_LEAD_SECS: f64 = 10.0;
 const BLOCK: usize = crate::dsp::MAX_BLOCK;
@@ -51,6 +57,10 @@ pub struct Renderer {
     pub playing: bool,
     play_env: Env,
     pause_pending: bool,
+    /// Paused, but the effect tails still ring out (the chain runs on silence).
+    tail: bool,
+    tail_frames: usize,
+    tail_quiet: usize,
     pub flush_kernel: Option<Kernel>,
     pub chain: Chain,
     vol_target: f32,
@@ -79,6 +89,9 @@ impl Renderer {
             playing: false,
             play_env: Env::constant(0.0),
             pause_pending: false,
+            tail: false,
+            tail_frames: 0,
+            tail_quiet: 0,
             flush_kernel: None,
             chain: Chain::new(dev_rate, Kernel::reverb(dev_rate as f32)),
             vol_target: 0.8f32.powi(3),
@@ -110,6 +123,9 @@ impl Renderer {
     pub fn play(&mut self) {
         self.playing = true;
         self.pause_pending = false;
+        // a tail still ringing just carries on under the music
+        self.tail = false;
+        self.flush_kernel = None;
         self.play_env = self.play_env.to(1.0, PLAY_FADE_SECS * self.dev_rate as f32);
     }
 
@@ -118,11 +134,16 @@ impl Renderer {
         self.playing && !self.pause_pending
     }
 
-    /// Fade out, then stop rendering. With a kernel the echo/reverb tails are flushed (user pause).
+    /// Fade the music out, then stop advancing it. Reverb / echo ring out on their own first;
+    /// with a kernel they are flushed once they have died away (user pause, fx.js `flushEffects`).
     pub fn pause(&mut self, flush: Option<Kernel>) {
         if !self.playing {
             if let Some(k) = flush {
-                self.chain.flush(k);
+                if self.tail {
+                    self.flush_kernel = Some(k);
+                } else {
+                    self.chain.flush(k);
+                }
             }
             return;
         }
@@ -235,6 +256,9 @@ impl Renderer {
         l.fill(0.0);
         r.fill(0.0);
         if !self.playing {
+            if self.tail {
+                self.render_tail(l, r);
+            }
             Self::tap_viz(&self.viz, l, r);
             return;
         }
@@ -247,6 +271,7 @@ impl Renderer {
         // current track, continuing gaplessly into the preloaded one
         let mut off = 0;
         let mut starved = false;
+        let mut queue_ended = false;
         while off < n {
             let Some(cur) = self.current.as_mut() else { break };
             let (k, st) = cur.mix_into(&mut ml[off..], &mut mr[off..], &mut sl[off..], &mut sr[off..]);
@@ -268,9 +293,10 @@ impl Renderer {
                         self.current = Some(next);
                         self.chain.reset_normalizer();
                     } else {
-                        // nothing queued: stop after this block (keeps the effect tails of this block)
+                        // nothing queued: stop, letting the effect tails ring out
                         self.playing = false;
                         self.play_env = Env::constant(0.0);
+                        queue_ended = true;
                         break;
                     }
                 }
@@ -291,21 +317,52 @@ impl Renderer {
             }
         }
 
+        // the pause/play fade goes on the music before the effects, so a pause leaves the
+        // reverb / echo of what just played ringing instead of cutting it off
+        for i in 0..n {
+            let g = self.play_env.next();
+            ml[i] *= g;
+            mr[i] *= g;
+        }
         let playing = self.playing;
         self.chain.process(ml, mr, playing);
         Self::tap_viz(&self.viz, ml, mr);
-
-        // volume (smoothed, τ ≈ 5 ms) and the pause/play fade
-        let kv = 1.0 - (-1.0 / (0.005 * self.dev_rate as f32)).exp();
-        for i in 0..n {
-            self.vol += (self.vol_target - self.vol) * kv;
-            let g = self.vol * self.play_env.next();
-            l[i] = ml[i] * g;
-            r[i] = mr[i] * g;
-        }
+        apply_volume(&mut self.vol, self.vol_target, self.dev_rate, ml, mr, l, r);
         if self.pause_pending && self.play_env.done() {
             self.pause_pending = false;
             self.playing = false;
+            self.start_tail();
+        } else if queue_ended {
+            self.start_tail();
+        }
+    }
+
+    /// Just stopped: ring the effects out when there are any, else flush right away.
+    fn start_tail(&mut self) {
+        self.tail_frames = 0;
+        self.tail_quiet = 0;
+        self.tail = self.chain.has_tail();
+        if !self.tail {
+            if let Some(k) = self.flush_kernel.take() {
+                self.chain.flush(k);
+            }
+        }
+    }
+
+    /// Paused: feed the chain silence so reverb / echo die away naturally.
+    fn render_tail(&mut self, l: &mut [f32], r: &mut [f32]) {
+        let n = l.len();
+        let (ml, mr) = (&mut self.ml[..n], &mut self.mr[..n]);
+        ml.fill(0.0);
+        mr.fill(0.0);
+        self.chain.process(ml, mr, false);
+        apply_volume(&mut self.vol, self.vol_target, self.dev_rate, ml, mr, l, r);
+        let peak = ml.iter().chain(mr.iter()).fold(0.0f32, |a, v| a.max(v.abs()));
+        self.tail_frames += n;
+        self.tail_quiet = if peak < TAIL_FLOOR { self.tail_quiet + n } else { 0 };
+        let rate = self.dev_rate as f32;
+        if self.tail_quiet as f32 >= TAIL_QUIET_SECS * rate || self.tail_frames as f32 >= TAIL_MAX_SECS * rate || !self.chain.has_tail() {
+            self.tail = false;
             if let Some(k) = self.flush_kernel.take() {
                 self.chain.flush(k);
             }
@@ -321,6 +378,16 @@ impl Renderer {
             }
             v.seq = v.seq.wrapping_add(1);
         }
+    }
+}
+
+/// Volume (smoothed, τ ≈ 5 ms) from the mix into the output.
+fn apply_volume(vol: &mut f32, target: f32, rate: u32, ml: &[f32], mr: &[f32], l: &mut [f32], r: &mut [f32]) {
+    let kv = 1.0 - (-1.0 / (0.005 * rate as f32)).exp();
+    for i in 0..l.len() {
+        *vol += (target - *vol) * kv;
+        l[i] = ml[i] * *vol;
+        r[i] = mr[i] * *vol;
     }
 }
 
@@ -410,6 +477,28 @@ mod tests {
         assert!(out[480 * 2..].iter().all(|v| *v == 0.0));
         let p = r.position().unwrap().1;
         run(&mut r, 0.3);
+        assert_eq!(r.position().unwrap().1, p);
+    }
+
+    #[test]
+    fn pause_lets_effects_ring_out() {
+        use crate::dsp::{AudioFx, DspSettings};
+        let mut r = renderer();
+        r.chain.set(&DspSettings { audio: AudioFx { reverb: 80.0, echo: 50.0, ..Default::default() }, ..Default::default() });
+        r.replace_current(Some(voice(1, 4.0, 0.5)));
+        r.play();
+        run(&mut r, 1.0);
+        r.pause(Some(Kernel::reverb(48000.0)));
+        run(&mut r, 0.05);
+        let p = r.position().unwrap().1;
+        // well after the 10 ms fade the echo / reverb still sound, but the track stays put
+        let ring = run(&mut r, 0.3);
+        assert!(ring.iter().any(|v| v.abs() > 1e-3), "tail cut off");
+        assert_eq!(r.position().unwrap().1, p);
+        // and they die away, after which nothing renders
+        run(&mut r, 13.0);
+        assert!(!r.tail);
+        assert!(run(&mut r, 0.1).iter().all(|v| *v == 0.0));
         assert_eq!(r.position().unwrap().1, p);
     }
 

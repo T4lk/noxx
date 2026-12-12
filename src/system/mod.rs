@@ -179,6 +179,11 @@ impl SystemHandle {
         }
     }
 
+    /// A sender into the event channel the app drains (the tray popup's buttons).
+    pub fn sender(&self) -> flume::Sender<SystemEvent> {
+        self.inner.tx.clone()
+    }
+
     /// The main window's HWND, once attached.
     pub fn hwnd(&self) -> Option<isize> {
         *self.inner.hwnd.lock().unwrap_or_else(|e| e.into_inner())

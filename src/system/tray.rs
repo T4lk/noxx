@@ -1,5 +1,6 @@
 //! Tray icon with the menu Show/Hide noxx, Play/Pause, Next, Previous, Quit. A left click
-//! shows the window (system.rs `build_tray`; the Tauri menu only had Show and Quit).
+//! shows the window (system.rs `build_tray`; the Tauri menu only had Show and Quit). On
+//! Windows a right click opens noxx's own menu (`ui::tray_popup`) instead.
 //!
 //! - Windows: `Shell_NotifyIconW` on its own message thread (noxx-switcher app-shell
 //!   `win/tray.rs`), icon = resource 1 embedded by build.rs.
@@ -21,6 +22,13 @@ pub enum TrayAction {
     PlayPause,
     Next,
     Previous,
+    /// Open or close the mini player (the tray popup).
+    MiniPlayer,
+    /// Show the window on Settings (the tray popup).
+    Settings,
+    /// Right-click on Windows: the app draws its own menu at the cursor. Physical pixels:
+    /// the cursor, and the work area (left, top, right, bottom) of the monitor it is on.
+    Popup { x: i32, y: i32, work: [i32; 4] },
     Quit,
 }
 
@@ -41,7 +49,8 @@ impl Default for TrayState {
     }
 }
 
-/// Menu entries in order; `None` is a separator.
+/// Menu entries in order; `None` is a separator (the Linux menu; Windows draws its own).
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn menu_items(s: &TrayState) -> Vec<Option<(&'static str, TrayAction)>> {
     vec![
         Some((if s.window_visible { "Hide noxx" } else { "Show noxx" }, TrayAction::ToggleWindow)),
@@ -109,17 +118,17 @@ mod platform {
     use std::sync::{Arc, Mutex};
 
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Shell::{NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos,
-        GetMessageW, HICON, IDI_APPLICATION, LoadIconW, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
-        RegisterWindowMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE,
-        WM_DESTROY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, HICON, IDI_APPLICATION, LoadIconW,
+        MSG, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+        SetForegroundWindow, TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSEXW,
     };
 
     use super::super::win::{app_icon, last_error, wide};
-    use super::{TrayAction, TrayState, menu_items};
+    use super::{TrayAction, TrayState};
 
     const WM_TRAY: u32 = WM_APP + 1;
     const WM_REFRESH: u32 = WM_APP + 2;
@@ -158,41 +167,28 @@ mod platform {
         c.state.lock().unwrap_or_else(|e| e.into_inner()).tooltip.clone()
     }
 
-    fn show_menu(hwnd: HWND) {
-        let Some((mut state, on_action)) = with_ctx(|c| (c.state.lock().unwrap_or_else(|e| e.into_inner()).clone(), c.on_action.clone())) else {
+    /// Asks the app for its own menu (`ui::tray_popup`) at the cursor.
+    fn ask_popup(hwnd: HWND) {
+        let Some(on_action) = with_ctx(|c| c.on_action.clone()) else {
             return;
         };
-        if let Some(main) = state.main_hwnd {
-            state.window_visible = super::super::window::is_visible(main) && !super::super::window::is_minimized(main);
-        }
-        let h = unsafe { CreatePopupMenu() };
-        let mut ids = Vec::new();
-        for item in menu_items(&state) {
-            match item {
-                None => unsafe {
-                    AppendMenuW(h, MF_SEPARATOR, 0, null());
-                },
-                Some((label, action)) => {
-                    ids.push(action);
-                    let l = wide(label);
-                    unsafe { AppendMenuW(h, MF_STRING, ids.len(), l.as_ptr()) };
-                }
-            }
-        }
         let mut pt = POINT { x: 0, y: 0 };
-        unsafe {
+        let mut mi: MONITORINFO = unsafe { std::mem::zeroed() };
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        let work = unsafe {
             GetCursorPos(&mut pt);
-            // Without this the menu doesn't close when clicking elsewhere.
-            SetForegroundWindow(hwnd);
-        }
-        let id = unsafe { TrackPopupMenu(h, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, null()) } as usize;
-        unsafe {
-            PostMessageW(hwnd, WM_NULL, 0, 0);
-            DestroyMenu(h);
-        }
-        if let Some(action) = id.checked_sub(1).and_then(|i| ids.get(i)) {
-            on_action(*action);
-        }
+            let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+            if GetMonitorInfoW(mon, &mut mi) != 0 {
+                let r = mi.rcWork;
+                [r.left, r.top, r.right, r.bottom]
+            } else {
+                [pt.x - 400, pt.y - 600, pt.x + 400, pt.y]
+            }
+        };
+        // The click gave this process the right to take the foreground; using it here lets
+        // the popup come up focused (and close when it is clicked away from).
+        unsafe { SetForegroundWindow(hwnd) };
+        on_action(TrayAction::Popup { x: pt.x, y: pt.y, work });
     }
 
     unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -200,7 +196,7 @@ mod platform {
         match msg {
             WM_TRAY => {
                 match lp as u32 {
-                    WM_RBUTTONUP => show_menu(hwnd),
+                    WM_RBUTTONUP => ask_popup(hwnd),
                     WM_LBUTTONUP => {
                         if let Some(cb) = with_ctx(|c| c.on_action.clone()) {
                             cb(TrayAction::Show);
@@ -292,7 +288,7 @@ mod platform {
             Ok(Self { hwnd })
         }
 
-        /// Tooltip changed; the menu is built fresh on each right click.
+        /// Tooltip changed; the popup reads the app's state when it opens.
         pub fn refresh(&self) {
             unsafe { PostMessageW(self.hwnd as HWND, WM_REFRESH, 0, 0) };
         }
