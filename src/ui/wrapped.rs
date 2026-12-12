@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 
 /// How long a story slide stays before the next one.
 const SLIDE_MS: u64 = 7000;
+/// The story slides' hue turns from the accent: neighbours of its hue, never a new family.
+const SLIDE_TURNS: [f32; 6] = [0.0, 16.0, -14.0, 28.0, -24.0, 8.0];
 
 /// The page's own state.
 #[derive(Default)]
@@ -49,10 +51,12 @@ pub struct WrapUi {
     old: Vec<Arc<RenderImage>>,
 }
 
-/// A cover's two colours and a heavily blurred copy (a backdrop).
+/// A heavily blurred copy of a cover (a backdrop), and a grey one for the
+/// black-and-white look. The page's colours come from the theme
+/// ([`crate::theme::family`]), not from the covers.
 pub struct Art {
-    pair: (u32, u32),
     blur: Option<Arc<RenderImage>>,
+    grey: Option<Arc<RenderImage>>,
 }
 
 pub fn period_of(s: &str) -> WrapPeriod {
@@ -168,7 +172,7 @@ impl NoxxApp {
         self.wrap_slide(Some(i + 1), cx);
     }
 
-    /// A cover's colours and blur, baked once on a worker from the image cache.
+    /// A cover's blur, baked once on a worker from the image cache.
     fn wrap_art(&mut self, src: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> Option<Arc<Art>> {
         let src = src?;
         let url = super::images::sized(src, 200.0);
@@ -193,14 +197,16 @@ impl NoxxApp {
             let baked = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.wrap.pending = None;
-                let (pair, px) = baked.unwrap_or(((0x8B8B91, 0x6A6A70), None));
-                let blur = px.and_then(super::glow::render_image);
-                this.wrap.art.insert(url, Arc::new(Art { pair, blur }));
+                let (blur, grey) = match baked {
+                    Some((b, g)) => (super::glow::render_image(b), super::glow::render_image(g)),
+                    None => (None, None),
+                };
+                this.wrap.art.insert(url, Arc::new(Art { blur, grey }));
                 if this.wrap.art.len() > 48 {
                     let drop: Vec<String> = this.wrap.art.keys().take(16).cloned().collect();
                     for k in drop {
-                        if let Some(img) = this.wrap.art.remove(&k).and_then(Arc::into_inner).and_then(|a| a.blur) {
-                            this.wrap.old.push(img);
+                        if let Some(a) = this.wrap.art.remove(&k).and_then(Arc::into_inner) {
+                            this.wrap.old.extend(a.blur.into_iter().chain(a.grey));
                         }
                     }
                 }
@@ -211,7 +217,7 @@ impl NoxxApp {
         None
     }
 
-    /// The noxx glow (orbs in a cover's colours, nowplaying's look), breathing on its
+    /// The noxx glow (orbs in the theme's accent pair, nowplaying's look), breathing on its
     /// own clock and drifting around `centre` (host px, with the art's width). Still with
     /// motion off or in Performance mode.
     #[allow(clippy::too_many_arguments)]
@@ -220,7 +226,6 @@ impl NoxxApp {
         key: &'static str,
         host: (f32, f32),
         centre: (f32, f32, f32),
-        pair: (u32, u32),
         strength: f32,
         radius: f32,
         window: &mut Window,
@@ -244,6 +249,7 @@ impl NoxxApp {
         if due {
             let (sx, sy) = (w as f32 / hw, h as f32 / hh);
             let st = OrbState { energy: 0.55 + 0.25 * (t * 1.1).sin() * strength, mid: 0.5 + 0.25 * (t * 0.8 + 1.7).sin() * strength, t };
+            let pair = accent_pair();
             let (a, b) = (shade(pair.0, 0.2, light), shade(pair.1, 0.14, light));
             let (cx0, cy0, base) = (centre.0 * sx + 1.0, centre.1 * sy + 1.0, centre.2 * sx);
             let mut o: Vec<Orb> = orbs(&st, 0.8, (cx0, cy0, base), a, b).to_vec();
@@ -286,7 +292,8 @@ impl NoxxApp {
     /// A blurred cover filling its host, sinking into `base` at the bottom.
     /// `radius`: the host's corners (GPUI clips children to a plain rectangle).
     fn wrap_backdrop(art: Option<&Arc<Art>>, alpha: f32, base: Hsla, id: (&'static str, u64), radius: f32) -> Option<AnyElement> {
-        let blur = art?.blur.clone()?;
+        let art = art?;
+        let blur = if is_mono() { art.grey.clone() } else { art.blur.clone() }?;
         // The image is stretched (a cropped one is drawn past the host, its corners outside
         // it) and the fade runs on a plain layer above it: an animated image loses its
         // rounded corners.
@@ -329,7 +336,6 @@ impl NoxxApp {
             Load::Ready(w) => w.title.clone(),
             _ => String::new(),
         };
-        let light = super::glow::is_light(&self.state.read(cx).prefs, self.glow.auto);
 
         // Header: badge, kicker and title; then older / the period / newer.
         let seg = self.segmented("wrap-period", &PERIODS, period, |this, p, _, cx| this.wrap_pick(p, 0, cx), cx);
@@ -412,8 +418,7 @@ impl NoxxApp {
         }
 
         let hero_art = self.wrap_art(w.top_songs.first().and_then(|t| t.artwork.as_deref()), window, cx);
-        let accent = hero_art.as_ref().map(|a| tint(a.pair.0, light)).unwrap_or(c(ACCENT));
-        let on_acc = if hero_art.is_some() { on_tint(light) } else { c(ON_ACCENT) };
+        let (accent, on_acc) = (c(ACCENT), c(ON_ACCENT));
         let pkey = (period as u64) << 32 | back as u64;
         let cw = lay.content_w();
         let wide = cw >= 760.0;
@@ -616,7 +621,7 @@ impl NoxxApp {
         };
         let covers: Vec<Option<String>> = w.top_songs.iter().take(5).map(|t| t.artwork.clone()).collect();
         let centre = if wide { (cw * 0.75, h * 0.42, fan_size * 1.4) } else { (cw * 0.5, h * 0.8, fan_size * 1.4) };
-        let glow = art.as_ref().and_then(|a| self.wrap_glow("hero", (cw, h), centre, a.pair, 0.6, 28.0, window, cx));
+        let glow = self.wrap_glow("hero", (cw, h), centre, 0.6, 28.0, window, cx);
         let backdrop = Self::wrap_backdrop(art.as_ref(), 0.5, c(RAISED), ("wrap-hero-bg", pkey), 28.0);
 
         // Gauges: played through, after dark, the top genre's share.
@@ -887,11 +892,9 @@ impl NoxxApp {
         if w.as_ref().is_some_and(|w| w.minutes == 0) {
             return None;
         }
-        let light = super::glow::is_light(&self.state.read(cx).prefs, self.glow.auto);
         let first = w.as_ref().and_then(|w| w.top_songs.first().and_then(|t| t.artwork.clone()));
         let art = self.wrap_art(first.as_deref(), window, cx);
-        let accent = art.as_ref().map(|a| tint(a.pair.0, light)).unwrap_or(c(ACCENT));
-        let on_acc = if art.is_some() { on_tint(light) } else { c(ON_ACCENT) };
+        let (accent, on_acc) = (c(ACCENT), c(ON_ACCENT));
         let covers: Vec<Option<String>> = w.as_ref().map(|w| w.top_songs.iter().take(3).map(|t| t.artwork.clone()).collect()).unwrap_or_default();
         let sub = w
             .as_ref()
@@ -1021,15 +1024,13 @@ impl NoxxApp {
         let slide = slides[i];
         let n = slides.len();
         let sgen = self.wrap.slide_gen;
-        let light = super::glow::is_light(&self.state.read(cx).prefs, self.glow.auto);
         let src = Self::slide_art(w, slide);
         let art = self.wrap_art(src.as_deref(), window, cx);
-        let accent = art.as_ref().map(|a| tint(a.pair.0, light)).unwrap_or(c(ACCENT));
-        let on_acc = if art.is_some() { on_tint(light) } else { c(ON_ACCENT) };
+        // Each slide its own colour of the accent's family (a red theme tells a red story,
+        // the black-and-white look a grey one).
+        let (accent, on_acc) = family_fill(SLIDE_TURNS[i % SLIDE_TURNS.len()]);
         let (hw, hh) = (lay.main_w, lay.body_h);
-        let glow = art
-            .as_ref()
-            .and_then(|a| self.wrap_glow("story", (hw, hh), (hw / 2.0, hh * 0.42, (hh * 0.36).clamp(150.0, 320.0)), a.pair, 1.0, CARD_R, window, cx));
+        let glow = self.wrap_glow("story", (hw, hh), (hw / 2.0, hh * 0.42, (hh * 0.36).clamp(150.0, 320.0)), 1.0, CARD_R, window, cx);
         let backdrop = Self::wrap_backdrop(art.as_ref(), 0.6, c(PANEL), ("wrap-story-bg", sgen), CARD_R);
 
         // Progress: done ones full, the current one filling over the slide's time.
@@ -1624,22 +1625,25 @@ fn ordinal(day: &str) -> &'static str {
     }
 }
 
-/// A cover (BGRA from the image cache): its two colours and a small blur for a backdrop.
-fn bake_art(w: u32, h: u32, bgra: Vec<u8>) -> Option<((u32, u32), Option<(u32, u32, Vec<u8>)>)> {
+/// A cover (BGRA from the image cache): a small blur for a backdrop, in colour and in
+/// grey (the black-and-white look).
+#[allow(clippy::type_complexity)]
+fn bake_art(w: u32, h: u32, bgra: Vec<u8>) -> Option<((u32, u32, Vec<u8>), (u32, u32, Vec<u8>))> {
     let img = image::RgbaImage::from_raw(w, h, bgra)?;
     let small = image::imageops::resize(&img, 48, 48, image::imageops::FilterType::Triangle);
-    // The cache keeps BGRA: swap to RGBA for the colours.
-    let mut rgba = small.clone();
-    for p in rgba.pixels_mut() {
-        p.0.swap(0, 2);
-    }
-    let pair = super::glow::cover_pair(&rgba)?;
     // The blur fades towards the borders: blur with a margin and keep the inside.
     let blur = image::imageops::blur(&small, 5.0);
     let m = 10;
     let inner = image::imageops::crop_imm(&blur, m, m, 48 - 2 * m, 48 - 2 * m).to_image();
     let (bw, bh) = inner.dimensions();
-    Some((pair, Some((bw, bh, inner.into_raw()))))
+    let px = inner.into_raw();
+    let mut grey = px.clone();
+    for p in grey.chunks_exact_mut(4) {
+        // BGRA.
+        let l = (0.0722 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.2126 * p[2] as f32).round() as u8;
+        (p[0], p[1], p[2]) = (l, l, l);
+    }
+    Some(((bw, bh, px), (bw, bh, grey)))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

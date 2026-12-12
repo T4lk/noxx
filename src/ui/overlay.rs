@@ -919,7 +919,7 @@ impl NoxxApp {
                 .pr(px(20.0))
                 .py(px(6.0))
                 .rounded(rx(22.0))
-                .bg(if err { c(0x3A2023) } else { c(HIGHEST) })
+                .bg(if err { blend(HIGHEST, DANGER, 0.22) } else { c(HIGHEST) })
                 .shadow(pop_shadow())
                 .flex()
                 .items_center()

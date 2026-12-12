@@ -279,6 +279,12 @@ pub fn solid(hex: u32) -> Hsla {
     rgb(mapped(hex).0).into()
 }
 
+/// Two theme colours mixed (`t` of `b` into `a`), opaque: a tinted surface such as an
+/// error toast (the danger colour washed into a raised fill) on any theme.
+pub fn blend(a: u32, b: u32, t: f32) -> Hsla {
+    rgb(mix_hex(mapped(a).0, mapped(b).0, t)).into()
+}
+
 /// The theme's ground, as a plain value.
 pub fn ground_hex() -> u32 {
     mapped(GROUND).0
@@ -287,6 +293,44 @@ pub fn ground_hex() -> u32 {
 /// The current accent, as a plain value (for the settings preview).
 pub fn accent_hex() -> u32 {
     mapped(ACCENT).0
+}
+
+/// The current accent as (hue 0..360, saturation 0..100, lightness 0..100). Saturation
+/// is 0 for a grey accent (the black-and-white look, theme intensity ~0).
+pub fn accent_hsl() -> (f32, f32, f32) {
+    let a = accent_hex();
+    let (h, s, l) = crate::palette::hex_to_hsl(a);
+    let ch = |s: u32| (a >> s) & 0xFF;
+    let chroma = ch(16).max(ch(8)).max(ch(0)) - ch(16).min(ch(8)).min(ch(0));
+    (h, if chroma < 16 { 0.0 } else { s }, l)
+}
+
+/// The black-and-white look: the accent is a grey.
+pub fn is_mono() -> bool {
+    accent_hsl().1 == 0.0
+}
+
+/// A colour of the accent's family: its hue turned by `turn` degrees, at lightness `l`
+/// (0..100; the accent's own when None), with the accent's saturation (so a low theme
+/// intensity gives soft colours and the black-and-white look gives greys).
+pub fn family(turn: f32, l: Option<f32>) -> u32 {
+    let (h, s, l0) = accent_hsl();
+    crate::palette::hsl_to_hex((h + turn).rem_euclid(360.0), s, l.unwrap_or(l0))
+}
+
+/// [`family`] as a colour, and the text that reads on it.
+pub fn family_fill(turn: f32) -> (Hsla, Hsla) {
+    if turn == 0.0 {
+        return (c(ACCENT), c(ON_ACCENT));
+    }
+    let f = family(turn, None);
+    (rgb(f).into(), rgb(on_accent(f)).into())
+}
+
+/// Two glow colours following the theme: the accent and its hue + 40° (the mesh's
+/// second colour), greys for the black-and-white look.
+pub fn accent_pair() -> (u32, u32) {
+    if is_mono() { (0x9E9E9E, 0x757575) } else { (accent_hex(), family(40.0, None)) }
 }
 
 pub fn scale() -> f32 {
@@ -345,5 +389,38 @@ mod tests {
         assert_eq!(on_accent(0xE2E2E8), 0x0C0C0D);
         assert_eq!(on_accent(0x1E3A8A), 0xFFFFFF);
         assert_eq!(on_accent(0xE8C580), 0x0C0C0D);
+    }
+
+    fn look(overrides: &[(u32, u32)]) {
+        apply(&Appearance {
+            theme: "noxx",
+            accent: 0xE2E2E8,
+            scale: 1.0,
+            font: 1.0,
+            radius: 1.0,
+            density: Density::Comfortable,
+            see_through: false,
+            glass: 1.0,
+            overrides,
+        });
+    }
+
+    #[test]
+    fn family_follows_the_accent() {
+        // The black-and-white look: greys only.
+        look(&[]);
+        assert!(is_mono());
+        let (_, s, _) = crate::palette::hex_to_hsl(family(30.0, Some(40.0)));
+        assert_eq!(s, 0.0);
+        assert_eq!(accent_pair(), (0x9E9E9E, 0x757575));
+        // A red accent: a red family, the turn moving the hue.
+        let red = crate::palette::hsl_to_hex(0.0, 70.0, 60.0);
+        look(&[(ACCENT, red)]);
+        assert!(!is_mono());
+        let (h, s, l) = crate::palette::hex_to_hsl(family(20.0, None));
+        assert!((h - 20.0).abs() <= 1.0 && (s - 70.0).abs() <= 1.0 && (l - 60.0).abs() <= 1.0, "{h} {s} {l}");
+        assert!((crate::palette::hex_to_hsl(family(-30.0, None)).0 - 330.0).abs() <= 1.0);
+        assert_eq!(accent_pair().0, red);
+        look(&[]);
     }
 }

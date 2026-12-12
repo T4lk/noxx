@@ -386,7 +386,10 @@ impl NoxxApp {
                     .bottom(px(8.0))
                     .h(px(30.0))
                     .rounded(rx(15.0))
-                    .bg(hsla(h / 360.0, 0.55, 0.38, 0.92))
+                    // The mix's own hue as a turn within the accent's family (±25°): mixes
+                    // stay apart but follow the theme, grey in the black-and-white look.
+                    // Deep enough for white text on any theme.
+                    .bg(Hsla::from(rgb(crate::theme::family(h / 360.0 * 50.0 - 25.0, Some(34.0)))).opacity(0.92))
                     .px(px(12.0))
                     .flex()
                     .items_center()

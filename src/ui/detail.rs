@@ -3,7 +3,7 @@
 //! like and about as shape-badged tiles). The hero sits on a blurred copy of the cover
 //! with the noxx glow drifting over it, like the Wrapped hero.
 
-use super::ambient::{Orb, OrbState, orb_canvas, orb_pad, orb_pixels, orbs, shade};
+use super::ambient::{Orb, OrbState, orb_canvas, orb_pixels, orbs, shade};
 use super::expressive::*;
 use super::home::{card_w, per_row};
 use super::library::head_h;
@@ -106,6 +106,33 @@ fn probe_refresh(cell: &super::BoundsCell) -> impl IntoElement {
             }
         },
         |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// `image` stretched over its host with the host's corners (`r`), its outermost texel
+/// all round left outside the host. GPUI packs images into an atlas with no gaps and
+/// samples them linearly, so a small picture stretched 10-30× picked up whatever sat
+/// next to it in the atlas along its edges: a band 10-20 px wide down the tile's sides
+/// that changed (flickered) whenever the atlas around it changed. The image's own edge
+/// texel is what gets blended in now. The image should be ≥ 3×3, a margin included.
+fn edge_safe_image(image: Arc<RenderImage>, r: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |b, _, window, _| {
+            let s = image.size(0);
+            let (tw, th) = (s.width.0 as f32 - 2.0, s.height.0 as f32 - 2.0);
+            if tw < 1.0 || th < 1.0 {
+                return;
+            }
+            // One texel in host px.
+            let (ex, ey) = (b.size.width / tw, b.size.height / th);
+            let outer = Bounds::new(point(b.origin.x - ex, b.origin.y - ey), size(b.size.width + ex * 2.0, b.size.height + ey * 2.0));
+            let _ = window.paint_image(b, outer, Corners::all(rx(r)), image.clone(), 0, false);
+        },
     )
     .absolute()
     .top_0()
@@ -242,7 +269,7 @@ impl NoxxApp {
                     alpha: 0.3,
                     rgb: b,
                 });
-                if let Some(img) = super::glow::render_image(orb_pad(orb_pixels(w + 2, h + 2, &o)))
+                if let Some(img) = super::glow::render_image(orb_pixels(w + 2, h + 2, &o))
                     && let Some((_, _, old, _)) = hc.glow.replace((key, (w, h), img, Instant::now()))
                 {
                     hc.old.push(old);
@@ -257,7 +284,8 @@ impl NoxxApp {
                 .top_0()
                 .left_0()
                 .size_full()
-                .child(img(img_).size_full().object_fit(ObjectFit::Fill).opacity(if light { 0.65 } else { 0.85 }).rounded(rx(HERO_R)))
+                .opacity(if light { 0.65 } else { 0.85 })
+                .child(edge_safe_image(img_, HERO_R))
                 .into_any_element(),
         )
     }
@@ -266,15 +294,15 @@ impl NoxxApp {
     fn detail_backdrop(art: Option<&Arc<HeroArt>>, id: u64) -> Option<AnyElement> {
         let blur = art?.blur.clone()?;
         let base = c(RAISED);
-        // Stretched, never cropped (a cropped image draws past its host), and the fade-in
-        // on a plain layer above it (an animated image loses its rounded corners).
+        // Stretched over the tile (see `edge_safe_image`), and the fade-in on a plain layer
+        // above it (an animated image loses its rounded corners).
         Some(
             div()
                 .absolute()
                 .top_0()
                 .left_0()
                 .size_full()
-                .child(img(blur).absolute().top_0().left_0().size_full().rounded(rx(HERO_R)).object_fit(ObjectFit::Fill).opacity(0.55))
+                .child(div().absolute().top_0().left_0().size_full().opacity(0.55).child(edge_safe_image(blur, HERO_R)))
                 .child(
                     div()
                         .absolute()
@@ -322,7 +350,7 @@ impl NoxxApp {
         } else {
             (hw * 0.3, hh * 0.3, art_size * 1.6)
         };
-        let glow = art.as_ref().and_then(|a| self.detail_glow(&url, (hw, hh), centre, a.pair, cx));
+        let glow = art.as_ref().and_then(|a| self.detail_glow(&url, (hw, hh), centre, if crate::theme::is_mono() { crate::theme::accent_pair() } else { a.pair }, cx));
         let backdrop = Self::detail_backdrop(art.as_ref(), id);
         let title_size = if wide {
             (w * 0.05).clamp(34.0, 52.0)
@@ -920,9 +948,10 @@ fn detail_bake(w: u32, h: u32, bgra: Vec<u8>) -> Option<((u32, u32), Option<(u32
         p.0.swap(0, 2);
     }
     let pair = super::glow::cover_pair(&rgba)?;
-    // Blur with a margin and keep the inside, so the borders don't fade to clear.
+    // Blur with a margin and keep the inside, so the borders don't fade to clear; one
+    // texel more all round for `edge_safe_image`.
     let blur = image::imageops::blur(&small, 5.0);
-    let m = 10;
+    let m = 9;
     let inner = image::imageops::crop_imm(&blur, m, m, 48 - 2 * m, 48 - 2 * m).to_image();
     let (bw, bh) = inner.dimensions();
     Some((pair, Some((bw, bh, inner.into_raw()))))
@@ -957,8 +986,8 @@ mod tests {
         let px: Vec<u8> = (0..64u32 * 64).flat_map(|i| [(i % 251) as u8, (i / 64 * 4) as u8, 200, 255]).collect();
         if let Some((_, blur)) = detail_bake(64, 64, px) {
             let (w, h, bytes) = blur.expect("blur");
-            assert_eq!((w, h), (28, 28));
-            assert_eq!(bytes.len(), 28 * 28 * 4);
+            assert_eq!((w, h), (30, 30));
+            assert_eq!(bytes.len(), 30 * 30 * 4);
         }
     }
 }

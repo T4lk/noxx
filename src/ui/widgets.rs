@@ -449,7 +449,7 @@ impl NoxxApp {
         let (rest, hover, press, fg) = match kind {
             Kind::Raised => (c(RAISED), c(HOVER), c(HIGHEST), c(TEXT)),
             Kind::Accent => (c(ACCENT), c(ACCENT_HOVER), c(ACCENT_PRESS), c(ON_ACCENT)),
-            Kind::Danger => (c(DANGER), c(0xF49494), c(0xD96B6B), c(ON_ACCENT)),
+            Kind::Danger => (c(DANGER), crate::theme::blend(DANGER, TEXT, 0.12), crate::theme::blend(DANGER, 0x000000, 0.1), c(ON_ACCENT)),
             Kind::Quiet => (c(PANEL).opacity(0.0), c(HOVER), c(HIGHEST), c(DIM)),
             Kind::OnRaised => (c(HOVER), c(HIGHEST), c(BRIGHT), c(TEXT)),
         };

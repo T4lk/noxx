@@ -352,7 +352,9 @@ impl NoxxApp {
             }
         }
         // Colours: the cover's two (shaded), else a neutral grey (nowplaying.js:499).
-        let (a, b) = match self.glow.pair {
+        // The mono look keeps them grey (the cover's colours would break it).
+        let pair = if crate::theme::is_mono() { Some(crate::theme::accent_pair()) } else { self.glow.pair };
+        let (a, b) = match pair {
             Some((a, b)) => (shade(a, 0.2, light), shade(b, 0.14, light)),
             None => (0xB3B3B3, 0xB3B3B3),
         };

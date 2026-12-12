@@ -30,10 +30,11 @@ pub const CLOVER_4: usize = 19;
 pub const CLOVER_8: usize = 20;
 pub const FLOWER: usize = 21;
 
-/// A readable tint of a cover colour: light on dark themes, deep on light ones.
+/// A readable tint of a cover colour: light on dark themes, deep on light ones. Grey
+/// in the black-and-white look (theme intensity ~0), which has no colour anywhere.
 pub fn tint(hex: u32, light: bool) -> Hsla {
     let (h, s, _) = crate::palette::hex_to_hsl(hex);
-    let s = if s < 8.0 { 0.0 } else { s.clamp(45.0, 80.0) };
+    let s = if s < 8.0 || crate::theme::is_mono() { 0.0 } else { s.clamp(45.0, 80.0) };
     c(crate::palette::hsl_to_hex(h, s, if light { 38.0 } else { 76.0 }))
 }
 
