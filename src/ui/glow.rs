@@ -1249,15 +1249,14 @@ impl NoxxApp {
                 };
                 let Some(piece) = piece else { continue };
                 out.push(
-                    img(piece)
+                    div()
                         .absolute()
                         .left(px(*x))
                         .top(px(*y))
                         .w(px(*w))
                         .h(px(*h))
-                        .rounded(rx(card_radius(ci, cards.len(), rail_card)))
-                        .object_fit(ObjectFit::Fill)
                         .opacity(alpha)
+                        .child(super::widgets::stretched_image(piece, ObjectFit::Fill, rx(card_radius(ci, cards.len(), rail_card))))
                         .into_any_element(),
                 );
             }
@@ -1367,7 +1366,9 @@ impl NoxxApp {
             }
         }
         if let Some(bg) = self.glow.bg.clone().filter(|_| b.bg > 0.0) {
-            out.push(full(img(bg).size_full().object_fit(ObjectFit::Cover).opacity(b.bg).into_any_element()));
+            out.push(full(
+                div().size_full().opacity(b.bg).child(super::widgets::stretched_image(bg, ObjectFit::Cover, gpui_kit::px(0.0))).into_any_element(),
+            ));
         }
         if b.frost {
             let resizing = self.side_resizing();

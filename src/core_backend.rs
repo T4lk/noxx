@@ -381,8 +381,9 @@ impl Backend for CoreBackend {
         Some(crate::prefs_bridge::restore(&prefs, |l| conv.rows(l)))
     }
 
-    fn output_devices(&self) -> Vec<String> {
-        Engine::output_devices()
+    fn output_devices(&self) -> Fut<Vec<String>> {
+        let h = self.core.rt.spawn_blocking(Engine::output_devices);
+        Box::pin(async move { h.await.map_err(|e| anyhow::anyhow!("listing output devices failed: {e}")) })
     }
 
     fn cache_info(&self, clear: bool) -> Fut<crate::prefs_bridge::CacheInfo> {

@@ -6,7 +6,7 @@
 
 use super::ambient::{Orb, OrbState, orb_canvas, orb_pixels, orbs, shade};
 use super::expressive::*;
-use super::widgets::{avatar, cover, empty_state, soft_shadow, tiny};
+use super::widgets::{avatar, cover, empty_state, soft_shadow, stretched_image, tiny};
 use super::{Layout, ListSrc, NoxxApp, Route};
 use crate::app_state::Load;
 use crate::assets::icon;
@@ -20,7 +20,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// How long a story slide stays before the next one.
 const SLIDE_MS: u64 = 7000;
@@ -44,10 +44,8 @@ pub struct WrapUi {
     /// Cover colours and blurs by URL, and the one baking.
     art: HashMap<String, Arc<Art>>,
     pending: Option<String>,
-    /// The drifting glows by host, and when they were drawn.
-    glows: HashMap<&'static str, (Arc<RenderImage>, Instant)>,
-    /// The glows' clock.
-    t0: Option<Instant>,
+    /// The glows by host, and what they were drawn for (canvas, theme, centre).
+    glows: HashMap<&'static str, (Arc<RenderImage>, String)>,
     old: Vec<Arc<RenderImage>>,
 }
 
@@ -217,9 +215,10 @@ impl NoxxApp {
         None
     }
 
-    /// The noxx glow (orbs in the theme's accent pair, nowplaying's look), breathing on its
-    /// own clock and drifting around `centre` (host px, with the art's width). Still with
-    /// motion off or in Performance mode.
+    /// The noxx glow (orbs in the theme's accent pair, nowplaying's look) around `centre`
+    /// (host px, with the art's width). Painted once per (canvas size, theme, centre) and
+    /// reused: re-rasterising and re-uploading it on a clock kept the page drawing while
+    /// idle and churned the image atlas, which made the cards' edges flicker.
     #[allow(clippy::too_many_arguments)]
     fn wrap_glow(
         &mut self,
@@ -228,32 +227,27 @@ impl NoxxApp {
         centre: (f32, f32, f32),
         strength: f32,
         radius: f32,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let p = &self.state.read(cx).prefs;
         let light = super::glow::is_light(p, self.glow.auto);
-        let live = motion::ui_motion() && !p.perf_mode;
         let (hw, hh) = host;
         if hw < 1.0 || hh < 1.0 {
             return None;
         }
-        let now = Instant::now();
-        let t = if live { now.duration_since(*self.wrap.t0.get_or_insert(now)).as_secs_f32() } else { 1.0 };
-        let every = motion::frame().max(Duration::from_millis(33));
-        let due = match self.wrap.glows.get(key) {
-            None => true,
-            Some((_, at)) => live && now.duration_since(*at) >= every,
-        };
         let (w, h) = orb_canvas(hw, hh);
-        if due {
-            let (sx, sy) = (w as f32 / hw, h as f32 / hh);
+        let (sx, sy) = (w as f32 / hw, h as f32 / hh);
+        // Whole canvas px, so a sub-pixel change of the host does not repaint it.
+        let (cx0, cy0, base) = ((centre.0 * sx).round() + 1.0, (centre.1 * sy).round() + 1.0, (centre.2 * sx).round());
+        let pair = accent_pair();
+        let want = format!("{w}x{h}|{light}|{cx0}|{cy0}|{base}|{strength}|{:06x}{:06x}", pair.0, pair.1);
+        if self.wrap.glows.get(key).is_none_or(|(_, k)| *k != want) {
+            let t = 1.0f32;
             let st = OrbState { energy: 0.55 + 0.25 * (t * 1.1).sin() * strength, mid: 0.5 + 0.25 * (t * 0.8 + 1.7).sin() * strength, t };
-            let pair = accent_pair();
             let (a, b) = (shade(pair.0, 0.2, light), shade(pair.1, 0.14, light));
-            let (cx0, cy0, base) = (centre.0 * sx + 1.0, centre.1 * sy + 1.0, centre.2 * sx);
             let mut o: Vec<Orb> = orbs(&st, 0.8, (cx0, cy0, base), a, b).to_vec();
-            // A third, faint orb wandering the other way.
+            // A third, faint orb off the other way.
             o.push(Orb {
                 x: cx0 - (t * 0.27).cos() * base * 0.9,
                 y: cy0 - base * 0.35 + (t * 0.41).sin() * base * 0.3,
@@ -261,22 +255,16 @@ impl NoxxApp {
                 alpha: 0.35,
                 rgb: b,
             });
-            // No clear border (`orb_pad`): the canvas is ~48 texels across a card hundreds
-            // of px wide, so a one-texel fade became a 10-20 px dark band along the card's
-            // edges. The card clips the glow anyway.
-            if let Some(img) = super::glow::render_image(orb_pixels(w + 2, h + 2, &o)) {
-                if let Some((old, _)) = self.wrap.glows.insert(key, (img, now)) {
-                    self.wrap.old.push(old);
-                }
+            // No clear border (`orb_pad`): `stretched_image` lays the outer texel outside.
+            if let Some(img) = super::glow::render_image(orb_pixels(w + 2, h + 2, &o))
+                && let Some((old, _)) = self.wrap.glows.insert(key, (img, want))
+            {
+                self.wrap.old.push(old);
             }
         }
         let img_ = self.wrap.glows.get(key)?.0.clone();
-        if live {
-            motion::request_tick_in(every, window, cx);
-        }
-        // Exactly over the host (its corners round with the host's). Pinned to the host's edges rather
-        // than sized from `host`, which is last frame's size: while the side bar or the
-        // window resizes it lagged, and its corners and edge showed inside the card.
+        // Pinned to the host's edges rather than sized from `host`, which is last frame's
+        // size: while the side bar or the window resizes it lagged.
         Some(
             div()
                 .absolute()
@@ -284,7 +272,8 @@ impl NoxxApp {
                 .left_0()
                 .right_0()
                 .bottom_0()
-                .child(img(img_).size_full().object_fit(ObjectFit::Fill).opacity(if light { 0.7 } else { 0.9 }).rounded(rx(radius)))
+                .opacity(if light { 0.7 } else { 0.9 })
+                .child(stretched_image(img_, ObjectFit::Fill, rx(radius)))
                 .into_any_element(),
         )
     }
@@ -294,9 +283,8 @@ impl NoxxApp {
     fn wrap_backdrop(art: Option<&Arc<Art>>, alpha: f32, base: Hsla, id: (&'static str, u64), radius: f32) -> Option<AnyElement> {
         let art = art?;
         let blur = if is_mono() { art.grey.clone() } else { art.blur.clone() }?;
-        // The image is stretched (a cropped one is drawn past the host, its corners outside
-        // it) and the fade runs on a plain layer above it: an animated image loses its
-        // rounded corners.
+        // The image is stretched (see `stretched_image`) and the fade runs on a plain layer
+        // above it: an animated image loses its rounded corners.
         Some(
             div()
                 .absolute()
@@ -304,7 +292,7 @@ impl NoxxApp {
                 .left_0()
                 .right_0()
                 .bottom_0()
-                .child(img(blur).absolute().top_0().left_0().size_full().rounded(rx(radius)).object_fit(ObjectFit::Fill).opacity(alpha))
+                .child(div().absolute().top_0().left_0().size_full().opacity(alpha).child(stretched_image(blur, ObjectFit::Fill, rx(radius))))
                 .child(
                     div()
                         .absolute()

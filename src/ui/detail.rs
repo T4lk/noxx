@@ -8,7 +8,7 @@ use super::expressive::*;
 use super::home::{card_w, per_row};
 use super::library::head_h;
 use super::tracks::RowOpts;
-use super::widgets::{avatar, cover, empty_state, soft_shadow};
+use super::widgets::{avatar, cover, empty_state, soft_shadow, stretched_image};
 use super::{ArtCat, Cmd, Item, Layout, ListSrc, NoxxApp};
 use crate::app_state::{Load, PageKey};
 use crate::assets::icon;
@@ -106,33 +106,6 @@ fn probe_refresh(cell: &super::BoundsCell) -> impl IntoElement {
             }
         },
         |_, _, _, _| {},
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
-}
-
-/// `image` stretched over its host with the host's corners (`r`), its outermost texel
-/// all round left outside the host. GPUI packs images into an atlas with no gaps and
-/// samples them linearly, so a small picture stretched 10-30× picked up whatever sat
-/// next to it in the atlas along its edges: a band 10-20 px wide down the tile's sides
-/// that changed (flickered) whenever the atlas around it changed. The image's own edge
-/// texel is what gets blended in now. The image should be ≥ 3×3, a margin included.
-fn edge_safe_image(image: Arc<RenderImage>, r: f32) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |b, _, window, _| {
-            let s = image.size(0);
-            let (tw, th) = (s.width.0 as f32 - 2.0, s.height.0 as f32 - 2.0);
-            if tw < 1.0 || th < 1.0 {
-                return;
-            }
-            // One texel in host px.
-            let (ex, ey) = (b.size.width / tw, b.size.height / th);
-            let outer = Bounds::new(point(b.origin.x - ex, b.origin.y - ey), size(b.size.width + ex * 2.0, b.size.height + ey * 2.0));
-            let _ = window.paint_image(b, outer, Corners::all(rx(r)), image.clone(), 0, false);
-        },
     )
     .absolute()
     .top_0()
@@ -285,7 +258,7 @@ impl NoxxApp {
                 .left_0()
                 .size_full()
                 .opacity(if light { 0.65 } else { 0.85 })
-                .child(edge_safe_image(img_, HERO_R))
+                .child(stretched_image(img_, ObjectFit::Fill, rx(HERO_R)))
                 .into_any_element(),
         )
     }
@@ -294,7 +267,7 @@ impl NoxxApp {
     fn detail_backdrop(art: Option<&Arc<HeroArt>>, id: u64) -> Option<AnyElement> {
         let blur = art?.blur.clone()?;
         let base = c(RAISED);
-        // Stretched over the tile (see `edge_safe_image`), and the fade-in on a plain layer
+        // Stretched over the tile (see `stretched_image`), and the fade-in on a plain layer
         // above it (an animated image loses its rounded corners).
         Some(
             div()
@@ -302,7 +275,7 @@ impl NoxxApp {
                 .top_0()
                 .left_0()
                 .size_full()
-                .child(div().absolute().top_0().left_0().size_full().opacity(0.55).child(edge_safe_image(blur, HERO_R)))
+                .child(div().absolute().top_0().left_0().size_full().opacity(0.55).child(stretched_image(blur, ObjectFit::Fill, rx(HERO_R))))
                 .child(
                     div()
                         .absolute()
@@ -949,7 +922,7 @@ fn detail_bake(w: u32, h: u32, bgra: Vec<u8>) -> Option<((u32, u32), Option<(u32
     }
     let pair = super::glow::cover_pair(&rgba)?;
     // Blur with a margin and keep the inside, so the borders don't fade to clear; one
-    // texel more all round for `edge_safe_image`.
+    // texel more all round for `stretched_image`.
     let blur = image::imageops::blur(&small, 5.0);
     let m = 9;
     let inner = image::imageops::crop_imm(&blur, m, m, 48 - 2 * m, 48 - 2 * m).to_image();
@@ -979,6 +952,20 @@ mod tests {
     fn parts_join_without_repeats() {
         let p = ["Playlist", "12 songs", "", "12 songs", "51 min"].map(String::from);
         assert_eq!(join_parts(p), "Playlist · 12 songs · 51 min");
+    }
+
+    #[test]
+    fn stretched_images_keep_their_edge_texel_outside() {
+        use super::super::widgets::edge_safe_bounds;
+        use gpui_kit::ObjectFit;
+        // 30 texels over 280 px: 10 px a texel, the outer one laid 10 px outside.
+        let (x, y, w, h) = edge_safe_bounds((30.0, 30.0), (280.0, 280.0), ObjectFit::Fill);
+        assert!((x + 10.0).abs() < 1e-3 && (y + 10.0).abs() < 1e-3);
+        assert!((w - 300.0).abs() < 1e-3 && (h - 300.0).abs() < 1e-3);
+        // Cover: the wider axis decides, centred.
+        let (x, y, w, h) = edge_safe_bounds((12.0, 12.0), (200.0, 100.0), ObjectFit::Cover);
+        assert!((w - 240.0).abs() < 1e-3 && (h - 240.0).abs() < 1e-3);
+        assert!((x + 20.0).abs() < 1e-3 && (y + 70.0).abs() < 1e-3);
     }
 
     #[test]

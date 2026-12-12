@@ -318,7 +318,7 @@ impl NoxxApp {
                 .cursor_pointer()
                 .child(cover(t.artwork.as_deref(), size, 28.0 * s))
                 .children(blurred.map(|b| {
-                    img(b).absolute().top_0().left_0().size_full().rounded(rx(28.0 * s)).object_fit(ObjectFit::Cover).opacity(blur)
+                    div().absolute().top_0().left_0().size_full().opacity(blur).child(super::widgets::stretched_image(b, ObjectFit::Cover, rx(28.0 * s)))
                 }))
                 // The round play button on the focused card's hover (discover.css .dc-play):
                 // opacity 0 → 1 and scale .85 → 1.
@@ -410,7 +410,8 @@ impl NoxxApp {
                 .left_0()
                 .right_0()
                 .bottom_0()
-                .child(img(amb).size_full().rounded(rx(TILE_R)).object_fit(ObjectFit::Fill).opacity(0.35))
+                .opacity(0.35)
+                .child(super::widgets::stretched_image(amb, ObjectFit::Fill, rx(TILE_R)))
         });
         let ambient = self.wave_ambient(amb_src.as_deref(), window, cx).filter(|_| ambient_on).map(|amb| {
             div()
@@ -419,7 +420,7 @@ impl NoxxApp {
                 .left_0()
                 .right_0()
                 .bottom_0()
-                .child(img(amb).size_full().rounded(rx(TILE_R)).object_fit(ObjectFit::Fill))
+                .child(super::widgets::stretched_image(amb, ObjectFit::Fill, rx(TILE_R)))
                 .with_animation(("wave-amb", seq), motion::anim(motion::FADE_MS + 40), |d, t| d.opacity(0.35 * t))
         });
         let badge = if lay.compact {

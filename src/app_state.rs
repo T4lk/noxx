@@ -138,9 +138,10 @@ pub trait Backend: 'static {
     fn restore_player(&self) -> Option<crate::prefs_bridge::SavedPlayer> {
         None
     }
-    /// Output device names for the device picker.
-    fn output_devices(&self) -> Vec<String> {
-        Vec::new()
+    /// Output device names for the device picker. Listing them can take a while
+    /// (ALSA probes every card, Android asks the AudioManager), so it runs off the UI thread.
+    fn output_devices(&self) -> Fut<Vec<String>> {
+        Box::pin(async { Ok(Vec::new()) })
     }
     /// Song cache numbers; `clear` empties the caches first.
     fn cache_info(&self, _clear: bool) -> Fut<crate::prefs_bridge::CacheInfo> {

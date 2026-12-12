@@ -1346,7 +1346,12 @@ impl AppState {
     /// Reads cache sizes, yt-dlp status and the output devices (Settings opened).
     pub fn refresh_sys(&mut self, cx: &mut gpui_kit::Context<Self>) {
         self.sys.loaded = true;
-        self.sys.devices = self.backend().output_devices();
+        let f = self.backend().output_devices();
+        self.sys_task(f, cx, |s, r, _| {
+            if let Ok(d) = r {
+                s.sys.devices = d;
+            }
+        });
         self.load_cache_info(false, cx);
         let f = self.backend().ytdlp(false);
         self.sys_task(f, cx, |s, r, _| {

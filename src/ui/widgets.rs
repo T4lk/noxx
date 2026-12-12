@@ -998,3 +998,61 @@ impl Render for DragGhost {
             )
     }
 }
+
+/// A small baked picture (a blurred cover, a glow canvas, a banner) stretched over its
+/// host (`Fill`) or covering it (`Cover`, centred), corners rounded `radius` with the
+/// host's. Use this rather than `img(..).object_fit(..)` for anything shown much bigger
+/// than its texels.
+///
+/// GPUI packs images into a shared atlas with no gap between them and samples them
+/// linearly, so a picture upscaled 10-30× blends its outer half-texel with whatever
+/// sits next to it in the atlas: a band 5-20 px wide along the host's edges, which
+/// flickers whenever the atlas around it changes (another image uploaded or dropped).
+/// Here the picture's outermost texel all round is laid outside the host, so the
+/// filtering only ever reaches the picture's own pixels. It costs one texel of
+/// picture at each edge, invisible on a blur.
+pub fn stretched_image(image: std::sync::Arc<RenderImage>, fit: ObjectFit, radius: Pixels) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |b, _, window, _| {
+            let s = image.size(0);
+            let (tw, th) = (s.width.0 as f32, s.height.0 as f32);
+            let (bw, bh) = (f32::from(b.size.width), f32::from(b.size.height));
+            if bw <= 0.0 || bh <= 0.0 || tw < 1.0 || th < 1.0 {
+                return;
+            }
+            let outer = edge_safe_bounds((tw, th), (bw, bh), fit);
+            let outer = Bounds::new(
+                point(b.origin.x + gpui_kit::px(outer.0), b.origin.y + gpui_kit::px(outer.1)),
+                size(gpui_kit::px(outer.2), gpui_kit::px(outer.3)),
+            );
+            let _ = window.paint_image(b, outer, Corners::all(radius), image.clone(), 0, false);
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// Where [`stretched_image`] lays a `tw`×`th` texel picture for a `bw`×`bh` host
+/// (x, y, w, h relative to the host): the inner `(tw−2)×(th−2)` texels fitted per
+/// `fit`, plus one texel all round outside. Pictures under 3 texels are just fitted.
+pub fn edge_safe_bounds((tw, th): (f32, f32), (bw, bh): (f32, f32), fit: ObjectFit) -> (f32, f32, f32, f32) {
+    let m = if tw >= 3.0 && th >= 3.0 { 1.0 } else { 0.0 };
+    let (iw, ih) = (tw - 2.0 * m, th - 2.0 * m);
+    // Host px per texel.
+    let (sx, sy) = match fit {
+        ObjectFit::Cover => {
+            let k = (bw / iw).max(bh / ih);
+            (k, k)
+        }
+        ObjectFit::Contain | ObjectFit::ScaleDown => {
+            let k = (bw / iw).min(bh / ih);
+            (k, k)
+        }
+        _ => (bw / iw, bh / ih),
+    };
+    let (w, h) = (tw * sx, th * sy);
+    ((bw - w) / 2.0, (bh - h) / 2.0, w, h)
+}

@@ -97,7 +97,7 @@ impl NoxxApp {
                 .top_0()
                 .left_0()
                 .size_full()
-                .child(img(b).size_full().object_fit(ObjectFit::Cover).opacity(0.35))
+                .child(div().absolute().top_0().left_0().size_full().opacity(0.35).child(super::widgets::stretched_image(b, ObjectFit::Cover, gpui_kit::px(0.0))))
                 .child(div().absolute().top_0().left_0().size_full().bg(linear_gradient(
                     180.0,
                     linear_color_stop(c(PANEL).opacity(0.2), 0.0),
@@ -551,7 +551,7 @@ impl NoxxApp {
                 .top_0()
                 .left_0()
                 .size_full()
-                .child(img(b).size_full().object_fit(ObjectFit::Cover).opacity(0.35))
+                .child(div().absolute().top_0().left_0().size_full().opacity(0.35).child(super::widgets::stretched_image(b, ObjectFit::Cover, gpui_kit::px(0.0))))
                 .child(div().absolute().top_0().left_0().size_full().bg(linear_gradient(
                     180.0,
                     linear_color_stop(c(PANEL).opacity(0.2), 0.0),

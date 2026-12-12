@@ -42,8 +42,14 @@ fn android_main(app: android_activity::AndroidApp) {
     // Android may keep the process and start the next activity's `android_main` on a new
     // thread. GPUI's platform (set once per process) still holds the old thread's looper, so
     // building the App again panics with "must construct App on main thread". End the process
-    // so the next launch starts clean.
-    std::process::exit(0);
+    // so the next launch starts clean. `_exit`, not `exit`: running atexit handlers and
+    // static destructors while the audio and network threads still run crashed the
+    // process on its way out (a native fatal signal, a tombstone and a crash dialog).
+    unsafe extern "C" {
+        fn _exit(status: i32) -> !;
+    }
+    // SAFETY: ends the process at once; nothing after this runs.
+    unsafe { _exit(0) }
 }
 
 /// The system bars' insets. From API 35 the app draws edge to edge, and gpui-mobile takes its

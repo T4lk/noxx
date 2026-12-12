@@ -402,7 +402,7 @@ impl NoxxApp {
                 .top_0()
                 .left_0()
                 .size_full()
-                .child(img(b).size_full().object_fit(ObjectFit::Fill).opacity(alpha).rounded(rx(CARD_R)))
+                .child(div().absolute().top_0().left_0().size_full().opacity(alpha).child(super::widgets::stretched_image(b, ObjectFit::Fill, rx(CARD_R))))
                 .child(
                     div()
                         .absolute()
