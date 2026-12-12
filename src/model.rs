@@ -249,8 +249,11 @@ pub struct HomeFeed {
     pub mixes_pending: bool,
     /// The first mixes are being made right now (the card shows progress, no button).
     pub mixes_building: bool,
-    /// SoundCloud's own mixes for the signed-in account ("From SoundCloud").
+    /// SoundCloud's own mixes for the signed-in account: Daily Drops, Weekly Wave and
+    /// Your Mix 1-10, shown in "Made for you" next to noxx's daily mixes.
     pub sc_mixes: Vec<PlaylistCard>,
+    /// SoundCloud's artist stations ("SoundCloud stations").
+    pub sc_stations: Vec<PlaylistCard>,
     /// "Trending in your genres" / "Trending now".
     pub trending_title: String,
 }

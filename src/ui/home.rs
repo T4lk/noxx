@@ -725,13 +725,22 @@ impl NoxxApp {
         let mw = if lay.compact { peek_w(cw, 2.3, 12.0) } else { ROW_CARD };
         let gap = |g: f32| if lay.compact { 12.0 } else { g };
         for (title, id, kinds, glyph, shapes) in groups {
-            let cards: Vec<AnyElement> = home
+            let mut cards: Vec<AnyElement> = home
                 .made_for_you
                 .iter()
                 .filter(|m| kinds.contains(&m.kind))
                 .take(12)
                 .map(|m| self.mix_card(m, mw, cx))
                 .collect();
+            if id == "mixes-daily" {
+                // SoundCloud's own: Daily Drops and Weekly Wave lead, its Your Mixes follow noxx's.
+                let (featured, rest): (Vec<&PlaylistCard>, Vec<&PlaylistCard>) =
+                    home.sc_mixes.iter().partition(|p| p.id.contains(":new-for-you:") || p.id.contains(":weekly:"));
+                let mut lead: Vec<AnyElement> = featured.into_iter().map(|p| self.playlist_card(p, mw, cx)).collect();
+                lead.append(&mut cards);
+                lead.extend(rest.into_iter().map(|p| self.playlist_card(p, mw, cx)));
+                cards = lead;
+            }
             if !cards.is_empty() {
                 let k = out.len().min(6);
                 let body = self.shelf(lay, id, rise(id, k + 1, cards), gap(16.0));
@@ -739,11 +748,11 @@ impl NoxxApp {
             }
         }
 
-        if !home.sc_mixes.is_empty() {
-            let cards: Vec<AnyElement> = home.sc_mixes.iter().take(12).map(|p| self.playlist_card(p, mw, cx)).collect();
+        if !home.sc_stations.is_empty() {
+            let cards: Vec<AnyElement> = home.sc_stations.iter().take(12).map(|p| self.playlist_card(p, mw, cx)).collect();
             let k = out.len().min(6);
             let body = self.shelf(lay, "sc-mixes-row", rise("sc-mixes-row", k + 1, cards), gap(16.0));
-            out.push(self.home_section("sc-mixes-row", k, IconName::Cloud, (COOKIE_9, SUNNY), "From SoundCloud", None, body));
+            out.push(self.home_section("sc-mixes-row", k, IconName::Radio, (COOKIE_9, SUNNY), "SoundCloud stations", None, body));
         }
 
         if !home.artists.is_empty() {

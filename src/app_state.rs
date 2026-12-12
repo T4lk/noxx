@@ -229,6 +229,8 @@ pub enum AppEvent {
     Toast(String, ToastKind),
     PrefsChanged,
     TrackChanged,
+    /// Go to Settings (the tray popup's Settings).
+    OpenSettings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

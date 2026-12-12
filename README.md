@@ -56,13 +56,13 @@ Everything is on the [latest release](https://github.com/T4lk/noxx/releases/late
 
 **Windows** (10 or 11)
 
-- **Installer:** `noxx_0.4.0_x64-setup.exe` installs noxx and adds Start menu and desktop shortcuts.
-- **Portable:** `noxx_0.4.0_x64-portable.zip` needs no install. Unzip it anywhere (even a USB stick) and run `noxx.exe`. Your library, login and settings stay in the `data` folder next to it. To use the normal `%APPDATA%` location instead, delete the `portable` file.
+- **Installer:** `noxx_0.4.1_x64-setup.exe` installs noxx and adds Start menu and desktop shortcuts.
+- **Portable:** `noxx_0.4.1_x64-portable.zip` needs no install. Unzip it anywhere (even a USB stick) and run `noxx.exe`. Your library, login and settings stay in the `data` folder next to it. To use the normal `%APPDATA%` location instead, delete the `portable` file.
 
 **Linux**
 
-- **AppImage:** `noxx_0.4.0_amd64.AppImage` runs on most distros. Make it executable (`chmod +x`) and run it.
-- **Debian / Ubuntu:** `sudo apt install ./noxx_0.4.0_amd64.deb`.
+- **AppImage:** `noxx_0.4.1_amd64.AppImage` runs on most distros. Make it executable (`chmod +x`) and run it.
+- **Debian / Ubuntu:** `sudo apt install ./noxx_0.4.1_amd64.deb`.
 
 **Android:** no native build. The last Android app is on the archived [`tauri-final`](https://github.com/T4lk/noxx/releases/tag/tauri-final) release.
 
@@ -99,6 +99,6 @@ scripts/package-linux.sh                           # Linux: AppImage + .deb into
 
 ## License
 
-[PolyForm Noncommercial 1.0.0](LICENSE): you can use, change and share noxx for personal and other non-commercial purposes. Commercial use needs permission.
+[GNU GPL v3.0](LICENSE): you can use, change and share noxx, including commercially, as long as anything you distribute that is based on it is released under the GPL v3 too, with its source.
 
-Parts that come from riff stay MIT, and bundled fonts keep their own licenses; see [NOTICE](NOTICE). Versions up to 0.1.18 were released under MIT.
+Bundled fonts keep their own licenses; see [NOTICE](NOTICE). Versions up to 0.1.18 were released under MIT, and later versions up to the switch to GPL v3 under PolyForm Noncommercial 1.0.0.
