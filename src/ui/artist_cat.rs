@@ -73,7 +73,7 @@ impl NoxxApp {
         };
         let mut actions: Vec<AnyElement> = Vec::new();
         if let Some(src) = tracks_src.clone() {
-            actions = self.play_buttons("ac", src, cx);
+            actions = self.play_buttons("ac", src, lay.compact, cx);
             if cat == ArtCat::Tracks && a.tracks_failed && a.tracks_next.is_some() {
                 let aid = id.to_string();
                 actions.push(
@@ -96,7 +96,7 @@ impl NoxxApp {
         let head = div()
             .flex_none()
             .px(px(lay.pad()))
-            .pt(px(if compact { 8.0 } else { 24.0 }))
+            .pt(px(if compact { 16.0 } else { 24.0 }))
             .pb(px(12.0))
             .flex()
             .flex_wrap()

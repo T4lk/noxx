@@ -365,7 +365,7 @@ impl NoxxApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .pl(px(8.0))
+                    .px(px(8.0))
                     .pb(px(4.0))
                     .child(div().text_size(tx(18.0)).text_color(c(TEXT)).child("Recent searches"))
                     .child(clear),

@@ -18,11 +18,50 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 /// Grid cards' corners.
 const CARD_R: f32 = 20.0;
 /// Header pills' height.
 const PILL_H: f32 = 42.0;
+/// Header buttons' height: [`PILL_H`], or a bigger tap target on a phone.
+pub(super) fn head_h(compact: bool) -> f32 {
+    if compact { 48.0 } else { PILL_H }
+}
+thread_local! {
+    /// Phone tab chip rows (Library, Settings): each one's scroll and the chip it last opened on.
+    static CHIP_ROWS: RefCell<HashMap<&'static str, (ScrollHandle, usize)>> = RefCell::new(HashMap::new());
+}
+
+/// One line of phone chips that scrolls sideways out to the screen edges (like the
+/// home shelves). `open`: the open chip and how many there are; when it changes the
+/// row scrolls to it. These rows overflow by a chip or two, so a chip in the back half
+/// scrolls to the end, else to the start.
+pub(super) fn hscroll(id: &'static str, row: AnyElement, open: Option<(usize, usize)>) -> AnyElement {
+    let handle = open.map(|(ix, n)| {
+        CHIP_ROWS.with(|m| {
+            let mut m = m.borrow_mut();
+            let (h, last) = m.entry(id).or_insert_with(|| (ScrollHandle::new(), usize::MAX));
+            if *last != ix {
+                *last = ix;
+                let x = if 2 * ix >= n { -1.0e4 } else { 0.0 };
+                h.set_offset(point(gpui_kit::px(x), gpui_kit::px(0.0)));
+            }
+            h.clone()
+        })
+    });
+    div()
+        .id(id)
+        .mx(px(-COMPACT_PAD))
+        .flex()
+        .overflow_x_scroll()
+        .restrict_scroll_to_axis()
+        .when_some(handle, |d, h| d.track_scroll(&h))
+        .child(div().flex().flex_none().px(px(COMPACT_PAD)).child(row))
+        .into_any_element()
+}
+
 /// Rows that get an entrance (longer lists just appear).
 const ENTER_MAX: usize = 24;
 
@@ -114,7 +153,8 @@ impl NoxxApp {
         }
         let show_local = self.state.read(cx).prefs.show_local;
         let mut opts = vec![
-            (LibTab::Likes, "Songs".to_string()),
+            // The phone's chip names the page it opens.
+            (LibTab::Likes, if compact { "Likes" } else { "Songs" }.to_string()),
             (LibTab::Playlists, "Playlists".to_string()),
             (LibTab::History, "History".to_string()),
         ];
@@ -125,13 +165,10 @@ impl NoxxApp {
             opts.push((LibTab::Downloads, "Downloads".to_string()));
         }
         let chips = self.chips("lib-tab", &opts, tab, |this, t, cx| this.go(Route::Library(t), cx), !compact, cx);
-        Some(if compact { Self::hscroll("lib-tabs", chips) } else { chips })
+        let open = opts.iter().position(|o| o.0 == tab).map(|i| (i, opts.len()));
+        Some(if compact { hscroll("lib-tabs", chips, open) } else { chips })
     }
 
-    /// One line that scrolls sideways (phone chip rows).
-    fn hscroll(id: &'static str, row: AnyElement) -> AnyElement {
-        div().id(id).w_full().overflow_x_scroll().child(div().flex().child(row)).into_any_element()
-    }
 
     /// [`Self::page`] with the layout's padding (narrower on a phone).
     pub(super) fn lay_page(&mut self, lay: Layout, id: &'static str, children: Vec<AnyElement>) -> AnyElement {
@@ -210,7 +247,7 @@ impl NoxxApp {
         div()
             .flex_none()
             .px(px(lay.pad()))
-            .pt(px(if lay.compact { 8.0 } else { 20.0 }))
+            .pt(px(if lay.compact { 16.0 } else { 20.0 }))
             .pb(px(12.0))
             .child(self.lib_head(tab, title, tabs, sub, actions, lay.compact))
             .into_any_element()
@@ -228,15 +265,16 @@ impl NoxxApp {
             .child(icon(glyph, 18.0, c(TEXT)))
     }
 
-    /// Play (filled) + Shuffle (tonal) pills for a list.
-    pub fn play_buttons(&mut self, key: &str, src: ListSrc, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// Play (filled) + Shuffle (tonal) pills for a list ([`head_h`] tall).
+    pub fn play_buttons(&mut self, key: &str, src: ListSrc, compact: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let s1 = src.clone();
         let s2 = src;
+        let h = head_h(compact);
         vec![
-            self.pill(&format!("{key}-play"), Some(IconName::Play), "Play", true, PILL_H, cx)
+            self.pill(&format!("{key}-play"), Some(IconName::Play), "Play", true, h, cx)
                 .on_click(cx.listener(move |this, _, _, cx| this.play_all(&s1, false, cx)))
                 .into_any_element(),
-            self.pill(&format!("{key}-shuffle"), Some(IconName::Shuffle), "Shuffle", false, PILL_H, cx)
+            self.pill(&format!("{key}-shuffle"), Some(IconName::Shuffle), "Shuffle", false, h, cx)
                 .on_click(cx.listener(move |this, _, _, cx| this.play_all(&s2, true, cx)))
                 .into_any_element(),
         ]
@@ -442,10 +480,10 @@ impl NoxxApp {
             sub.push_str(" · syncing…");
         }
         let tabs = self.lib_tabs(LibTab::Likes, lay.compact, cx);
-        let mut actions = self.play_buttons("likes", ListSrc::Likes, cx);
+        let mut actions = self.play_buttons("likes", ListSrc::Likes, lay.compact, cx);
         if sc || sp {
             actions.push(
-                self.lib_round("likes-sync", IconName::RefreshCw, PILL_H, cx)
+                self.lib_round("likes-sync", IconName::RefreshCw, head_h(lay.compact), cx)
                     .tooltip(super::widgets::tip("Sync likes now"))
                     .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.sync_all_likes(cx))))
                     .into_any_element(),
@@ -453,7 +491,7 @@ impl NoxxApp {
         }
         let chips = (sources.len() >= 2 || (sources.len() == 1 && filter != LikesFilter::All))
             .then(|| self.likes_chips(&counts, filter, !lay.compact, cx))
-            .map(|row| if lay.compact { Self::hscroll("likes-src-row", row) } else { row });
+            .map(|row| if lay.compact { hscroll("likes-src-row", row, None) } else { row });
         let head = self.list_head(lay, LibTab::Likes, self.lib_title(LibTab::Likes), tabs, sub, actions);
         let body = if n == 0 && any && !query.is_empty() {
             empty_state(IconName::Search, "No likes match", Some(format!("Nothing in your likes matches \u{201c}{query}\u{201d}.").into()))
@@ -606,9 +644,9 @@ impl NoxxApp {
             .map(|l| (l.history.len(), l.history.iter().map(|t| t.duration_ms).sum::<u64>()))
             .unwrap_or((0, 0));
         let tabs = self.lib_tabs(LibTab::History, lay.compact, cx);
-        let mut actions = self.play_buttons("hist", ListSrc::History, cx);
+        let mut actions = self.play_buttons("hist", ListSrc::History, lay.compact, cx);
         let wrapped = if lay.compact {
-            self.lib_round("hist-wrapped", IconName::Sparkles, PILL_H, cx)
+            self.lib_round("hist-wrapped", IconName::Sparkles, head_h(true), cx)
         } else {
             self.pill("hist-wrapped", Some(IconName::Sparkles), "Wrapped", false, PILL_H, cx)
         };
@@ -618,7 +656,7 @@ impl NoxxApp {
                 .into_any_element(),
         );
         actions.push(
-            self.lib_round("hist-clear", IconName::Trash, PILL_H, cx)
+            self.lib_round("hist-clear", IconName::Trash, head_h(lay.compact), cx)
                 .tooltip(super::widgets::tip("Clear history"))
                 .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.clear_history(cx))))
                 .into_any_element(),
@@ -656,9 +694,9 @@ impl NoxxApp {
             .unwrap_or((0, 0));
         let folder = self.state.read(cx).prefs.music_folder.clone();
         let tabs = self.lib_tabs(LibTab::Files, lay.compact, cx);
-        let mut actions = self.play_buttons("files", ListSrc::Files, cx);
+        let mut actions = self.play_buttons("files", ListSrc::Files, lay.compact, cx);
         let folder_btn = if lay.compact {
-            self.lib_round("files-folder", IconName::FolderOpen, PILL_H, cx)
+            self.lib_round("files-folder", IconName::FolderOpen, head_h(true), cx)
         } else {
             self.pill("files-folder", Some(IconName::FolderOpen), "Music folder", false, PILL_H, cx)
         };
@@ -710,10 +748,10 @@ impl NoxxApp {
         let w = if lay.compact { card_w(cw, 2, gap) } else { card_w(cw, per_row(cw, 168.0, gap), gap).min(240.0) };
         let tabs = self.lib_tabs(LibTab::Playlists, lay.compact, cx);
         let new_btn = self
-            .pill("pl-new", Some(IconName::Plus), "New playlist", true, PILL_H, cx)
+            .pill("pl-new", Some(IconName::Plus), "New playlist", true, head_h(lay.compact), cx)
             .on_click(cx.listener(|this, _, w, cx| this.run(super::Cmd::NewPlaylist(None), w, cx)));
         let import_btn = self
-            .pill("pl-import", Some(IconName::Import), "Import", false, PILL_H, cx)
+            .pill("pl-import", Some(IconName::Import), "Import", false, head_h(lay.compact), cx)
             .on_click(cx.listener(|this, _, w, cx| this.run(super::Cmd::ImportPlaylist, w, cx)));
         let total = 1 + lib.local_playlists.len() + lib.playlists.len();
         let head = self.lib_head(
@@ -772,7 +810,7 @@ impl NoxxApp {
             .count();
         let folder = self.state.read(cx).prefs.download_folder.clone();
         let folder_btn = if lay.compact {
-            self.lib_round("dl-folder", IconName::FolderOpen, PILL_H, cx)
+            self.lib_round("dl-folder", IconName::FolderOpen, head_h(true), cx)
         } else {
             self.pill("dl-folder", Some(IconName::FolderOpen), "Download folder", false, PILL_H, cx)
         };

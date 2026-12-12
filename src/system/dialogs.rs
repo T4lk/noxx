@@ -21,6 +21,29 @@ type Parent<'a> = Option<&'a (dyn ParentWindow + 'a)>;
 pub trait ParentWindow: HasWindowHandle + HasDisplayHandle {}
 impl<T: HasWindowHandle + HasDisplayHandle + ?Sized> ParentWindow for T {}
 
+/// The platform's in-app sign-in page (Android: a WebView over the app, see
+/// `noxx_core::platform`), run on a thread of its own and awaited from the UI. `None` where
+/// there is none (the desktop), so callers fall back to their pasted-value flow.
+pub fn web_login(
+    url: &'static str,
+    cookie_url: &'static str,
+    cookie: &'static str,
+) -> Option<impl Future<Output = Result<noxx_core::platform::WebLogin, String>> + 'static> {
+    if !noxx_core::platform::has_web_login() {
+        return None;
+    }
+    let (tx, rx) = futures::channel::oneshot::channel();
+    std::thread::Builder::new()
+        .name("noxx-web-login".into())
+        .spawn(move || {
+            let req = noxx_core::platform::WebLoginRequest { url, cookie_url, cookie };
+            let r = noxx_core::platform::web_login(&req).unwrap_or_else(|| Err("No sign-in page on this device.".into()));
+            let _ = tx.send(r);
+        })
+        .ok()?;
+    Some(async move { rx.await.unwrap_or_else(|_| Err("The sign-in page closed unexpectedly.".into())) })
+}
+
 #[cfg(not(target_os = "android"))]
 pub use desktop::*;
 #[cfg(target_os = "android")]
@@ -108,8 +131,9 @@ mod desktop {
     }
 }
 
-/// Android: no system pickers or launchers wired yet (they go through Intents); pickers come
-/// back empty, as if cancelled, and the openers say why they did nothing.
+/// Android: no system pickers or file launchers wired yet (they go through Intents); pickers
+/// come back empty, as if cancelled, and the file openers say why they did nothing. Links
+/// open in the browser.
 #[cfg(target_os = "android")]
 mod android {
     use super::*;
@@ -139,8 +163,9 @@ mod android {
     ) -> impl Future<Output = Option<PathBuf>> + 'static {
         async { None }
     }
-    pub fn open_url(_url: &str) -> Result<(), String> {
-        Err(NOT_YET.into())
+    /// Through the Intent `noxx-android` registers with `noxx_core::platform`.
+    pub fn open_url(url: &str) -> Result<(), String> {
+        noxx_core::platform::open_browser(url)
     }
     pub fn open_path(_path: &Path) -> Result<(), String> {
         Err(NOT_YET.into())

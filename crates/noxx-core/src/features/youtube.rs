@@ -1108,7 +1108,7 @@ pub async fn handle(app: &AppHandle, cmd: &str, args: Value) -> super::Out {
             if !ok {
                 return Err("youtube.open: not a YouTube URL".into());
             }
-            opener::open_browser(url).map_err(|e| e.to_string())?;
+            crate::platform::open_browser(&url)?;
 
             Ok(Value::Null)
         }

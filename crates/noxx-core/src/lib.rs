@@ -15,6 +15,7 @@ pub mod hls;
 pub mod library;
 pub mod logging;
 pub mod paths;
+pub mod platform;
 pub mod prefs;
 pub mod settings;
 pub mod soundcloud;

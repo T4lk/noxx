@@ -158,7 +158,7 @@ impl NoxxApp {
                 div()
                     .id(id)
                     .size_full()
-                    .overflow_y_scroll()
+                    .overflow_y_scroll().restrict_scroll_to_axis()
                     .track_scroll(&self.page_scroll)
                     .child(
                         div()
@@ -439,8 +439,10 @@ impl NoxxApp {
         div()
             .id(id)
             .w_full()
+            .flex()
             .overflow_x_scroll()
-            .child(div().flex().gap(px(gap)).pb(px(6.0)).children(items))
+            .restrict_scroll_to_axis()
+            .child(div().flex().flex_none().gap(px(gap)).pb(px(6.0)).children(items))
             .into_any_element()
     }
 
@@ -454,8 +456,10 @@ impl NoxxApp {
         div()
             .id(id)
             .mx(px(-pad))
+            .flex()
             .overflow_x_scroll()
-            .child(div().flex().gap(px(gap)).px(px(pad)).pb(px(6.0)).children(items))
+            .restrict_scroll_to_axis()
+            .child(div().flex().flex_none().gap(px(gap)).px(px(pad)).pb(px(6.0)).children(items))
             .into_any_element()
     }
 

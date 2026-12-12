@@ -342,8 +342,9 @@ impl NoxxApp {
     pub fn track_list(&mut self, src: ListSrc, opts: RowOpts, cx: &mut Context<Self>) -> AnyElement {
         let count = tracks_of(self.state.read(cx), &src).len();
         let src2 = src.clone();
-        // Rows carry 8 px of their own: the covers line up with the page's padding.
-        let side = if compact_rows() { COMPACT_PAD - 8.0 } else { 20.0 };
+        // On a phone the rows' highlight lines up with the content edge, like the cards
+        // and search field above (the cover sits 8 px inside it).
+        let side = if compact_rows() { COMPACT_PAD } else { 20.0 };
         div()
             .flex_1()
             .min_h_0()

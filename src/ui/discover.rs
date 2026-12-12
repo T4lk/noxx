@@ -53,7 +53,13 @@ impl NoxxApp {
     pub(super) fn discover_view(&mut self, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         set_page_layout(&lay);
         let st = self.state.read(cx);
-        let title = || enter(heading("Fresh picks, stations and radio", "Discover"), "dc-head", 0);
+        // Compact: the top bar already says "Discover", so only the kicker.
+        let compact = lay.compact;
+        let title = move || {
+            let kicker = "Fresh picks, stations and radio";
+            let head = if compact { div().text_size(tx(14.0)).text_color(c(DIM)).child(kicker) } else { heading(kicker, "Discover") };
+            enter(head, "dc-head", 0)
+        };
         let feed = match &st.discover {
             Load::Ready(d) => d.clone(),
             other => {
@@ -357,9 +363,11 @@ impl NoxxApp {
                 .child(div().max_w_full().truncate().text_size(tx(20.0)).text_color(c(TEXT)).child(t.title.clone()))
                 .child(div().max_w_full().truncate().text_size(tx(13.5)).text_color(c(DIM)).child(t.artist.clone()))
         });
+        // A phone: a roomier tap target.
+        let arrow = if lay.compact { 44.0 } else { 40.0 };
         let arrows = |this: &mut Self, key: &str, glyph: IconName, delta: i32, cx: &mut Context<Self>| {
-            this.icon_btn(key.to_string(), glyph, 40.0, 18.0, false, cx)
-                .rounded(rx(20.0))
+            this.icon_btn(key.to_string(), glyph, arrow, 18.0, false, cx)
+                .rounded(rx(arrow / 2.0))
                 .bg(c(TEXT).opacity(0.08))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let f = this.wave_focus as i32 + delta;

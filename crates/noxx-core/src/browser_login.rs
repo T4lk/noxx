@@ -166,10 +166,17 @@ fn read_request(sock: &mut TcpStream) -> Option<(String, String, String)> {
 /// Returns the signed-in username.
 /// Blocking: run it on a blocking thread (`spawn_blocking`), never on an async worker.
 pub fn run(app: AppHandle) -> Result<String, String> {
+    if let Some(done) = crate::platform::web_login(&crate::platform::WebLoginRequest {
+        url: SIGNIN_URL,
+        cookie_url: "https://soundcloud.com/",
+        cookie: "oauth_token",
+    }) {
+        return in_app(&app, done?);
+    }
     let listener = TcpListener::bind(("127.0.0.1", PORT))
         .map_err(|_| format!("Port {PORT} is busy. A browser sign-in may already be open; finish or close it first."))?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-    opener::open_browser(format!("http://127.0.0.1:{PORT}/")).map_err(|e| e.to_string())?;
+    crate::platform::open_browser(&format!("http://127.0.0.1:{PORT}/"))?;
     let end = Instant::now() + LIFETIME;
     while Instant::now() < end {
         let mut sock = match listener.accept() {
@@ -219,6 +226,39 @@ pub fn run(app: AppHandle) -> Result<String, String> {
         }
     }
     Err("Browser sign-in timed out. Start it again from noxx.".into())
+}
+
+/// SoundCloud's sign-in page, for platforms that show it inside the app (Android).
+const SIGNIN_URL: &str = "https://soundcloud.com/signin";
+
+/// Platforms with an in-app sign-in page (Android) skip the loopback page and the bookmark:
+/// the page's cookie jar is noxx's own, so noxx reads the same cookies the bookmark would
+/// send (the login, its refresh token, the DataDome cookie) and the page's user agent.
+fn in_app(app: &AppHandle, page: crate::platform::WebLogin) -> Result<String, String> {
+    let mut form = url::form_urlencoded::Serializer::new(String::new());
+    form.append_pair("t", &page.cookie("oauth_token").unwrap_or_default());
+    form.append_pair("r", &page.cookie("oauth_refresh_token").unwrap_or_default());
+    form.append_pair("dd", &page.cookie("datadome").unwrap_or_default());
+    form.append_pair("ua", &page.user_agent);
+    let (token, browser) = parse_login(&form.finish());
+    if token.is_empty() || token.len() > 1024 || !token.bytes().all(|b| b.is_ascii_graphic()) {
+        crate::logging::line(&app.data_dir, "warn", &format!("in-app sign-in: rejected login value ({})", shape(&token)));
+        return Err("SoundCloud didn't hand over a usable login. Try signing in again.".into());
+    }
+    crate::logging::line(
+        &app.data_dir,
+        "info",
+        &format!(
+            "in-app sign-in: refresh token {}, datadome cookie {}",
+            if browser.refresh_token.is_empty() { "missing" } else { "present" },
+            if browser.datadome.is_empty() { "missing" } else { "present" },
+        ),
+    );
+    let status = app
+        .rt
+        .block_on(app.sc.login_with_browser_token(&token, browser))
+        .map_err(|e| format!("SoundCloud didn't accept that login: {e}"))?;
+    Ok(status.username)
 }
 
 #[cfg(test)]

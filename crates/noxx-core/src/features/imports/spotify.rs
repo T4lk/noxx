@@ -388,7 +388,7 @@ pub async fn login(dir: &Path, client_id: &str) -> Result<Value, String> {
             ("code_challenge", &challenge(&verifier)),
         ])
     );
-    opener::open_browser(url).map_err(|e| e.to_string())?;
+    crate::platform::open_browser(&url)?;
     let st = state.clone();
     let code = tokio::task::spawn_blocking(move || wait_for_code(listener, &st)).await.map_err(|e| e.to_string())??;
     let v = token_request(form(&[

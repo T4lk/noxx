@@ -195,7 +195,7 @@ impl NoxxApp {
         let panel = div()
             .id("import-dialog")
             .max_h(px(max_h))
-            .when(compact, |d| d.overflow_y_scroll())
+            .when(compact, |d| d.overflow_y_scroll().restrict_scroll_to_axis())
             .bg(c(PANEL))
             .rounded(rx(28.0))
             .p(px(if compact { 20.0 } else { 28.0 }))

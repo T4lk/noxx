@@ -535,6 +535,14 @@ impl NoxxApp {
         self.entered(cx);
     }
 
+    /// Opens `NOXX_START_ROUTE`'s page, if set (see [`start_route`]).
+    pub fn open_start_route(&mut self, cx: &mut Context<Self>) {
+        if let Some(r) = start_route() {
+            self.go(r, cx);
+            self.back.clear();
+        }
+    }
+
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
         if let Some(r) = self.back.pop() {
             let cur = std::mem::replace(&mut self.route, r);
@@ -1240,6 +1248,36 @@ impl Layout {
     }
 }
 
+/// `NOXX_START_ROUTE` (home, discover, search, library, likes, history, downloads, nowplaying,
+/// settings, wrapped, or playlist:/album:/mix:/artist:<id>): the page noxx opens on, for checking a page's layout without clicking
+/// there (screenshots of the compact layout from a desktop).
+fn start_route() -> Option<Route> {
+    let r = std::env::var("NOXX_START_ROUTE").ok()?;
+    if let Some((kind, id)) = r.split_once(':') {
+        let id = id.to_string();
+        return match kind {
+            "playlist" => Some(Route::Playlist(id)),
+            "album" => Some(Route::Album(id)),
+            "mix" => Some(Route::Mix(id)),
+            "artist" => Some(Route::Artist(id)),
+            _ => None,
+        };
+    }
+    Some(match r.as_str() {
+        "home" => Route::Home,
+        "discover" => Route::Discover,
+        "search" => Route::Search,
+        "library" => Route::Library(LibTab::Playlists),
+        "likes" => Route::Library(LibTab::Likes),
+        "history" => Route::Library(LibTab::History),
+        "downloads" => Route::Library(LibTab::Downloads),
+        "nowplaying" => Route::NowPlaying,
+        "settings" => Route::Settings(SettingsTab::Interface),
+        "wrapped" => Route::Wrapped,
+        _ => return None,
+    })
+}
+
 /// Whether a window `vw` logical px wide uses the compact (phone) layout.
 /// `NOXX_COMPACT=1` forces it, for working on it from a desktop.
 pub fn compact_mode(vw: f32) -> bool {
@@ -1385,10 +1423,20 @@ impl Render for NoxxApp {
             .when(dragging, |d| d.cursor_pointer())
             .capture_key_down(cx.listener(Self::on_key_capture))
             .children(backdrop)
-            .when(lay.compact, |d| d.child(div().h(px(lay.inset_top)).flex_none()))
             .map(|d| {
                 if lay.compact {
-                    d.when(self.route != Route::NowPlaying, |d| d.child(self.compact_top_bar(lay, window, cx)))
+                    // The status bar and the top bar on the page's own surface, so the page
+                    // runs up under them without an edge.
+                    let bar = (self.route != Route::NowPlaying).then(|| self.compact_top_bar(lay, window, cx));
+                    d.child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .bg(c(PANEL))
+                            .child(div().h(px(lay.inset_top)).flex_none())
+                            .children(bar),
+                    )
                 } else {
                     d.child(self.top_bar(lay, window, cx).into_any_element())
                 }

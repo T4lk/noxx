@@ -489,7 +489,7 @@ impl NoxxApp {
         }
         let input = self.settings_ui.lang_search.clone().expect("made above");
         let q = self.settings_ui.lang_query.trim().to_lowercase();
-        let mut list = div().id("ly-lang-list").max_h(px(240.0)).overflow_y_scroll().flex().flex_col().gap(px(1.0));
+        let mut list = div().id("ly-lang-list").max_h(px(240.0)).overflow_y_scroll().restrict_scroll_to_axis().flex().flex_col().gap(px(1.0));
         let mut any = false;
         for (code, lang) in langs.iter().copied() {
             if !q.is_empty() && !lang.to_lowercase().contains(&q) && !code.to_lowercase().starts_with(&q) {

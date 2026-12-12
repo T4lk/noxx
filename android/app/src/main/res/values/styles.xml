@@ -47,8 +47,14 @@
 
         <!-- Draw behind the status bar so our content fills the screen,
              and we can set the bar colors programmatically. -->
-        <item name="android:statusBarColor">@color/gpui_surface</item>
-        <item name="android:navigationBarColor">@color/gpui_surface</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+
+        <!-- Edge to edge (API 35): no system scrim over the bars. The app draws under
+             them and keeps clear with the real insets; the scrim showed as grey strips at
+             the top and under the tab bar. API 29+; older versions ignore them. -->
+        <item name="android:enforceStatusBarContrast">false</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
 
         <!-- Disable default content transitions that could cause flicker. -->
         <item name="android:windowContentTransitions">false</item>

@@ -149,7 +149,7 @@ impl NoxxApp {
             return div()
                 .id("lyrics-plain")
                 .size_full()
-                .overflow_y_scroll()
+                .overflow_y_scroll().restrict_scroll_to_axis()
                 .child(div().py(px(20.0)).flex().flex_col().children(lines))
                 .into_any_element();
         }
@@ -254,7 +254,7 @@ impl NoxxApp {
         div()
             .id("lyrics")
             .size_full()
-            .overflow_y_scroll()
+            .overflow_y_scroll().restrict_scroll_to_axis()
             .track_scroll(&h)
             .on_scroll(cx.listener(move |this, _: &ScrollEvent, _, _| {
                 this.lyrics_hold = Some(Instant::now() + Duration::from_millis(2500));

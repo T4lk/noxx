@@ -333,9 +333,12 @@ impl NoxxApp {
 
         // Header: badge, kicker and title; then older / the period / newer.
         let seg = self.segmented("wrap-period", &PERIODS, period, |this, p, _, cx| this.wrap_pick(p, 0, cx), cx);
+        // A phone: 40 px tonal circles, a clear tap target beside the segments.
+        let arrow = if small { 40.0 } else { 34.0 };
         let older = self
-            .icon_btn("wrap-older", IconName::ChevronLeft, 34.0, 18.0, false, cx)
-            .rounded(rx(17.0))
+            .icon_btn("wrap-older", IconName::ChevronLeft, arrow, 18.0, false, cx)
+            .rounded(rx(arrow / 2.0))
+            .when(small, |d| d.bg(c(TEXT).opacity(0.08)))
             .when(period == WrapPeriod::All, |d| d.opacity(0.0))
             .tooltip(super::widgets::tip("Earlier"))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -344,8 +347,9 @@ impl NoxxApp {
                 }
             }));
         let newer = self
-            .icon_btn("wrap-newer", IconName::ChevronRight, 34.0, 18.0, false, cx)
-            .rounded(rx(17.0))
+            .icon_btn("wrap-newer", IconName::ChevronRight, arrow, 18.0, false, cx)
+            .rounded(rx(arrow / 2.0))
+            .when(small, |d| d.bg(c(TEXT).opacity(0.08)))
             .when(back == 0, |d| d.opacity(0.3))
             .tooltip(super::widgets::tip("Later"))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -662,7 +666,7 @@ impl NoxxApp {
                 div()
                     .flex()
                     .flex_col()
-                    .child(div().text_size(tx(11.5)).text_color(c(DIM)).child("Your type"))
+                    .child(div().text_size(tx(12.0)).font_weight(FontWeight::MEDIUM).text_color(c(TEXT).opacity(0.78)).child("Your type"))
                     .child(div().text_size(tx(15.0)).font_weight(FontWeight::MEDIUM).text_color(c(TEXT)).child(name.clone())),
             );
         let text = div()

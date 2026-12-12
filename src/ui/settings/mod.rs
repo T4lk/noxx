@@ -611,6 +611,8 @@ impl NoxxApp {
                     )
                     .into_any_element()
             };
+            // A phone's chip row already names the open tab: no heading over it.
+            let head = (searching || !compact).then_some(head);
             body.push(
                 div()
                     .max_w(px(MAX_W))
@@ -618,7 +620,7 @@ impl NoxxApp {
                     .flex()
                     .flex_col()
                     .gap(px(if compact { 20.0 } else { 24.0 }))
-                    .child(head)
+                    .children(head)
                     .children(groups)
                     .into_any_element(),
             );
@@ -712,7 +714,9 @@ impl NoxxApp {
             .child(shape_badge("set-title-b", COOKIE_12, SUNNY, 44.0, c(ACCENT), IconName::Settings, c(ON_ACCENT), 20.0))
             .child(page_title("Settings"));
         let nav = if compact { self.settings_chips(tab, searching, &hits, cx) } else { nav.into_any_element() };
-        let side = div().flex_none().flex().flex_col().gap(px(16.0)).child(title).child(search).child(nav);
+        // The phone's top bar already says Settings.
+        let title = (!compact).then_some(title);
+        let side = div().flex_none().flex().flex_col().gap(px(if compact { 12.0 } else { 16.0 })).children(title).child(search).child(nav);
         let pane = div()
             .flex()
             .flex_col()
@@ -720,7 +724,7 @@ impl NoxxApp {
             .children(body)
             .with_animation(("set-pane", epoch), motion::anim(motion::PAGE_MS * 2), |d, t| d.opacity(t).mt(px(10.0 * (1.0 - t))));
         // Narrow: the title, search and tiles scroll away with the page.
-        let (side, top) = if narrow { (None, Some(side.pb(px(if compact { 20.0 } else { 28.0 })))) } else { (Some(side), None) };
+        let (side, top) = if narrow { (None, Some(side.pb(px(if compact { 16.0 } else { 28.0 })))) } else { (Some(side), None) };
         let scroller = div()
             .flex_1()
             .min_w_0()
@@ -730,10 +734,10 @@ impl NoxxApp {
                 div()
                     .id("settings")
                     .size_full()
-                    .overflow_y_scroll()
+                    .overflow_y_scroll().restrict_scroll_to_axis()
                     .track_scroll(&self.page_scroll)
                     .px(px(if compact { lay.pad() } else if narrow { 20.0 } else { 28.0 }))
-                    .pt(px(if compact { 8.0 } else if narrow { 18.0 } else { 28.0 }))
+                    .pt(px(if compact { 16.0 } else if narrow { 18.0 } else { 28.0 }))
                     .pb(px(48.0))
                     .children(top)
                     .child(pane),
@@ -745,7 +749,7 @@ impl NoxxApp {
                 .flex_none()
                 .w(px(NAV_TILE * 2.0 + NAV_GAP + 34.0))
                 .h_full()
-                .overflow_y_scroll()
+                .overflow_y_scroll().restrict_scroll_to_axis()
                 .pl(px(20.0))
                 .pr(px(12.0))
                 .pt(px(24.0))
@@ -795,7 +799,9 @@ impl NoxxApp {
                     .on_click(cx.listener(move |this, _, w, cx| this.open_setting(t, None, w, cx))),
             );
         }
-        div().id("set-chips").w_full().overflow_x_scroll().restrict_scroll_to_axis().child(row).into_any_element()
+        let shown: Vec<SettingsTab> = shown_tabs().map(|t| t.0).collect();
+        let open = shown.iter().position(|&t| t == tab).map(|i| (i, shown.len()));
+        super::library::hscroll("set-chips", row.into_any_element(), open)
     }
 
     fn settings_search_field(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1047,9 +1053,11 @@ impl NoxxApp {
                 div()
                     .id(SharedString::from(format!("sfit-{part}-{}", d.id)))
                     .w_full()
+                    .flex()
                     .overflow_x_scroll()
                     .restrict_scroll_to_axis()
-                    .child(e)
+                    // At least the tile's width: a slider has no width of its own.
+                    .child(div().flex_1().flex().flex_col().child(e))
                     .into_any_element()
             } else {
                 e

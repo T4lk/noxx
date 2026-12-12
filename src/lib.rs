@@ -54,6 +54,11 @@ pub fn set_system_insets(top: f32, bottom: f32) {
     system::insets::set(top, bottom);
 }
 
+/// Hooks for what the platform does instead of the desktop's services: how links open
+/// (`set_url_opener`) and the in-app sign-in page (`set_web_login`). `noxx-android` sets them
+/// in `android_main`, before [`run`].
+pub use noxx_core::platform;
+
 /// Runs noxx until it quits. On Android `noxx-android` calls it from `android_main`, after
 /// setting up the platform, logcat and `NOXX_DATA_DIR`.
 pub fn run() {
@@ -141,6 +146,13 @@ pub fn run() {
             .filter(|g| g.sane());
         let (window_bounds, display_id) = system::window::initial_bounds(saved, cx)
             .unwrap_or_else(|| (WindowBounds::Windowed(Bounds::centered(None, size(px(DEFAULT_W), px(DEFAULT_H)), cx)), None));
+        // NOXX_COMPACT=1: a phone-sized window, to work on the compact layout from a desktop.
+        let phone = std::env::var("NOXX_COMPACT").is_ok_and(|v| v == "1");
+        let (window_bounds, display_id) = if phone {
+            (WindowBounds::Windowed(Bounds::centered(None, size(px(430.0), px(930.0)), cx)), None)
+        } else {
+            (window_bounds, display_id)
+        };
         #[cfg(target_os = "android")]
         let options = {
             let _ = (window_bounds, display_id);
@@ -154,7 +166,7 @@ pub fn run() {
                 appears_transparent: true,
                 traffic_light_position: None,
             }),
-            window_min_size: Some(size(px(MIN_W), px(MIN_H))),
+            window_min_size: Some(if phone { size(px(360.0), px(600.0)) } else { size(px(MIN_W), px(MIN_H)) }),
             window_decorations: Some(WindowDecorations::Client),
             display_id,
             app_id: Some("noxx".into()),
@@ -175,6 +187,7 @@ pub fn run() {
                     }
                     let mut app = ui::NoxxApp::new(state, window, cx);
                     app.apply_demo(window, cx);
+                    app.open_start_route(cx);
                     app
                 })
             }

@@ -6,6 +6,7 @@
 use super::ambient::{Orb, OrbState, orb_canvas, orb_pad, orb_pixels, orbs, shade};
 use super::expressive::*;
 use super::home::{card_w, per_row};
+use super::library::head_h;
 use super::tracks::RowOpts;
 use super::widgets::{avatar, cover, empty_state, soft_shadow};
 use super::{ArtCat, Cmd, Item, Layout, ListSrc, NoxxApp};
@@ -397,7 +398,7 @@ impl NoxxApp {
             .size_full()
             .flex()
             .flex_col()
-            .child(div().flex_none().px(px(lay.pad())).pt(px(if lay.compact { 8.0 } else { 20.0 })).pb(px(if lay.compact { 10.0 } else { 14.0 })).child(hero))
+            .child(div().flex_none().px(px(lay.pad())).pt(px(if lay.compact { 16.0 } else { 20.0 })).pb(px(if lay.compact { 10.0 } else { 14.0 })).child(hero))
             .child(body)
             .into_any_element()
     }
@@ -464,7 +465,7 @@ impl NoxxApp {
             let art = Self::detail_cover(PlaylistKind::Liked, None, 48.0);
             self.detail_mini_head("lk", art, "Liked Songs".into(), sub, ListSrc::Likes, cx)
         } else {
-            let actions = self.play_buttons("lk", ListSrc::Likes, cx);
+            let actions = self.play_buttons("lk", ListSrc::Likes, lay.compact, cx);
             self.detail_hero(
                 "likes",
                 Hero {
@@ -518,11 +519,11 @@ impl NoxxApp {
             let head = self.detail_mini_head("pg", art, page.card.title.clone(), sub, src, cx);
             return Self::detail_list_page(lay, head, body);
         }
-        let mut actions = self.play_buttons("pg", src.clone(), cx);
+        let mut actions = self.play_buttons("pg", src.clone(), lay.compact, cx);
         if lay.compact && n > 0 {
             let tracks = page.tracks.clone();
             actions.push(
-                self.lib_round("pg-dl", IconName::Download, 42.0, cx)
+                self.lib_round("pg-dl", IconName::Download, head_h(true), cx)
                     .on_click(cx.listener(move |this, _, w, cx| this.run(Cmd::DownloadAll(tracks.clone()), w, cx)))
                     .into_any_element(),
             );
@@ -531,7 +532,7 @@ impl NoxxApp {
         let more_cell = self.cell("pg-more");
         let (pid, pname, tracks) = (page.card.id.clone(), page.card.title.clone(), page.tracks.clone());
         actions.push(
-            self.lib_round("pg-more", IconName::Ellipsis, 42.0, cx)
+            self.lib_round("pg-more", IconName::Ellipsis, head_h(lay.compact), cx)
                 .child(super::widgets::probe(&more_cell))
                 .tooltip(super::widgets::tip("More"))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -628,14 +629,15 @@ impl NoxxApp {
 
         // ---- hero: the round picture, name, followers, actions
         let (id1, id2) = (id.to_string(), id.to_string());
+        let h = head_h(lay.compact);
         let play = self
-            .pill("ar-play", Some(IconName::Play), "Play", true, 42.0, cx)
+            .pill("ar-play", Some(IconName::Play), "Play", true, h, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.play_artist(&id1, false, cx)));
         // A phone fits Play, Shuffle, Follow and radio on one line with a round Shuffle.
         let shuffle = if lay.compact {
-            self.lib_round("ar-shuffle", IconName::Shuffle, 42.0, cx)
+            self.lib_round("ar-shuffle", IconName::Shuffle, h, cx)
         } else {
-            self.pill("ar-shuffle", Some(IconName::Shuffle), "Shuffle", false, 42.0, cx)
+            self.pill("ar-shuffle", Some(IconName::Shuffle), "Shuffle", false, h, cx)
         };
         let shuffle = shuffle.on_click(cx.listener(move |this, _, _, cx| this.play_artist(&id2, true, cx)));
         let aid = id.to_string();
@@ -645,7 +647,7 @@ impl NoxxApp {
                 Some(if a.following { IconName::Check } else { IconName::Plus }),
                 if a.following { "Following" } else { "Follow" },
                 false,
-                42.0,
+                h,
                 cx,
             )
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -654,7 +656,7 @@ impl NoxxApp {
             }));
         let seed = a.popular.first().cloned();
         let radio = self
-            .lib_round("ar-radio", IconName::Radio, 42.0, cx)
+            .lib_round("ar-radio", IconName::Radio, h, cx)
             .tooltip(super::widgets::tip("Artist radio"))
             .on_click(cx.listener(move |this, _, w, cx| {
                 if let Some(t) = seed.clone() {

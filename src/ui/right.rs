@@ -686,7 +686,7 @@ impl NoxxApp {
                     div()
                         .id("upnext")
                         .size_full()
-                        .overflow_y_scroll()
+                        .overflow_y_scroll().restrict_scroll_to_axis()
                         .track_scroll(&self.right_scroll)
                         .pb(px(4.0))
                         .children(rows)
@@ -907,7 +907,7 @@ impl NoxxApp {
             .flex_1()
             .min_h_0()
             .relative()
-            .child(div().id("queue").size_full().overflow_y_scroll().track_scroll(&self.right_scroll).child(col))
+            .child(div().id("queue").size_full().overflow_y_scroll().restrict_scroll_to_axis().track_scroll(&self.right_scroll).child(col))
             .child(scrollbar(&self.right_scroll))
             .into_any_element()
     }

@@ -45,7 +45,7 @@ its own key, so switching PCs means uninstalling the app first.
 
 ## gpui-mobile fix not in the fork yet
 
-`patches/gpui-mobile-flush-tasks-deadlock.patch` has to be in the gpui-mobile fork (branch
+`patches/gpui-mobile.patch` (the start-up deadlock fix, long press as right click, touch hover reset) has to be in the gpui-mobile fork (branch
 `noxx/gpui-pre-0.3.16`): without it the app hangs on a black screen at start (the window opens
 from a main-thread task while `AndroidPlatform::flush_main_thread_tasks` holds its state lock,
 and `primary_display` takes the same lock). Until it is pushed, apply it to a local checkout and
@@ -61,4 +61,5 @@ gpui-pre-mobile = { path = "../gpui-mobile" }
 - `crates/noxx-android`: the native library the APK loads (`android_main`).
 - `android/`: the Gradle project (gpui-mobile's NativeActivity host and Java helpers).
 - Desktop-only services (`src/system`) have Android stand-ins: no global shortcuts, media
-  controls, keep-awake, file pickers or link opening yet.
+  controls, keep-awake or file pickers yet. Links open through an Intent, and SoundCloud and
+  Spotify sign in through an in-app WebView (`NoxxWebLogin.java`).

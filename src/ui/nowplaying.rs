@@ -337,8 +337,12 @@ impl NoxxApp {
         }
 
         // Header (44), song (52), seek + times (46), transport (64), actions (44), the
-        // gaps and padding: the cover takes the rest, at most the width.
-        let art = (lay.body_h - 44.0 - 52.0 - 46.0 - 64.0 - 44.0 - 5.0 * 14.0 - 8.0 - 16.0).clamp(120.0, w);
+        // gaps and padding: the cover takes the rest, at most the width. What a width-bound
+        // cover leaves goes 40% above it, the rest above the actions (a bottom bar).
+        let room = lay.body_h - 44.0 - 52.0 - 46.0 - 64.0 - 44.0 - 5.0 * 14.0 - 8.0 - 16.0;
+        let art = room.clamp(120.0, w);
+        let art_top = ((room - art) * 0.4).max(0.0).floor();
+        let cover_only = mode == RightMode::NowPlaying;
 
         let collapse = self
             .np_round("npc-down", IconName::ChevronDown, 40.0, false, cx)
@@ -477,17 +481,17 @@ impl NoxxApp {
             )
             .child(self.np_like_btn(&t, cx));
 
-        // The seek bar with the times under its ends.
+        // The seek bar with the times under its ends; the bar's own inset hangs into the
+        // padding so the track lines up with the song and the times.
         let seek = div()
             .w_full()
             .flex_none()
             .flex()
             .flex_col()
-            .child(div().w_full().flex().child(self.seek_bar("np-seek", None, cx)))
+            .child(div().mx(px(-super::playbar::SEEK_PAD)).flex().child(self.seek_bar("np-seek", None, cx)))
             .child(
                 div()
                     .w_full()
-                    .px(px(4.0))
                     .flex()
                     .justify_between()
                     .text_size(tx(12.0))
@@ -572,11 +576,19 @@ impl NoxxApp {
                     .flex_col()
                     .gap(px(14.0))
                     .child(header)
-                    .child(div().flex_1().min_h_0().child(stage))
+                    .child(if cover_only {
+                        div().flex_none().h(px(art_top + art)).pt(px(art_top)).child(stage)
+                    } else {
+                        div().flex_1().min_h_0().child(stage)
+                    })
                     .child(enter(song, ("np-in-song", sid), 1))
                     .child(seek)
                     .child(self.transport("np", 64.0, cx))
-                    .child(actions),
+                    .child(if cover_only {
+                        div().flex_1().min_h_0().flex().flex_col().justify_end().child(actions)
+                    } else {
+                        div().flex_none().child(actions)
+                    }),
             )
             .into_any_element()
     }
@@ -738,7 +750,7 @@ impl NoxxApp {
                 div()
                     .id("np-upnext")
                     .size_full()
-                    .overflow_y_scroll()
+                    .overflow_y_scroll().restrict_scroll_to_axis()
                     .track_scroll(&self.right_scroll)
                     .py(px(8.0))
                     .children(rows),

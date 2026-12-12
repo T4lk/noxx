@@ -907,7 +907,7 @@ impl NoxxApp {
             .id("sp-body")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .overflow_y_scroll().restrict_scroll_to_axis()
             .track_scroll(&self.sound_panel.scroll)
             .px(px(20.0))
             .pb(px(16.0))

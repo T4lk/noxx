@@ -105,7 +105,9 @@ impl NoxxApp {
             let sign = self
                 .button("sp-in", Some(IconName::LogIn), Some(label.into()), Kind::Accent, h, cx)
                 .on_click(cx.listener(|this, _, w, cx| this.open_modal(ModalKind::SpotifySignIn, w, cx)));
-            Self::buttons(vec![web, sign], compact)
+            // With an in-app sign-in page (Android) there is no cookie to copy from a browser.
+            let items = if noxx_core::platform::has_web_login() { vec![sign] } else { vec![web, sign] };
+            Self::buttons(items, compact)
         };
         let picture = sp.signed_in().then(|| sp.avatar.clone()).flatten();
         Ctl::right(control).desc(desc).warn(sp.state == SpotifyState::Expired).lead(avatar(picture.as_deref(), 40.0))

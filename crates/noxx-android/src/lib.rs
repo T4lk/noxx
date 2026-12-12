@@ -29,6 +29,9 @@ fn android_main(app: android_activity::AndroidApp) {
 
     let _platform = gpui_mobile::android::jni::init_platform(&app);
     insets::watch(app.clone());
+    // Links open in the browser through an Intent; sign-ins use an in-app WebView.
+    noxx::platform::set_url_opener(Box::new(|url| gpui_mobile::android::jni::open_url(url)));
+    noxx::platform::set_web_login(Box::new(weblogin::sign_in));
     noxx::run();
     log::info!("android_main: noxx returned");
 
@@ -203,5 +206,116 @@ mod insets {
         sig: jni::signature::MethodSignature,
     ) -> jni::errors::Result<JObject<'local>> {
         env.call_method(obj, name, sig, &[])?.l()
+    }
+}
+
+/// noxx's in-app sign-in page: `dev.noxx.NoxxWebLogin` (android/app/src/main/java) shows a
+/// full-screen WebView over the app and watches its cookie jar; this side starts it and polls
+/// until the wanted cookie is set, the user backs out, or it times out.
+#[cfg(target_os = "android")]
+mod weblogin {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    use gpui_mobile::android::jni::{activity, find_app_class, get_string, with_env};
+    use jni::objects::JValue;
+    use jni::{jni_sig, jni_str};
+    use noxx::platform::{WebLogin, WebLoginRequest};
+
+    const CLASS: &str = "dev.noxx.NoxxWebLogin";
+    const POLL: Duration = Duration::from_millis(400);
+    const LIFETIME: Duration = Duration::from_secs(600);
+
+    static BUSY: AtomicBool = AtomicBool::new(false);
+
+    /// Blocks until signed in (the page's cookies for `req.cookie_url`), closed, or timed out.
+    pub fn sign_in(req: &WebLoginRequest) -> Result<WebLogin, String> {
+        if BUSY.swap(true, Ordering::SeqCst) {
+            return Err("Another sign-in is already open. Finish or close it first.".into());
+        }
+        let r = run(req);
+        BUSY.store(false, Ordering::SeqCst);
+        r
+    }
+
+    fn run(req: &WebLoginRequest) -> Result<WebLogin, String> {
+        let user_agent = with_env(|env| {
+            let act = activity(env)?;
+            let cls = find_app_class(env, CLASS)?;
+            let ua = env
+                .call_static_method(
+                    &cls,
+                    jni_str!("userAgent"),
+                    jni_sig!("(Landroid/app/Activity;)Ljava/lang/String;"),
+                    &[JValue::Object(&act)],
+                )
+                .and_then(|v| v.l())
+                .map_err(|e| clear(env, e))?;
+            let ua = get_string(env, &ua);
+            let url = env.new_string(req.url).map_err(|e| e.to_string())?;
+            let cookie_url = env.new_string(req.cookie_url).map_err(|e| e.to_string())?;
+            let cookie = env.new_string(req.cookie).map_err(|e| e.to_string())?;
+            env.call_static_method(
+                &cls,
+                jni_str!("start"),
+                jni_sig!("(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
+                &[JValue::Object(&act), JValue::Object(&url), JValue::Object(&cookie_url), JValue::Object(&cookie)],
+            )
+            .map_err(|e| clear(env, e))?;
+            Ok(ua)
+        })
+        .map_err(|e| {
+            log::warn!("in-app sign-in: can't open the page: {e}");
+            format!("Couldn't open the sign-in page: {e}")
+        })?;
+
+        let end = Instant::now() + LIFETIME;
+        loop {
+            std::thread::sleep(POLL);
+            // `isOpen` before `result`: the page sets the result before it closes, so a closed
+            // page with no result means the user backed out.
+            let (cookies, open) = with_env(|env| {
+                let cls = find_app_class(env, CLASS)?;
+                let open = env
+                    .call_static_method(&cls, jni_str!("isOpen"), jni_sig!("()Z"), &[])
+                    .and_then(|v| v.z())
+                    .map_err(|e| clear(env, e))?;
+                let res = env
+                    .call_static_method(&cls, jni_str!("result"), jni_sig!("()Ljava/lang/String;"), &[])
+                    .and_then(|v| v.l())
+                    .map_err(|e| clear(env, e))?;
+                Ok((get_string(env, &res), open))
+            })?;
+            if !cookies.is_empty() {
+                log::info!("in-app sign-in: signed in");
+                return Ok(WebLogin { cookies, user_agent });
+            }
+            if !open {
+                return Err("Sign-in cancelled.".into());
+            }
+            if Instant::now() >= end {
+                let _ = with_env(|env| {
+                    let act = activity(env)?;
+                    let cls = find_app_class(env, CLASS)?;
+                    env.call_static_method(
+                        &cls,
+                        jni_str!("cancel"),
+                        jni_sig!("(Landroid/app/Activity;)V"),
+                        &[JValue::Object(&act)],
+                    )
+                    .map(drop)
+                    .map_err(|e| clear(env, e))
+                });
+                return Err("Sign-in timed out. Start it again from noxx.".into());
+            }
+        }
+    }
+
+    /// A failed call may leave a Java exception pending; it must not stay.
+    fn clear(env: &mut jni::Env, e: jni::errors::Error) -> String {
+        if env.exception_check() {
+            env.exception_clear();
+        }
+        e.to_string()
     }
 }

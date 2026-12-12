@@ -129,11 +129,20 @@ pub enum ModalKind {
     RenamePlaylist(String, String),
     /// Delete a local playlist (id, name).
     DeletePlaylist(String, String),
-    /// Paste the Spotify `sp_dc` cookie (masked input).
+    /// Paste the Spotify `sp_dc` cookie (masked input), or, where the platform has an in-app
+    /// sign-in page (Android), open Spotify's login there and read the cookie from it.
     SpotifySignIn,
     SpotifySignOut,
     /// Edit one Discord status text.
     DiscordText(crate::integrations::DiscordField),
+}
+
+/// Spotify's login page; it ends on open.spotify.com, which sets `sp_dc`.
+const SPOTIFY_LOGIN: &str = "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F";
+
+/// Sign-ins open their page inside the app (Android) instead of asking for a pasted value.
+fn in_app_sign_in() -> bool {
+    noxx_core::platform::has_web_login()
 }
 
 pub struct Modal {
@@ -328,7 +337,7 @@ impl NoxxApp {
             .top(at.y)
             .w(px(width))
             .max_h(gpui_kit::px(max_h))
-            .overflow_y_scroll()
+            .overflow_y_scroll().restrict_scroll_to_axis()
             .p(px(PAD))
             .rounded(rx(MENU_R))
             .bg(c(POP))
@@ -499,7 +508,7 @@ impl NoxxApp {
                     .id(SharedString::from(format!("sheet-rows-{epoch}-{sub_gen}")))
                     .flex_shrink_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .overflow_y_scroll().restrict_scroll_to_axis()
                     .flex()
                     .flex_col()
                     .children(rows)
@@ -537,7 +546,7 @@ impl NoxxApp {
         let (value, placeholder) = match &kind {
             ModalKind::CreatePlaylist(_) => ("", "My playlist"),
             ModalKind::RenamePlaylist(_, name) => (name.as_str(), "Playlist name"),
-            ModalKind::SpotifySignIn => ("", "sp_dc cookie value"),
+            ModalKind::SpotifySignIn if !in_app_sign_in() => ("", "sp_dc cookie value"),
             _ => ("", ""),
         };
         let (mut value, mut placeholder) = (value.to_string(), placeholder.to_string());
@@ -550,9 +559,8 @@ impl NoxxApp {
             kind,
             ModalKind::CreatePlaylist(_)
                 | ModalKind::RenamePlaylist(..)
-                | ModalKind::SpotifySignIn
                 | ModalKind::DiscordText(_)
-        );
+        ) || matches!(kind, ModalKind::SpotifySignIn if !in_app_sign_in());
         let masked = matches!(kind, ModalKind::SpotifySignIn);
         self.modal = Some(Modal {
             kind,
@@ -601,6 +609,21 @@ impl NoxxApp {
                     self.go_back(cx);
                 }
             }
+            ModalKind::SpotifySignIn if in_app_sign_in() => {
+                if let Some(page) = crate::system::dialogs::web_login(SPOTIFY_LOGIN, "https://open.spotify.com/", "sp_dc") {
+                    cx.spawn(async move |this, cx| {
+                        let r = page.await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.state.update(cx, |s, cx| match r.map(|p| p.cookie("sp_dc")) {
+                                Ok(Some(sp_dc)) => s.spotify_sign_in(sp_dc, cx),
+                                Ok(None) => s.toast_err("Spotify didn't finish the sign-in. Try again.", cx),
+                                Err(e) => s.toast_err(e, cx),
+                            })
+                        });
+                    })
+                    .detach();
+                }
+            }
             ModalKind::SpotifySignIn => {
                 if text.is_empty() {
                     self.modal = Some(m);
@@ -635,10 +658,15 @@ impl NoxxApp {
             ),
             ModalKind::SignIn => (
                 "Connect SoundCloud",
-                Some(
+                Some(if in_app_sign_in() {
+                    "Sign in to sync your likes and playlists. Your likes sync on launch and every 30 minutes. \
+                     SoundCloud's sign-in page opens inside noxx: use your email and password there \
+                     (Google and Apple sign-in don't work in it)."
+                        .to_string()
+                } else {
                     "Sign in to sync your likes and playlists. Your likes sync on launch and every 30 minutes."
-                        .to_string(),
-                ),
+                        .to_string()
+                }),
                 Some("Open sign-in"),
                 false,
                 420.0,
@@ -651,6 +679,18 @@ impl NoxxApp {
                 Some("Delete"),
                 false,
                 420.0,
+            ),
+            ModalKind::SpotifySignIn if in_app_sign_in() => (
+                "Sign in to Spotify",
+                Some(
+                    "Spotify's sign-in page opens inside noxx. Sign in with your email and password or a \
+                     one-time code (Google, Facebook and Apple don't work in it). noxx keeps only the \
+                     session cookie, in its data folder, to read your Liked songs."
+                        .to_string(),
+                ),
+                Some("Open sign-in"),
+                false,
+                480.0,
             ),
             ModalKind::SpotifySignIn => (
                 "Sign in to Spotify",
@@ -768,7 +808,7 @@ impl NoxxApp {
             .max_h(px(440.0))
             .min_h_0()
             .flex_shrink_1()
-            .overflow_y_scroll()
+            .overflow_y_scroll().restrict_scroll_to_axis()
             .child(
                 div()
                     .flex()
@@ -857,11 +897,17 @@ impl NoxxApp {
         if self.toasts.is_empty() {
             return None;
         }
+        // Now Playing has no mini player and its controls fill the bottom: toasts drop in
+        // at the top instead, under the status bar and the page's 44 px header.
+        let top = compact && self.route == super::Route::NowPlaying;
+        let (inset_top, inset_bottom) = crate::system::insets();
         let bottom = if compact {
-            COMPACT_NOW_H + COMPACT_NAV_H + crate::system::insets().1 + 12.0
+            COMPACT_NOW_H + COMPACT_NAV_H + inset_bottom + 12.0
         } else {
             NOW_H + 30.0
         };
+        // Toasts slide in from the edge they sit at.
+        let from = if top { -28.0 } else { 28.0 };
         let mut col = div().flex().flex_col().items_center().gap(px(8.0)).when(compact, |d| d.px(px(MODAL_MARGIN)));
         for t in &self.toasts {
             let err = t.kind == ToastKind::Error;
@@ -903,8 +949,8 @@ impl NoxxApp {
                 .into_any_element()
             } else {
                 // Slides up out of the player bar with a little overshoot.
-                body.with_animation(("toast-in", t.id), motion::anim(motion::MODAL_MS * 2).with_easing(motion::ease_spring), |d, t| {
-                    d.relative().opacity(t.min(1.0)).top(px(28.0 * (1.0 - t)))
+                body.with_animation(("toast-in", t.id), motion::anim(motion::MODAL_MS * 2).with_easing(motion::ease_spring), move |d, t| {
+                    d.relative().opacity(t.min(1.0)).top(px(from * (1.0 - t)))
                 })
                 .into_any_element()
             };
@@ -915,7 +961,7 @@ impl NoxxApp {
                 .absolute()
                 .left_0()
                 .right_0()
-                .bottom(px(bottom))
+                .map(|d| if top { d.top(px(inset_top + 60.0)) } else { d.bottom(px(bottom)) })
                 .flex()
                 .justify_center()
                 .child(col)

@@ -13,7 +13,9 @@ crate-type = ["cdylib"]
 # Empty on other platforms, so `cargo build --workspace` still works on the desktop.
 [target.'cfg(target_os = "android")'.dependencies]
 noxx = { path = "../.." }
-gpui-mobile = { package = "gpui-pre-mobile", git = "https://github.com/T4lk/gpui-mobile", branch = "noxx/gpui-pre-0.3.16", default-features = false }
+# `clipboard`: copy and paste go through the system clipboard (GpuiClipboard.java) instead of
+# an in-app store, so a link or code copied in the browser pastes into noxx.
+gpui-mobile = { package = "gpui-pre-mobile", git = "https://github.com/T4lk/gpui-mobile", branch = "noxx/gpui-pre-0.3.16", default-features = false, features = ["clipboard"] }
 android-activity = { version = "0.6", features = ["native-activity"] }
 android_logger = "0.15"
 # The version android-activity and gpui-mobile already use.

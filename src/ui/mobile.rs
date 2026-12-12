@@ -44,6 +44,13 @@ fn top_level(route: &Route) -> bool {
     matches!(route, Route::Home | Route::Discover | Route::Search | Route::Library(_))
 }
 
+/// Where a page's back button goes when there is no history (a deep link or start
+/// route): its tab's root, else Home.
+fn tab_root(route: &Route, full: bool) -> Route {
+    let tab = active_tab(route, full);
+    tabs().into_iter().find(|t| t.0 == tab).map_or(Route::Home, |t| t.3)
+}
+
 /// The top bar's title for a page (Home shows the noxx mark instead).
 fn page_title(route: &Route) -> &'static str {
     match route {
@@ -66,7 +73,12 @@ fn page_title(route: &Route) -> &'static str {
 impl NoxxApp {
     /// A round 40 px top bar button: a clear circle that fills while pressed.
     fn m_btn(&mut self, key: &str, glyph: IconName, size: f32, fg: Hsla, cx: &mut Context<Self>) -> Stateful<Div> {
-        self.surface(key.to_string(), c(TEXT).opacity(0.0), c(TEXT).opacity(0.08), c(TEXT).opacity(0.14), BTN / 2.0, cx)
+        self.m_btn_fill(key, glyph, size, fg, 0.0, cx)
+    }
+
+    /// `m_btn` on a tonal circle (`rest` opacity of TEXT), for the bar's standing buttons.
+    fn m_btn_fill(&mut self, key: &str, glyph: IconName, size: f32, fg: Hsla, rest: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.surface(key.to_string(), c(TEXT).opacity(rest), c(TEXT).opacity(rest + 0.06), c(TEXT).opacity(rest + 0.12), BTN / 2.0, cx)
             .size(px(BTN))
             .flex_none()
             .flex()
@@ -80,9 +92,17 @@ impl NoxxApp {
     /// mark on Home), the account and Settings. On Search it holds the search field.
     pub(super) fn compact_top_bar(&mut self, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let route = self.route.clone();
-        let back = (!top_level(&route) && !self.back.is_empty()).then(|| {
+        // Without history (deep link, start route) back goes to the page's tab root.
+        let back = (!top_level(&route)).then(|| {
             self.m_btn("m-back", IconName::ChevronLeft, 22.0, c(TEXT), cx)
-                .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if this.back.is_empty() {
+                        let full = super::glow::full_layout(&this.state.read(cx).prefs);
+                        this.go(tab_root(&this.route, full), cx);
+                    } else {
+                        this.go_back(cx);
+                    }
+                }))
         });
         let has_back = back.is_some();
         let mut bar = div()
@@ -138,7 +158,7 @@ impl NoxxApp {
             bar = bar.child(self.m_account(cx));
         }
         if !matches!(route, Route::Settings(_)) {
-            bar = bar.child(self.m_btn("m-settings", IconName::Settings, 20.0, c(DIM), cx).on_click(cx.listener(|this, _, _, cx| {
+            bar = bar.child(self.m_btn_fill("m-settings", IconName::Settings, 20.0, c(DIM), 0.08, cx).on_click(cx.listener(|this, _, _, cx| {
                 let tab = this.settings_tab;
                 this.go(Route::Settings(tab), cx)
             })));
@@ -194,31 +214,32 @@ impl NoxxApp {
     fn m_account(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let acct = self.state.read(cx).account.clone();
         let cell = self.cell("m-account");
-        let face = match (&acct.avatar, acct.signed_in && !acct.expired) {
-            (Some(a), true) => avatar(Some(a.as_str()), 30.0),
-            _ => div()
-                .size(px(30.0))
-                .rounded_full()
-                .bg(if acct.expired { c(DANGER) } else { c(TEXT).opacity(0.1) })
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(
-                    if acct.signed_in { IconName::User } else { IconName::Cloud },
-                    15.0,
-                    if acct.expired { c(ON_ACCENT) } else { c(DIM) },
-                ))
-                .into_any_element(),
+        // A full 40 px face: the avatar, or a tonal circle (danger when expired) whose
+        // fill is the surface's own, so it shows the press state.
+        let photo = acct.avatar.as_deref().filter(|_| acct.signed_in && !acct.expired).map(|a| avatar(Some(a), BTN));
+        let pressed = self.is_pressed("m-account");
+        let (rest, glyph, fg) = if acct.expired {
+            (c(DANGER), IconName::User, c(ON_ACCENT))
+        } else {
+            (c(TEXT).opacity(0.08), if acct.signed_in { IconName::User } else { IconName::Cloud }, c(DIM))
         };
-        self.surface("m-account", c(TEXT).opacity(0.0), c(TEXT).opacity(0.08), c(TEXT).opacity(0.14), BTN / 2.0, cx)
+        let body = self
+            .surface("m-account", rest, rest.opacity(rest.a + 0.06), rest.opacity(rest.a + 0.12), BTN / 2.0, cx)
             .size(px(BTN))
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .child(probe(&cell))
-            .child(face)
+            .child(probe(&cell));
+        let body = match photo {
+            // The photo covers the state layer: dim it while pressed instead.
+            Some(face) => body.child(face).when(pressed, |d| {
+                d.child(div().absolute().inset_0().rounded_full().bg(gpui::black().opacity(0.25)))
+            }),
+            None => body.child(icon(glyph, 18.0, fg)),
+        };
+        body
             .on_click(cx.listener(move |this, _, window, cx| {
                 let (signed, expired, name) = {
                     let a = &this.state.read(cx).account;
