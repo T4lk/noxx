@@ -49,6 +49,10 @@ pub struct GpuiOnly {
     pub motion_speed: f32,
     /// Shape badges hold still.
     pub shapes_still: bool,
+    /// Start when you sign in to Windows.
+    pub start_with_windows: bool,
+    /// That start opens the window (Prefs `start_in_tray` off).
+    pub start_shown: bool,
 }
 
 impl GpuiOnly {
@@ -61,6 +65,8 @@ impl GpuiOnly {
             cover_shape: p.cover_shape,
             motion_speed: p.motion_speed,
             shapes_still: !p.shapes_move,
+            start_with_windows: p.start_with_windows,
+            start_shown: !p.start_in_tray,
         }
     }
 }
@@ -566,6 +572,8 @@ pub fn to_gpui(c: &cp::Prefs, settings: &Settings, only: &GpuiOnly) -> Prefs {
         tray_on_close: settings.tray_on_close,
         media_keys: settings.media_keys,
         multi_instance: settings.multi_instance,
+        start_with_windows: only.start_with_windows,
+        start_in_tray: !only.start_shown,
         updates_auto: c.updates.auto,
         sound,
         sound_presets,
@@ -876,6 +884,11 @@ impl Saver {
         }
         if GpuiOnly::of(p) != GpuiOnly::of(&prev) {
             write_gpui_only(core.data_dir(), &GpuiOnly::of(p));
+        }
+        if (p.start_with_windows, p.start_in_tray) != (prev.start_with_windows, prev.start_in_tray) {
+            if let Err(e) = crate::system::autostart::set(p.start_with_windows, p.start_in_tray) {
+                log::warn!("autostart: {e}");
+            }
         }
         if let Some(e) = engine {
             if p.output_device != prev.output_device {

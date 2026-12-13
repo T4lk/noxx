@@ -22,6 +22,7 @@
 
 pub mod dialogs;
 pub mod hotkeys;
+pub mod autostart;
 pub mod keepawake;
 pub mod media;
 pub mod paths;

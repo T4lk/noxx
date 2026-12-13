@@ -75,6 +75,7 @@ pub enum Need {
     AutoLikes,
     SongCache,
     Enhancer,
+    Autostart,
     /// The background source is the album glow / the mesh / a picture / any.
     Glow,
     Mesh,
@@ -97,6 +98,7 @@ impl Need {
             Need::AutoLikes => p.auto_likes,
             Need::SongCache => p.song_cache,
             Need::Enhancer => p.sound.enhancer_on,
+            Need::Autostart => p.start_with_windows,
             Need::Glow => src == BgSource::Glow,
             Need::Mesh => src == BgSource::Mesh,
             Need::Image => src == BgSource::Image,
@@ -118,6 +120,7 @@ impl Need {
             Need::AutoLikes => "Turn on Keep liked songs downloaded first",
             Need::SongCache => "Turn on Keep songs you play first",
             Need::Enhancer => "Turn on High Quality first",
+            Need::Autostart => "Turn on Start with Windows first",
             Need::Glow => "Pick Album glow as the background first",
             Need::Mesh => "Pick Mesh as the background first",
             Need::Image => "Pick Picture as the background first",
@@ -282,6 +285,8 @@ pub const DEFS: &[Def] = &[
     Def { tab: Storage, group: "Tools", id: "tools", title: "yt-dlp", desc: "", keys: "required tools ytdlp youtube download", ..D },
     // ------------------------------------------------------------ Advanced: the app on your PC
     Def { tab: Advanced, group: "System", id: "tray", title: "Minimize to tray on close", desc: "Closing the window keeps noxx playing in the tray.", keys: "minimise", ..D },
+    Def { tab: Advanced, group: "System", id: "autostart", title: "Start with Windows", desc: "noxx starts when you sign in.", keys: "startup boot login autostart launch", ..D },
+    Def { tab: Advanced, group: "System", id: "autostart-tray", title: "Start in the tray", desc: "That start opens no window: noxx waits in the tray.", keys: "startup hidden minimized minimised background silent", need: Need::Autostart, ..D },
     Def { tab: Advanced, group: "System", id: "media-keys", title: "Capture media keys", desc: "Play/pause and next keys control noxx. Turn off if another app should get them.", keys: "keyboard play pause windows", ..D },
     Def { tab: Advanced, group: "System", id: "multi", title: "Allow multiple instances", desc: "For testing: lets you start a second window. Applies after restart.", keys: "window", ..D },
     // ------------------------------------------------------------ About

@@ -1030,6 +1030,12 @@ pub struct Prefs {
     pub tray_on_close: bool,
     pub media_keys: bool,
     pub multi_instance: bool,
+    /// Start when you sign in to Windows (GPUI-only, gpui-prefs.json).
+    #[serde(default)]
+    pub start_with_windows: bool,
+    /// That start opens no window: noxx waits in the tray.
+    #[serde(default = "yes")]
+    pub start_in_tray: bool,
     pub updates_auto: bool,
     // Sound
     pub sound: SoundPrefs,
@@ -1183,6 +1189,8 @@ impl Default for Prefs {
             tray_on_close: true,
             media_keys: true,
             multi_instance: false,
+            start_with_windows: false,
+            start_in_tray: true,
             updates_auto: true,
             sound: SoundPrefs::default(),
             sound_presets: Vec::new(),

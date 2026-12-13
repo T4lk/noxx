@@ -41,6 +41,8 @@ fn main() {
 
     // A second launch hands its arguments to the running noxx and exits.
     let argv: Vec<String> = std::env::args().collect();
+    // `--tray` (Start with Windows, in the tray): no window opens.
+    let wants_tray = system::autostart::wants_tray(&argv) && system::is_real();
     let single = !system::paths::early_multi_instance();
     let instance = match system::single_instance::acquire(&argv, single) {
         Ok(system::single_instance::Startup::Forwarded) => return,
@@ -100,8 +102,19 @@ fn main() {
         let saved = system::window::state_file()
             .and_then(|f| system::window::load_geometry(&f, system::window::MAIN_LABEL))
             .filter(|g| g.sane());
-        let (window_bounds, display_id) = system::window::initial_bounds(saved, cx)
+        let (mut window_bounds, display_id) = system::window::initial_bounds(saved, cx)
             .unwrap_or_else(|| (WindowBounds::Windowed(Bounds::centered(None, size(px(DEFAULT_W), px(DEFAULT_H)), cx)), None));
+        // Only with a tray icon to bring the window back from. A real hidden window is
+        // Windows-only; elsewhere it opens and minimizes.
+        let start_hidden = wants_tray && sys.has_tray();
+        let hidden_window = start_hidden && cfg!(windows);
+        if hidden_window {
+            if let WindowBounds::Maximized(b) = window_bounds {
+                // GPUI maximizes only a window it shows itself: the first show does it.
+                system::window::maximize_on_first_show();
+                window_bounds = WindowBounds::Windowed(b);
+            }
+        }
         let options = WindowOptions {
             window_bounds: Some(window_bounds),
             titlebar: Some(TitlebarOptions {
@@ -113,6 +126,8 @@ fn main() {
             window_decorations: Some(WindowDecorations::Client),
             display_id,
             app_id: Some("noxx".into()),
+            show: !hidden_window,
+            focus: !hidden_window,
             ..Default::default()
         };
         let (any_window, _root) = gpui_kit::open_window(options, cx, |window, cx| {
@@ -121,6 +136,9 @@ fn main() {
             cx.new(|cx| {
                 if let Some(saver) = saver {
                     cx.observe_window_bounds(window, move |_, window, _| {
+                        if system::window::first_show_pending() {
+                            return;
+                        }
                         saver.save_soon(system::window::WindowGeometry::of_window(window));
                     })
                     .detach();
@@ -133,6 +151,12 @@ fn main() {
         .expect("failed to open the window");
         let _ = any_window.update(cx, |_, window, cx| {
             sys.attach_window(system::window::hwnd_of(window));
+            if start_hidden {
+                if !hidden_window {
+                    system::window::hide(window, cx);
+                }
+                sys.set_window_visible(false);
+            }
             // Close to the tray when there is one and the setting is on.
             let (sys, state) = (sys.clone(), state.clone());
             window.on_window_should_close(cx, move |window, cx| {
@@ -163,9 +187,14 @@ fn main() {
         if let (Some(core), Some(track_of)) = (&core, track_of) {
             prefs_bridge::wire(state.clone(), core.clone(), track_of, cx);
         }
+        {
+            // Start with Windows keeps pointing at this noxx when it was moved.
+            let p = &state.read(cx).prefs;
+            system::autostart::repair(p.start_with_windows, p.start_in_tray);
+        }
         cx.on_app_quit(move |cx| {
             ui::mini::close(cx);
-            if let Some(saver) = &saver {
+            if let Some(saver) = saver.as_ref().filter(|_| !system::window::first_show_pending()) {
                 let _ = any_window.update(cx, |_, window, _| saver.save_now(&system::window::WindowGeometry::of_window(window)));
             }
             sys.shutdown();
@@ -184,6 +213,8 @@ fn main() {
             }
         })
         .detach();
-        cx.activate(true);
+        if !start_hidden {
+            cx.activate(true);
+        }
     });
 }

@@ -663,6 +663,8 @@ impl NoxxApp {
         m.insert("ly-karaoke", self.sw("ly-karaoke", |p| p.lyrics_karaoke, |p, v| p.lyrics_karaoke = v, cx));
         m.insert("ly-scroll", self.sw("ly-scroll", |p| p.lyrics_autoscroll, |p, v| p.lyrics_autoscroll = v, cx));
         m.insert("tray", self.sw("tray", |p| p.tray_on_close, |p, v| p.tray_on_close = v, cx));
+        m.insert("autostart", self.sw("autostart", |p| p.start_with_windows, |p, v| p.start_with_windows = v, cx));
+        m.insert("autostart-tray", self.sw("autostart-tray", |p| p.start_in_tray, |p, v| p.start_in_tray = v, cx));
         m.insert("media-keys", self.sw("media-keys", |p| p.media_keys, |p, v| p.media_keys = v, cx));
         m.insert("multi", self.sw("multi", |p| p.multi_instance, |p, v| p.multi_instance = v, cx));
         m.insert("mesh", self.sw("mesh", |p| p.mesh, |p, v| p.mesh = v, cx));

@@ -70,7 +70,10 @@ fn handle(
             if !args.is_empty() {
                 log::info!("second launch with {args:?}");
             }
-            show_window(window, sys, cx)
+            // A tray start that found noxx already running leaves the window alone.
+            if !system::autostart::wants_tray(&args) {
+                show_window(window, sys, cx)
+            }
         }
         SystemEvent::Tray(a) => match a {
             TrayAction::Show => show_window(window, sys, cx),
