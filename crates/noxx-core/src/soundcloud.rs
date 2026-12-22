@@ -16,7 +16,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex as StdMutex, OnceLock, RwLock};
+use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures::{stream, StreamExt};
@@ -26,6 +26,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::Mutex;
 use url::Url;
+
+use crate::sc_session::{Login, Renewal};
 
 const WEB_BASE: &str = "https://soundcloud.com";
 const API_BASE: &str = "https://api-v2.soundcloud.com";
@@ -117,6 +119,14 @@ pub struct Session {
     /// out the next one. "" for sign-ins that didn't pass it over.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub refresh_token: String,
+    /// When the access token runs out (unix seconds), for tokens that don't say it themselves
+    /// (0 = unknown).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub expires_at: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// What the browser sign-in hands over besides the token.
@@ -127,18 +137,50 @@ pub struct BrowserContext {
     pub refresh_token: String,
 }
 
-/// Where the web player renews its access token.
-const TOKEN_URL: &str = "https://secure.soundcloud.com/oauth/token";
-/// Renew this long before the access token expires.
+/// A request renews the access token when it expires this soon.
 const RENEW_MARGIN: Duration = Duration::from_secs(5 * 60);
+/// In the background it is renewed this long before, so requests never have to wait for it.
+const RENEW_EARLY: Duration = Duration::from_secs(2 * 3600);
+/// How often the background check looks at the login when nothing is wrong.
+const LOGIN_CHECK: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     pub logged_in: bool,
+    /// The login is over and only signing in again helps.
     pub expired: bool,
     pub username: String,
     pub avatar: String,
+    /// When this login ends (unix seconds) because it can't be renewed; None for one that
+    /// renews itself.
+    #[serde(default)]
+    pub ends_at: Option<u64>,
+}
+
+/// Why SoundCloud didn't take a like / unlike.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LikeFail {
+    /// The bot check in front of SoundCloud's write requests refused it.
+    BotCheck,
+    /// Not signed in, or the login doesn't work right now.
+    Login,
+    /// No connection, rate limit or server trouble: worth another try. `maybe`: it may have
+    /// arrived all the same.
+    Later { text: String, maybe: bool },
+    /// SoundCloud doesn't take this one.
+    Refused(u16),
+}
+
+impl LikeFail {
+    pub(crate) fn text(&self) -> String {
+        match self {
+            LikeFail::BotCheck => "SoundCloud's bot check refused it.".into(),
+            LikeFail::Login => ScError::NotLoggedIn.to_string(),
+            LikeFail::Later { text, .. } => text.clone(),
+            LikeFail::Refused(status) => format!("SoundCloud refused it ({status})."),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -172,14 +214,13 @@ pub struct SoundCloud {
     pub(crate) http: reqwest::Client,
     dir: PathBuf,
     client_id: Mutex<StoredClientId>,
-    session: RwLock<Option<Session>>,
-    /// Token SoundCloud answered 401 to. While it matches the saved one,
-    /// requests go out anonymously and the session reads as expired.
-    rejected_token: RwLock<String>,
+    pub(crate) login: Arc<Login>,
     streams: StdMutex<HashMap<String, (Instant, StreamInfo)>>,
-    on_expired: OnceLock<Box<dyn Fn() + Send + Sync>>,
-    /// One token refresh at a time (the refresh token is single use).
-    renew_lock: Mutex<()>,
+    /// The token /me last said yes to, and when.
+    known_good: StdMutex<Option<(String, Instant)>>,
+    /// Tests: a local server instead of SoundCloud.
+    #[cfg(test)]
+    test_base: std::sync::OnceLock<String>,
 }
 
 /// `{"app": "1733..."}` -> "1733..." (soundcloud.com/versions.json).
@@ -193,7 +234,7 @@ fn app_version_of(v: &Value) -> String {
 
 /// A 403 from DataDome (SoundCloud's bot protection) rather than from the API: its headers,
 /// or a captcha / DataDome body.
-fn is_datadome(dd_header: bool, body: &str) -> bool {
+pub(crate) fn is_datadome(dd_header: bool, body: &str) -> bool {
     let b = body.to_ascii_lowercase();
     dd_header || b.contains("captcha-delivery.com") || b.contains("datadome")
 }
@@ -204,16 +245,7 @@ fn datadome_of_set_cookie(h: &str) -> Option<String> {
     (!v.is_empty() && v.bytes().all(|b| b.is_ascii_graphic() && b != b',')).then(|| v.to_string())
 }
 
-/// The message for a refused like / unlike.
-fn like_refusal(status: u16, bot_check: bool) -> String {
-    if bot_check {
-        "SoundCloud's bot check (DataDome) blocked it. Sign in to SoundCloud again to sync.".into()
-    } else {
-        format!("SoundCloud refused it ({status}). Try again in a bit.")
-    }
-}
-
-fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
@@ -245,23 +277,46 @@ impl SoundCloud {
             .build()
             .expect("http client");
         let client_id = read_json::<StoredClientId>(&dir.join("soundcloud-client.json")).unwrap_or_default();
-        let session = read_json::<Session>(&dir.join("soundcloud-session.json")).filter(|s| !s.oauth_token.trim().is_empty());
         Self {
+            login: Arc::new(Login::load(dir.clone(), http.clone())),
             http,
             dir,
             client_id: Mutex::new(client_id),
-            session: RwLock::new(session),
-            rejected_token: RwLock::new(String::new()),
             streams: StdMutex::new(HashMap::new()),
-            on_expired: OnceLock::new(),
-            renew_lock: Mutex::new(()),
+            known_good: StdMutex::new(None),
+            #[cfg(test)]
+            test_base: Default::default(),
         }
     }
 
-    /// Called when the sign-in changes on its own: the saved token got rejected (so the UI
-    /// can offer a reconnect) or was renewed.
+    /// Called when the sign-in changes on its own: it ended (so the UI can offer a
+    /// reconnect), or works again.
     pub fn set_on_expired(&self, f: impl Fn() + Send + Sync + 'static) {
-        let _ = self.on_expired.set(Box::new(f));
+        self.login.set_on_change(f);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn use_test_server(&self, base: &str) {
+        let _ = self.test_base.set(base.to_string());
+    }
+
+    /// `base` (soundcloud.com or its API), or the local server of a test.
+    fn base<'a>(&'a self, base: &'a str) -> &'a str {
+        #[cfg(test)]
+        if let Some(t) = self.test_base.get() {
+            return t;
+        }
+        base
+    }
+
+    /// [`build_url`](Self::build_url) for a request about to go out.
+    fn request_url(&self, endpoint: &str, params: &[(&str, String)], client_id: &str) -> Result<Url> {
+        let url = Self::build_url(endpoint, params, client_id)?;
+        #[cfg(test)]
+        if let Some(t) = self.test_base.get() {
+            return Ok(Url::parse(&format!("{t}{}?{}", url.path(), url.query().unwrap_or(""))).unwrap());
+        }
+        Ok(url)
     }
 
     // ---------------- client id ----------------
@@ -290,7 +345,7 @@ impl SoundCloud {
     async fn scrape_client_id(&self) -> Result<String> {
         let html = self
             .http
-            .get(format!("{WEB_BASE}/discover"))
+            .get(format!("{}/discover", self.base(WEB_BASE)))
             .header(ACCEPT, "text/html")
             .send()
             .await
@@ -325,94 +380,83 @@ impl SoundCloud {
 
     // ---------------- session ----------------
 
-    fn saved_token(&self) -> Option<String> {
-        self.session.read().unwrap().as_ref().map(|s| s.oauth_token.clone())
-    }
-
     /// The saved token, when signed in.
     pub fn session_token(&self) -> Option<String> {
-        self.saved_token()
+        self.login.saved_token()
     }
 
     /// True when signed in and the saved token was rejected or expires within `margin`.
     /// SoundCloud's web tokens are JWTs that live about 24 hours; a token without a
     /// readable expiry only counts once it has been rejected.
     pub fn needs_renewal(&self, margin: Duration) -> bool {
-        let Some(token) = self.saved_token() else { return false };
-        if *self.rejected_token.read().unwrap() == token {
-            return true;
-        }
-        jwt_exp(&token).is_some_and(|exp| exp <= now_secs() + margin.as_secs())
+        self.login.is_due(margin)
     }
 
     /// The token to send, or None when logged out or the token was rejected.
     pub(crate) fn token(&self) -> Option<String> {
-        let token = self.saved_token()?;
-        if *self.rejected_token.read().unwrap() == token {
-            None
-        } else {
-            Some(token)
-        }
+        self.login.token()
     }
 
-    /// True when SoundCloud still accepts `token` on /me. Positive answers are remembered for
-    /// 10 minutes so a burst of 401s from one endpoint costs one check.
-    async fn token_still_valid(&self, token: &str, client_id: &str) -> bool {
-        static OK: StdMutex<Option<(String, Instant)>> = StdMutex::new(None);
-        if let Some((t, at)) = OK.lock().unwrap().as_ref() {
-            if t == token && at.elapsed() < Duration::from_secs(600) {
-                return true;
-            }
-        }
-        let Ok(mut url) = Url::parse(&format!("{API_BASE}/me")) else { return true };
-        url.query_pairs_mut().append_pair("client_id", client_id);
-        let res = self.http.get(url).header(ACCEPT, "application/json").header(AUTHORIZATION, format!("OAuth {token}")).send().await;
-        match res {
-            Ok(r) if r.status().is_success() => {
-                *OK.lock().unwrap() = Some((token.to_string(), Instant::now()));
-                true
-            }
-            Ok(r) => r.status().as_u16() != 401,
-            // Network trouble is not a dead login.
-            Err(_) => true,
-        }
+    /// One /me request with `token`: its status, or None without an answer.
+    async fn ask_me(&self, token: &str, client_id: &str) -> Option<(u16, Value)> {
+        let url = self.request_url("/me", &[], client_id).ok()?;
+        let r = self.http.get(url).header(ACCEPT, "application/json").header(AUTHORIZATION, format!("OAuth {token}")).send().await.ok()?;
+        let status = r.status().as_u16();
+        Some((status, r.json::<Value>().await.unwrap_or(Value::Null)))
     }
 
-    fn reject_token(&self, token: &str) {
-        let mut rejected = self.rejected_token.write().unwrap();
-        if rejected.as_str() != token {
-            *rejected = token.to_string();
-            drop(rejected);
-            if let Some(cb) = self.on_expired.get() {
-                cb();
+    /// True only when SoundCloud clearly refuses `token` on /me (401, twice when the token
+    /// itself says it should still work). Trouble of any other kind is not a dead login.
+    /// A yes is remembered for 10 minutes so a burst of 401s from one endpoint costs one check.
+    async fn token_is_dead(&self, token: &str, client_id: &str) -> bool {
+        if self.known_good.lock().unwrap().as_ref().is_some_and(|(t, at)| t == token && at.elapsed() < Duration::from_secs(600)) {
+            return false;
+        }
+        let tries = if jwt_exp(token).is_some_and(|exp| exp <= now_secs()) { 1 } else { 2 };
+        for n in 0..tries {
+            if n > 0 {
+                tokio::time::sleep(Duration::from_millis(RETRY_DELAYS_MS[1])).await;
+            }
+            match self.ask_me(token, client_id).await {
+                Some((401, _)) => {}
+                Some((200..300, _)) => {
+                    *self.known_good.lock().unwrap() = Some((token.to_string(), Instant::now()));
+                    return false;
+                }
+                _ => return false,
             }
         }
+        true
+    }
+
+    /// After a 401 for `token` (with a client id that was just checked): True when there is
+    /// a newer token to try. A dead token that can't be renewed now is set aside, so requests
+    /// go out anonymously; whether the login is over is up to [`Login`].
+    async fn recover(&self, token: &str, client_id: &str) -> bool {
+        if !self.token_is_dead(token, client_id).await {
+            return false;
+        }
+        if self.renew(token).await {
+            return true;
+        }
+        self.login.reject(token);
+        false
     }
 
     pub fn status(&self) -> Status {
-        let session = self.session.read().unwrap();
-        match session.as_ref() {
-            None => Status { logged_in: false, expired: false, username: String::new(), avatar: String::new() },
-            Some(s) => Status {
-                logged_in: true,
-                expired: *self.rejected_token.read().unwrap() == s.oauth_token,
-                username: s.username.clone(),
-                avatar: s.avatar.clone(),
-            },
-        }
+        self.login.status()
     }
 
     pub fn is_logged_in(&self) -> bool {
-        self.session.read().unwrap().is_some()
+        self.login.is_signed_in()
     }
 
     pub(crate) fn user_id(&self) -> Result<String> {
-        let session = self.session.read().unwrap();
-        let s = session.as_ref().ok_or(ScError::NotLoggedIn)?;
+        let s = self.login.session().ok_or(ScError::NotLoggedIn)?;
         if s.user_id.is_empty() {
             return Err(msg("The saved SoundCloud session has no user id. Reconnect it."));
         }
-        Ok(s.user_id.clone())
+        Ok(s.user_id)
     }
 
     /// Validates a token with /me and saves it as the session.
@@ -420,8 +464,8 @@ impl SoundCloud {
         self.login_with_browser_token(token, BrowserContext::default()).await
     }
 
-    /// [`login_with_token`](Self::login_with_token), keeping the browser's DataDome cookie
-    /// and user agent for likes.
+    /// [`login_with_token`](Self::login_with_token), keeping what the browser handed over
+    /// besides the token (the refresh token is what makes the login last).
     pub async fn login_with_browser_token(&self, token: &str, browser: BrowserContext) -> Result<Status> {
         let token = token.trim();
         if token.is_empty() {
@@ -429,20 +473,20 @@ impl SoundCloud {
         }
         let mut client_id = self.client_id(false).await?;
         let mut refreshed = false;
+        let mut attempt = 0usize;
         let me: Value = loop {
-            let mut url = Url::parse(&format!("{API_BASE}/me")).unwrap();
-            url.query_pairs_mut().append_pair("client_id", &client_id);
-            let res = self
-                .http
-                .get(url)
-                .header(ACCEPT, "application/json")
-                .header(AUTHORIZATION, format!("OAuth {token}"))
-                .send()
-                .await
-                .map_err(|e| msg(format!("SoundCloud request failed: {e}")))?;
-            let status = res.status().as_u16();
-            if res.status().is_success() {
-                break res.json().await.map_err(|e| msg(format!("Bad /me answer: {e}")))?;
+            let (status, me) = self.ask_me(token, &client_id).await.unwrap_or((0, Value::Null));
+            if (200..300).contains(&status) && me.is_object() {
+                break me;
+            }
+            // Don't throw a good sign-in away over a hiccup.
+            if !(400..500).contains(&status) && attempt < RETRY_DELAYS_MS.len() {
+                tokio::time::sleep(Duration::from_millis(RETRY_DELAYS_MS[attempt])).await;
+                attempt += 1;
+                continue;
+            }
+            if status == 0 {
+                return Err(msg("Could not reach SoundCloud. Check your connection and try again."));
             }
             if (status == 401 || status == 403) && !refreshed {
                 refreshed = true;
@@ -459,116 +503,82 @@ impl SoundCloud {
             datadome: browser.datadome,
             user_agent: browser.user_agent,
             refresh_token: browser.refresh_token,
+            expires_at: 0,
         };
-        write_json(&self.dir.join("soundcloud-session.json"), &session);
-        *self.session.write().unwrap() = Some(session);
-        self.rejected_token.write().unwrap().clear();
+        self.login.set(session);
         Ok(self.status())
-    }
-
-    /// Stores a renewed DataDome cookie in the session (and its file).
-    fn set_datadome(&self, v: &str) {
-        let mut g = self.session.write().unwrap();
-        if let Some(s) = g.as_mut().filter(|s| s.datadome != v) {
-            s.datadome = v.to_string();
-            write_json(&self.dir.join("soundcloud-session.json"), &*s);
-        }
     }
 
     /// True when the saved session holds a refresh token.
     pub fn can_renew(&self) -> bool {
-        self.session.read().unwrap().as_ref().is_some_and(|s| !s.refresh_token.is_empty())
+        self.login.can_renew()
     }
 
     /// Renews the access token when it expires within [`RENEW_MARGIN`] (or was rejected)
     /// and a refresh token is saved.
     pub async fn renew_if_due(&self) {
-        if self.can_renew() && self.needs_renewal(RENEW_MARGIN) {
-            if let Some(t) = self.saved_token() {
+        self.renew_within(RENEW_MARGIN).await;
+    }
+
+    async fn renew_within(&self, margin: Duration) {
+        if self.can_renew() && self.needs_renewal(margin) && self.login.wait().is_zero() {
+            if let Some(t) = self.login.saved_token() {
                 self.renew(&t).await;
             }
         }
     }
 
-    /// Swaps the saved refresh token for a new access token, the way the web player does.
+    /// Swaps the saved refresh token for a new access token (see [`crate::sc_session`]).
     /// `stale` is the token the caller found dead or expiring: when the saved one already
     /// differs, another caller renewed it meanwhile. True when there is a newer token.
     pub async fn renew(&self, stale: &str) -> bool {
-        let _one = self.renew_lock.lock().await;
-        let (token, refresh) = match self.session.read().unwrap().as_ref() {
-            Some(s) if s.oauth_token != stale => return true,
-            Some(s) if !s.refresh_token.is_empty() => (s.oauth_token.clone(), s.refresh_token.clone()),
-            _ => return false,
+        let client_id = match jwt_client_id(stale) {
+            None if self.can_renew() => self.client_id(false).await.ok(),
+            _ => None,
         };
-        let client_id = match jwt_client_id(&token) {
-            Some(c) => c,
-            None => match self.client_id(false).await {
-                Ok(c) => c,
-                Err(_) => return false,
-            },
-        };
-        let body = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("client_id", &client_id)
-            .append_pair("grant_type", "refresh_token")
-            .append_pair("refresh_token", &refresh)
-            .finish();
-        let res = self
-            .http
-            .post(TOKEN_URL)
-            .header(ACCEPT, "application/json")
-            .header(reqwest::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .header(ORIGIN, WEB_BASE)
-            .header(REFERER, format!("{WEB_BASE}/"))
-            .body(body)
-            .send()
-            .await;
-        let res = match res {
-            Ok(r) => r,
-            Err(e) => {
-                crate::logging::line(&self.dir, "warn", &format!("soundcloud: token refresh failed: {e}"));
-                return false;
-            }
-        };
-        let status = res.status().as_u16();
-        if !res.status().is_success() {
-            crate::logging::line(&self.dir, "warn", &format!("soundcloud: token refresh refused ({status})"));
-            if matches!(status, 400 | 401 | 403) {
-                // A used or revoked refresh token never works again: stop trying it.
-                let mut g = self.session.write().unwrap();
-                if let Some(s) = g.as_mut().filter(|s| s.refresh_token == refresh) {
-                    s.refresh_token.clear();
-                    write_json(&self.dir.join("soundcloud-session.json"), &*s);
+        self.login.renew(stale, client_id).await == Renewal::Renewed
+    }
+
+    /// The background check of the login (at launch, then when it says): renews it early,
+    /// looks again at a token that was refused, and completes a session without a user id.
+    /// Returns when to look again.
+    pub async fn keep_login(&self) -> Duration {
+        self.login.save_if_needed();
+        if !self.is_logged_in() {
+            return LOGIN_CHECK;
+        }
+        self.renew_within(RENEW_EARLY).await;
+        let Some(s) = self.login.session() else { return LOGIN_CHECK };
+        // Refused, not renewable, but by its own date still good: it may have been trouble on
+        // SoundCloud's side.
+        let second_look = self.login.is_rejected() && !self.can_renew() && jwt_exp(&s.oauth_token).is_none_or(|exp| exp > now_secs());
+        if second_look || (s.user_id.is_empty() && !self.login.is_rejected()) {
+            if let Ok(id) = self.client_id(false).await {
+                if let Some((200..300, me)) = self.ask_me(&s.oauth_token, &id).await {
+                    self.login.accept(&s.oauth_token);
+                    self.login.edit(|cur| {
+                        let fill = cur.oauth_token == s.oauth_token && cur.user_id.is_empty() && id_of(&me).is_some();
+                        if fill {
+                            cur.user_id = id_of(&me).unwrap_or_default();
+                        }
+                        fill
+                    });
                 }
             }
-            return false;
         }
-        let Ok(v) = res.json::<Value>().await else { return false };
-        let Some(access) = v["access_token"].as_str().map(str::trim).filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_graphic())) else {
-            crate::logging::line(&self.dir, "warn", "soundcloud: token refresh answer had no access token");
-            return false;
-        };
-        {
-            let mut g = self.session.write().unwrap();
-            let Some(s) = g.as_mut() else { return false };
-            s.oauth_token = access.to_string();
-            // Single use: keep the rotated one (or the same one if none came back).
-            if let Some(r) = v["refresh_token"].as_str().map(str::trim).filter(|r| !r.is_empty()) {
-                s.refresh_token = r.to_string();
-            }
-            write_json(&self.dir.join("soundcloud-session.json"), &*s);
+        if self.can_renew() && self.needs_renewal(RENEW_EARLY) {
+            return self.login.wait().clamp(Duration::from_secs(1), LOGIN_CHECK);
         }
-        self.rejected_token.write().unwrap().clear();
-        crate::logging::line(&self.dir, "info", "soundcloud: session renewed");
-        if let Some(cb) = self.on_expired.get() {
-            cb();
-        }
-        true
+        LOGIN_CHECK
+    }
+
+    /// Before the app exits: lets a renewal in flight finish (its answer is the next login).
+    pub fn close(&self) {
+        self.login.close(Duration::from_secs(8));
     }
 
     pub fn logout(&self) {
-        *self.session.write().unwrap() = None;
-        self.rejected_token.write().unwrap().clear();
-        let _ = std::fs::remove_file(self.dir.join("soundcloud-session.json"));
+        self.login.sign_out();
     }
 
     // ---------------- request core ----------------
@@ -621,10 +631,12 @@ impl SoundCloud {
         }
         let mut token = if with_login { self.token() } else { None };
         let mut refreshed = false;
+        // The client id is known to be current, so a 401 is about the login.
+        let mut id_is_fresh = false;
         let mut dropped_token = false;
         let mut attempt = 0usize;
         loop {
-            let url = Self::build_url(endpoint, params, &client_id)?;
+            let url = self.request_url(endpoint, params, &client_id)?;
             let mut req = self.http.get(url).header(ACCEPT, "application/json");
             if let Some(t) = &token {
                 req = req.header(AUTHORIZATION, format!("OAuth {t}"));
@@ -649,6 +661,7 @@ impl SoundCloud {
                 refreshed = true;
                 if let Ok(id) = self.client_id(true).await {
                     client_id = id;
+                    id_is_fresh = true;
                     continue;
                 }
             }
@@ -659,13 +672,9 @@ impl SoundCloud {
             if status == 401 && !dropped_token {
                 if let Some(t) = token.take() {
                     dropped_token = true;
-                    if !self.token_still_valid(&t, &client_id).await {
-                        // A dead token: swap the refresh token for a new one before giving up.
-                        if self.renew(&t).await {
-                            token = self.token();
-                        } else {
-                            self.reject_token(&t);
-                        }
+                    // A dead token: swap the refresh token for a new one before giving up.
+                    if id_is_fresh && self.recover(&t, &client_id).await {
+                        token = self.token();
                     }
                     continue;
                 }
@@ -684,39 +693,35 @@ impl SoundCloud {
     /// `client_id`, `app_version` and `app_locale` in the query, `Authorization: OAuth <token>`,
     /// `Origin` / `Referer` soundcloud.com, the web `Accept`, an empty body with
     /// `Content-Length: 0`. Unliking something that isn't liked (404) counts as done.
-    /// When the browser sign-in handed over the browser's DataDome cookie and user agent, they
-    /// go along too (`Cookie: datadome=…`, `x-datadome-clientid`, `User-Agent`), and a renewed
-    /// cookie from the answer is kept. DataDome may still refuse: it also fingerprints the
-    /// connection, which noxx can't make look like the browser's.
     ///
-    /// Write endpoints sit behind DataDome bot protection: without a DataDome cookie from a
-    /// real browser session SoundCloud may answer 403 with a captcha link. That refusal is
-    /// reported as such ([`like_refusal`]); the login is never marked expired from here.
+    /// Write endpoints sit behind DataDome bot protection, which may refuse noxx. noxx doesn't
+    /// try to get around that: the refusal is reported as [`LikeFail::BotCheck`].
     pub async fn set_like(&self, track_id: &str, on: bool) -> Result<()> {
-        let uid = self.user_id()?;
-        self.renew_if_due().await;
-        let token = self.token().ok_or(ScError::NotLoggedIn)?;
+        self.push_like(track_id, on).await.map_err(|e| msg(e.text()))
+    }
+
+    pub(crate) async fn push_like(&self, track_id: &str, on: bool) -> std::result::Result<(), LikeFail> {
+        let later = |text: String, maybe: bool| LikeFail::Later { text, maybe };
         if track_id.is_empty() || !track_id.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(msg("Not a SoundCloud track"));
+            return Err(LikeFail::Refused(404));
         }
+        self.renew_if_due().await;
+        let uid = self.user_id().map_err(|_| LikeFail::Login)?;
+        let mut token = self.token().ok_or(LikeFail::Login)?;
         let endpoint = format!("/users/{uid}/track_likes/{track_id}");
-        let mut client_id = self.client_id(false).await?;
+        let mut client_id = self.client_id(false).await.map_err(|e| later(e.to_string(), false))?;
         let app_version = self.app_version().await;
-        let (datadome, browser_ua) = self
-            .session
-            .read()
-            .unwrap()
-            .as_ref()
-            .map(|s| (s.datadome.clone(), s.user_agent.clone()))
-            .unwrap_or_default();
+        let (datadome, browser_ua) = self.login.session().map(|s| (s.datadome, s.user_agent)).unwrap_or_default();
         let mut refreshed = false;
+        let mut id_is_fresh = false;
+        let mut recovered = false;
         let mut attempt = 0usize;
         loop {
             let mut params = vec![("app_locale", "en".to_string())];
             if !app_version.is_empty() {
                 params.push(("app_version", app_version.clone()));
             }
-            let url = Self::build_url(&endpoint, &params, &client_id)?;
+            let url = self.request_url(&endpoint, &params, &client_id).map_err(|e| later(e.to_string(), false))?;
             let req = if on { self.http.put(url) } else { self.http.delete(url) };
             let mut req = req
                 .header(ACCEPT, "application/json, text/javascript, */*; q=0.01")
@@ -728,8 +733,6 @@ impl SoundCloud {
                 .header("Sec-Fetch-Mode", "cors")
                 .header("Sec-Fetch-Dest", "empty")
                 .body(Vec::<u8>::new());
-            // As the browser that signed in: its DataDome cookie, also as the header the web
-            // client sends, and its user agent (DataDome ties the cookie to it).
             if !datadome.is_empty() {
                 req = req.header(COOKIE, format!("datadome={datadome}")).header("x-datadome-clientid", datadome.as_str());
             }
@@ -738,44 +741,61 @@ impl SoundCloud {
             }
             let res = match req.send().await {
                 Ok(r) => r,
-                Err(e) if attempt < RETRY_DELAYS_MS.len() => {
+                Err(_) if attempt < RETRY_DELAYS_MS.len() => {
                     tokio::time::sleep(Duration::from_millis(RETRY_DELAYS_MS[attempt])).await;
                     attempt += 1;
-                    let _ = e;
                     continue;
                 }
-                Err(e) => return Err(msg(format!("SoundCloud request failed: {e}"))),
+                Err(e) => return Err(later("Could not reach SoundCloud.".into(), !e.is_connect())),
             };
             let status = res.status().as_u16();
-            // DataDome renews its cookie on answers (also on a refusal): keep the newest.
+            // DataDome renews its cookie on answers: keep the newest.
             if let Some(v) = res.headers().get_all(SET_COOKIE).iter().filter_map(|h| h.to_str().ok()).find_map(datadome_of_set_cookie) {
-                self.set_datadome(&v);
+                self.login.edit(|s| {
+                    let new = s.datadome != v;
+                    if new {
+                        s.datadome = v.clone();
+                    }
+                    new
+                });
             }
             if res.status().is_success() || (!on && status == 404) {
                 return Ok(());
             }
             let dd_header = res.headers().keys().any(|k| k.as_str().starts_with("x-datadome") || k.as_str() == "x-dd-b");
             let body = if status == 401 || status == 403 { res.text().await.unwrap_or_default() } else { String::new() };
-            let bot_check = is_datadome(dd_header, &body);
-            // A stale client_id can also give 401/403; a bot check won't change with a new one.
-            if (status == 401 || status == 403) && !refreshed && !bot_check {
+            if matches!(status, 401 | 403) && is_datadome(dd_header && status == 403, &body) {
+                return Err(LikeFail::BotCheck);
+            }
+            // A stale client_id can also give 401/403.
+            if (status == 401 || status == 403) && !refreshed {
                 refreshed = true;
                 if let Ok(id) = self.client_id(true).await {
                     client_id = id;
+                    id_is_fresh = true;
                     continue;
                 }
             }
-            // Never mark the whole session expired from here: write endpoints can refuse a
-            // like (rate limits, bot checks) while the login itself is fine. Reads decide that.
-            if status == 401 || status == 403 {
-                return Err(msg(like_refusal(status, bot_check)));
+            // Write endpoints can refuse a like while the login itself is fine: /me decides.
+            if status == 401 && id_is_fresh && !recovered {
+                recovered = true;
+                if self.recover(&token, &client_id).await {
+                    token = self.token().ok_or(LikeFail::Login)?;
+                    continue;
+                }
+                if self.login.is_rejected() {
+                    return Err(LikeFail::Login);
+                }
             }
-            if (status == 429 || status >= 500) && attempt < RETRY_DELAYS_MS.len() {
-                tokio::time::sleep(Duration::from_millis(RETRY_DELAYS_MS[attempt])).await;
-                attempt += 1;
-                continue;
+            if status == 429 || status >= 500 {
+                if status != 429 && attempt < RETRY_DELAYS_MS.len() {
+                    tokio::time::sleep(Duration::from_millis(RETRY_DELAYS_MS[attempt])).await;
+                    attempt += 1;
+                    continue;
+                }
+                return Err(later(format!("SoundCloud answered {status}."), status != 429));
             }
-            return Err(ScError::Status(status));
+            return Err(LikeFail::Refused(status));
         }
     }
 
@@ -786,7 +806,7 @@ impl SoundCloud {
         if let Some(v) = Some(CACHED.lock().unwrap().clone()).filter(|v| !v.is_empty()) {
             return v;
         }
-        let v = match self.http.get(format!("{WEB_BASE}/versions.json")).header(ACCEPT, "application/json").send().await {
+        let v = match self.http.get(format!("{}/versions.json", self.base(WEB_BASE))).header(ACCEPT, "application/json").send().await {
             Ok(r) if r.status().is_success() => r.json::<Value>().await.ok().map(|j| app_version_of(&j)).unwrap_or_default(),
             _ => String::new(),
         };
@@ -1036,13 +1056,13 @@ impl SoundCloud {
 // ------------------------------------------------------------------
 
 /// The `exp` claim (unix seconds) of a JWT, read without checking the signature.
-fn jwt_exp(token: &str) -> Option<u64> {
+pub(crate) fn jwt_exp(token: &str) -> Option<u64> {
     jwt_claims(token)?.get("exp")?.as_u64()
 }
 
 /// The `client_id` claim of a JWT: the web player refreshes with the client the token was
 /// issued to.
-fn jwt_client_id(token: &str) -> Option<String> {
+pub(crate) fn jwt_client_id(token: &str) -> Option<String> {
     jwt_claims(token)?.get("client_id")?.as_str().filter(|s| !s.is_empty()).map(str::to_string)
 }
 
@@ -1383,7 +1403,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("noxx-renew-test-{}", std::process::id()));
         let sc = SoundCloud::new(dir.clone());
         assert!(!sc.renew("x").await);
-        *sc.session.write().unwrap() = Some(Session {
+        sc.login.set(Session {
             oauth_token: "old".into(),
             user_id: "1".into(),
             username: "u".into(),
@@ -1391,6 +1411,7 @@ mod tests {
             datadome: String::new(),
             user_agent: String::new(),
             refresh_token: String::new(),
+            expires_at: 0,
         });
         assert!(!sc.can_renew());
         assert!(!sc.renew("old").await);
@@ -1399,13 +1420,129 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// SoundCloud against a local server (API, web pages and token endpoint).
+    fn mocked(dir: &crate::test_http::Tmp, base: &str, s: Session) -> SoundCloud {
+        std::fs::write(dir.0.join("soundcloud-client.json"), format!(r#"{{"client_id":"cid","at":{}}}"#, now_secs() - 60)).unwrap();
+        std::fs::write(dir.0.join("soundcloud-session.json"), serde_json::to_vec(&s).unwrap()).unwrap();
+        let mut sc = SoundCloud::new(dir.0.clone());
+        sc.login = Arc::new(Login::load_with(dir.0.clone(), sc.http.clone(), format!("{base}/oauth/token")));
+        sc.use_test_server(base);
+        sc
+    }
+
+    /// `good`: the token the API takes; without a login everything public works. `token`: the
+    /// token endpoint's answer. `web`: soundcloud.com is up (so a new client id can be read).
+    fn api(good: &str, token: (u16, String), web: bool) -> crate::test_http::Mock {
+        let good = format!("OAuth {good}");
+        let me = std::sync::OnceLock::<String>::new();
+        let m = std::sync::Arc::new(me);
+        let base = m.clone();
+        let mock = crate::test_http::Mock::start(move |r| match r.what.as_str() {
+            "POST /oauth/token" => (token.0, "", token.1.clone()),
+            "GET /discover" if web => (200, "", format!(r#"<script crossorigin src="{}/sndcdn.com/a.js"></script>"#, m.get().unwrap())),
+            "GET /sndcdn.com/a.js" => (200, "", r#"{client_id:"abcdefghijklmnopqrstuvwxyz"}"#.into()),
+            "GET /discover" => (503, "", String::new()),
+            "GET /versions.json" => (404, "", String::new()),
+            _ if r.auth.is_empty() || r.auth == good => (200, "", r#"{"id":1,"collection":[]}"#.into()),
+            _ => (401, "", "{}".into()),
+        });
+        base.set(mock.base.clone()).unwrap();
+        mock
+    }
+
+    #[tokio::test]
+    async fn a_refused_token_is_renewed_and_the_request_sent_again() {
+        use crate::test_http::{jwt, session, Tmp};
+        let dir = Tmp::new("sc-renew");
+        let new = jwt("t1", 86400);
+        let m = api(&new, (200, format!(r#"{{"access_token":"{new}","refresh_token":"r1"}}"#)), true);
+        // Still good by its own date, but SoundCloud says no.
+        let sc = mocked(&dir, &m.base, session(&jwt("t0", 9000), "r0"));
+        sc.api("/me/x", &[]).await.unwrap();
+        assert_eq!(sc.token(), Some(new));
+        assert!(!sc.status().expired);
+    }
+
+    #[tokio::test]
+    async fn trouble_after_a_restart_never_ends_a_good_login() {
+        use crate::test_http::{jwt, session, Tmp};
+        let old = jwt("t0", -60);
+        // The renewal can't be done right now: public requests work, the login is kept.
+        let dir = Tmp::new("sc-later");
+        let m = api("none", (503, String::new()), true);
+        let sc = mocked(&dir, &m.base, session(&old, "r0"));
+        sc.api("/tracks/1", &[]).await.unwrap();
+        sc.api("/tracks/1", &[]).await.unwrap();
+        assert!(!sc.status().expired && sc.can_renew());
+        assert_eq!(m.count("POST"), 1, "one try, not one per request");
+
+        // 401, but soundcloud.com can't be read: it may be the client id, so no verdict.
+        let dir = Tmp::new("sc-cid");
+        let m = api("none", (503, String::new()), false);
+        let good = jwt("t0", 9000);
+        let sc = mocked(&dir, &m.base, session(&good, ""));
+        let _ = sc.api("/tracks/1", &[]).await;
+        assert!(!sc.status().expired && sc.token() == Some(good.clone()));
+
+        // No network at all.
+        let dir = Tmp::new("sc-off");
+        let sc = mocked(&dir, "http://127.0.0.1:1", session(&good, ""));
+        assert!(sc.api("/tracks/1", &[]).await.is_err());
+        assert!(sc.keep_login().await > Duration::ZERO);
+        assert!(!sc.status().expired && sc.token() == Some(good));
+    }
+
+    #[tokio::test]
+    async fn one_endpoint_saying_no_is_not_a_dead_login_and_a_dead_one_is() {
+        use crate::test_http::{jwt, session, Mock, Tmp};
+        let t = jwt("t0", 9000);
+        let dir = Tmp::new("sc-scope");
+        let m = Mock::start(|r| match r.what.as_str() {
+            "GET /me" => (200, "", r#"{"id":1}"#.into()),
+            _ => (401, "", "{}".into()),
+        });
+        let sc = mocked(&dir, &m.base, session(&t, ""));
+        *sc.client_id.lock().await = StoredClientId { client_id: "cid".into(), at: now_secs() };
+        assert!(sc.api("/private", &[]).await.is_err());
+        assert!(!sc.status().expired);
+
+        let dir = Tmp::new("sc-dead");
+        let m = api("none", (400, r#"{"error":"invalid_grant"}"#.into()), true);
+        let sc = mocked(&dir, &m.base, session(&t, "r0"));
+        sc.api("/tracks/1", &[]).await.expect("public things still work");
+        assert!(sc.status().expired && !sc.can_renew());
+        assert!(matches!(sc.push_like("5", true).await, Err(LikeFail::Login)));
+        // SoundCloud takes the same token again later: no sign-in needed after all.
+        let m = api(&t, (400, String::new()), true);
+        let dir = Tmp::new("sc-back");
+        let sc = mocked(&dir, &m.base, session(&t, ""));
+        sc.login.reject(&t);
+        assert!(sc.status().expired);
+        sc.keep_login().await;
+        assert!(!sc.status().expired);
+    }
+
+    #[tokio::test]
+    async fn the_background_check_renews_early_and_fills_in_the_account() {
+        use crate::test_http::{jwt, session, Tmp};
+        let dir = Tmp::new("sc-early");
+        let new = jwt("t1", 86400);
+        let m = api(&new, (200, format!(r#"{{"access_token":"{new}","refresh_token":"r1"}}"#)), true);
+        let mut s = session(&jwt("t0", 3600), "r0");
+        s.user_id.clear();
+        let sc = mocked(&dir, &m.base, s);
+        assert!(sc.user_id().is_err());
+        sc.keep_login().await;
+        assert_eq!((sc.token(), sc.user_id().unwrap()), (Some(new), "1".to_string()));
+    }
+
     /// A dead token must not break public requests; the session reads as expired.
     #[tokio::test]
     #[ignore]
     async fn live_expired_token_falls_back_to_anonymous() {
         let dir = std::env::temp_dir().join("noxx-live-test-expired");
         let sc = SoundCloud::new(dir);
-        *sc.session.write().unwrap() = Some(Session {
+        sc.login.set(Session {
             oauth_token: "2-000000-000000-deadtokendeadtoken".into(),
             user_id: "1".into(),
             username: "x".into(),
@@ -1413,6 +1550,7 @@ mod tests {
             datadome: String::new(),
             user_agent: String::new(),
             refresh_token: String::new(),
+            expires_at: 0,
         });
         let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let f = fired.clone();
@@ -1438,14 +1576,14 @@ mod tests {
         assert!(is_datadome(false, r#"{"url":"https://geo.captcha-delivery.com/captcha/?initialCid=x"}"#));
         assert!(is_datadome(true, ""));
         assert!(!is_datadome(false, r#"{"errors":[{"error_message":"Forbidden"}]}"#));
-        assert!(like_refusal(403, true).contains("bot check"));
         assert_eq!(
             datadome_of_set_cookie("datadome=Ab~12_x; Max-Age=31536000; Domain=.soundcloud.com; Path=/; Secure; SameSite=Lax").as_deref(),
             Some("Ab~12_x")
         );
         assert_eq!(datadome_of_set_cookie("datadome=; Max-Age=0"), None);
         assert_eq!(datadome_of_set_cookie("sc_anonymous_id=1"), None);
-        assert!(like_refusal(403, false).contains("(403)"));
+        assert!(LikeFail::BotCheck.text().contains("bot check"));
+        assert!(LikeFail::Refused(403).text().contains("(403)"));
         assert_eq!(app_version_of(&serde_json::json!({ "app": "1733488523" })), "1733488523");
         assert_eq!(app_version_of(&serde_json::json!({ "app": 1733488523u64 })), "1733488523");
         assert_eq!(app_version_of(&serde_json::json!({})), "");
