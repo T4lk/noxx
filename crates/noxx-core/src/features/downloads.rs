@@ -19,7 +19,7 @@ use crate::hls::{media, mp4};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -30,7 +30,7 @@ use crate::AppHandle;
 use tokio::sync::Semaphore;
 use url::Url;
 
-use crate::soundcloud::{write_json, Track, USER_AGENT};
+use crate::soundcloud::{Track, USER_AGENT};
 
 const PARALLEL: usize = 2;
 const SEGMENTS_IN_FLIGHT: usize = 6;
@@ -103,10 +103,7 @@ pub(crate) fn dl(app: &AppHandle) -> Arc<Dl> {
     app.slots.downloads.get_or_init(|| {
         let data_dir = app.data_dir.clone();
         let default_folder = app.paths.default_download_dir.clone();
-        let saved: Index = std::fs::read(data_dir.join(INDEX_FILE))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let saved: Index = crate::store::load_json(&data_dir.join(INDEX_FILE)).unwrap_or_default();
         let items = saved.items.into_iter().map(|e| (e.track.id.clone(), e)).collect();
         let http = reqwest::Client::builder()
             .user_agent(USER_AGENT)
@@ -147,7 +144,7 @@ impl Dl {
         let me = self.clone();
         tokio::task::spawn_blocking(move || {
             let _g = me.save_lock.lock().unwrap();
-            write_json(&me.data_dir.join(INDEX_FILE), &snapshot);
+            crate::store::save_json(&me.data_dir.join(INDEX_FILE), &snapshot);
         });
     }
 
@@ -160,6 +157,15 @@ impl Dl {
         Some(job.view.clone())
     }
 
+    /// Forgets a download whose file was deleted. With its whole folder away (a drive that
+    /// isn't plugged in) it stays on the list.
+    fn missing(self: &Arc<Self>, id: &str, path: &Path) {
+        if deleted(path) {
+            self.inner.lock().unwrap().items.remove(id);
+            self.persist();
+        }
+    }
+
     fn drop_job(&self, id: &str, owner: &Arc<AtomicBool>) {
         self.inner.lock().unwrap().jobs.retain(|j| !(j.view.id == id && Arc::ptr_eq(&j.cancel, owner)));
     }
@@ -169,6 +175,10 @@ fn emit(app: &AppHandle, v: &JobView) {
     app.events.emit(crate::CoreEvent::DownloadProgress(v.clone()));
 }
 
+fn deleted(path: &Path) -> bool {
+    !path.exists() && path.parent().is_some_and(Path::is_dir)
+}
+
 /// The downloaded file of `id`, if it is still there. For the stream resolver.
 pub(crate) fn lookup(app: &AppHandle, id: &str) -> Option<(PathBuf, Track)> {
     let d = dl(app);
@@ -176,8 +186,7 @@ pub(crate) fn lookup(app: &AppHandle, id: &str) -> Option<(PathBuf, Track)> {
     if Path::new(&entry.path).is_file() {
         Some((PathBuf::from(entry.path), entry.track))
     } else {
-        d.inner.lock().unwrap().items.remove(id);
-        d.persist();
+        d.missing(id, Path::new(&entry.path));
         None
     }
 }
@@ -213,9 +222,8 @@ pub async fn handle(app: &AppHandle, cmd: &str, args: Value) -> super::Out {
             let entry = d.inner.lock().unwrap().items.get(&id).cloned();
             match entry {
                 Some(e) if Path::new(&e.path).is_file() => Ok(json!({ "path": e.path, "track": e.track })),
-                Some(_) => {
-                    d.inner.lock().unwrap().items.remove(&id);
-                    d.persist();
+                Some(e) => {
+                    d.missing(&id, Path::new(&e.path));
                     Ok(Value::Null)
                 }
                 None => Ok(Value::Null),
@@ -465,7 +473,9 @@ async fn fetch_youtube(app: &AppHandle, track: &Track, on: OnProgress<'_>) -> Re
     let vid = track.id.strip_prefix("yt:").unwrap_or(&track.id).to_string();
     let dir = app.st().data_dir.join("dl-tmp");
     let _ = std::fs::create_dir_all(&dir);
-    let tmp = dir.join(format!("{vid}.part"));
+    // The song cache may be fetching the same song.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let tmp = dir.join(format!("{vid}-{}.part", NEXT.fetch_add(1, Ordering::Relaxed)));
     on(0, 1);
     let info = app.yt.download(&vid, &tmp).await.map_err(Fail::Fatal)?;
 
@@ -494,12 +504,13 @@ async fn fetch_audio(app: &AppHandle, http: &reqwest::Client, track: &Track, can
                 // Not streamable on SoundCloud (region, Go+, removed): save the same song from YouTube.
                 let msg = e.to_string();
                 return match super::imports::youtube_alt(&sc, &track.title, &track.artist, track.duration).await {
-                    Some(alt) => {
+                    Ok(Some(alt)) => {
                         let mut a = fetch_youtube(app, &alt, on).await?;
                         a.preset = format!("youtube fallback, {}", a.preset);
                         Ok(a)
                     }
-                    None => Err(Fail::Fatal(format!("{msg} (no YouTube match either)"))),
+                    Ok(None) => Err(Fail::Fatal(format!("{msg} (no YouTube match either)"))),
+                    Err(e) => Err(Fail::Fatal(format!("{msg} (looking for it on YouTube failed: {e})"))),
                 };
             }
         };
@@ -538,14 +549,14 @@ fn status_fail(code: u16) -> Fail {
 }
 
 async fn fetch_progressive(http: &reqwest::Client, url: &str, cancel: &AtomicBool, on: OnProgress<'_>) -> Result<(Vec<u8>, &'static str), Fail> {
-    let mut res = http.get(url).send().await.map_err(|e| Fail::Fatal(format!("Download failed: {e}")))?;
+    let mut res = http.get(url).send().await.map_err(|e| Fail::Fatal(format!("Download failed: {}", e.without_url())))?;
     if !res.status().is_success() {
         return Err(status_fail(res.status().as_u16()));
     }
     let total = res.content_length().unwrap_or(0);
     let mut bytes = Vec::with_capacity(total as usize);
     on(0, total);
-    while let Some(chunk) = res.chunk().await.map_err(|e| Fail::Fatal(format!("Download interrupted: {e}")))? {
+    while let Some(chunk) = res.chunk().await.map_err(|e| Fail::Fatal(format!("Download interrupted: {}", e.without_url())))? {
         if cancel.load(Ordering::SeqCst) {
             return Err(Fail::Cancelled);
         }
@@ -572,7 +583,7 @@ async fn get_bytes(http: &reqwest::Client, url: &str, cancel: &AtomicBool) -> Re
         match http.get(url).send().await {
             Ok(r) if r.status().is_success() => match r.bytes().await {
                 Ok(b) => return Ok(b.to_vec()),
-                Err(e) => last = Fail::Fatal(format!("Download interrupted: {e}")),
+                Err(e) => last = Fail::Fatal(format!("Download interrupted: {}", e.without_url())),
             },
             Ok(r) => {
                 let f = status_fail(r.status().as_u16());
@@ -581,7 +592,7 @@ async fn get_bytes(http: &reqwest::Client, url: &str, cancel: &AtomicBool) -> Re
                 }
                 last = f;
             }
-            Err(e) => last = Fail::Fatal(format!("Download failed: {e}")),
+            Err(e) => last = Fail::Fatal(format!("Download failed: {}", e.without_url())),
         }
     }
     Err(last)
@@ -676,8 +687,13 @@ fn file_stem(track: &Track) -> String {
     let raw = format!("{} - {}", track.artist.trim(), track.title.trim());
     let mut s: String = raw.chars().filter(|c| !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') && !c.is_control()).collect();
     s = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if s.chars().count() > 150 {
-        s = s.chars().take(150).collect();
+    // Linux counts bytes (255 with the extension and the "[id]"), Windows characters.
+    if s.chars().count() > 150 || s.len() > 220 {
+        let mut bytes = 0;
+        s = s.chars().take(150).take_while(|c| {
+            bytes += c.len_utf8();
+            bytes <= 220
+        }).collect();
     }
     let s = s.trim_end_matches(['.', ' ']).trim().to_string();
     let upper = s.to_ascii_uppercase();
@@ -741,15 +757,18 @@ fn tag_file(path: &Path, track: &Track, album: &str, art: Option<Vec<u8>>) -> Re
 fn save(folder: &Path, track: &Track, album: &str, audio: Audio, art: Option<Vec<u8>>, existing: Option<&Path>) -> Result<SavedFile, String> {
     std::fs::create_dir_all(folder).map_err(|e| format!("Can't create the download folder: {e}"))?;
     let tmp = folder.join(format!(".riff-{}.{}", track.id, audio.ext));
-    std::fs::write(&tmp, &audio.bytes).map_err(|e| format!("Can't write the file: {e}"))?;
+    std::fs::write(&tmp, &audio.bytes).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("Can't write the file: {e}")
+    })?;
     if let Err(e) = tag_file(&tmp, track, album, art) {
         // Untagged audio is still worth keeping.
         eprintln!("[downloads] tagging {} ({}, {}): {e}", track.id, audio.protocol, audio.preset);
     }
+    // Two songs with the same name may finish at the same moment.
+    static PICK: Mutex<()> = Mutex::new(());
+    let _one = PICK.lock().unwrap_or_else(|e| e.into_inner());
     let path = pick_path(folder, track, audio.ext, existing);
-    if path.exists() {
-        let _ = std::fs::remove_file(&path);
-    }
     std::fs::rename(&tmp, &path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("Can't save the file: {e}")
@@ -814,6 +833,8 @@ async fn probe(app: &AppHandle, d: &Dl, id: &str) -> super::Out {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
 
     fn track(id: &str, artist: &str, title: &str) -> Track {
@@ -828,6 +849,43 @@ mod tests {
         assert_eq!(file_stem(&track("5", "con", "")), "con -");
         let long = "x".repeat(400);
         assert_eq!(file_stem(&track("4", "a", &long)).chars().count(), 150);
+    }
+
+    #[test]
+    fn long_names_fit_every_filesystem() {
+        let stem = file_stem(&track("4", "美波", &"カ".repeat(200)));
+        assert!(stem.len() <= 220 && stem.chars().count() > 60, "{}", stem.len());
+    }
+
+    #[test]
+    fn an_unplugged_drive_is_not_a_deleted_file() {
+        let dir = std::env::temp_dir().join(format!("noxx-dl-drive-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("a.mp3");
+        assert!(deleted(&f));
+        std::fs::write(&f, b"x").unwrap();
+        assert!(!deleted(&f));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!deleted(&f));
+    }
+
+    #[test]
+    fn same_named_songs_saved_at_once_keep_their_own_files() {
+        let dir = std::env::temp_dir().join(format!("noxx-dl-race-{}", std::process::id()));
+        let paths: HashSet<PathBuf> = std::thread::scope(|s| {
+            let jobs: Vec<_> = (0..8)
+                .map(|i| {
+                    let dir = &dir;
+                    s.spawn(move || {
+                        let audio = Audio { bytes: vec![i as u8; 100], ext: "mp3", protocol: String::new(), preset: String::new() };
+                        save(dir, &track(&i.to_string(), "Artist", "Song"), "", audio, None, None).unwrap().path
+                    })
+                })
+                .collect();
+            jobs.into_iter().map(|j| j.join().unwrap()).collect()
+        });
+        assert_eq!((paths.len(), std::fs::read_dir(&dir).unwrap().count()), (8, 8));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

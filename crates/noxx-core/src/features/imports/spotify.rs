@@ -238,7 +238,7 @@ fn load(dir: &Path) {
 }
 
 fn save(dir: &Path, g: &Session) {
-    let _ = std::fs::write(auth_path(dir), json!({ "clientId": g.client_id, "refreshToken": g.refresh }).to_string());
+    crate::store::save_json(&auth_path(dir), &json!({ "clientId": g.client_id, "refreshToken": g.refresh }));
 }
 
 impl Auth {

@@ -362,10 +362,6 @@ fn scan(roots: &Roots, old: &HashMap<String, Entry>, covers: &Path) -> (HashMap<
 // persistence / scope
 // ------------------------------------------------------------------
 
-fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
-}
-
 /// Loads roots + cache once (off the main thread); every command waits for it.
 async fn ensure_loaded(app: &AppHandle) {
     app.slots
@@ -374,8 +370,8 @@ async fn ensure_loaded(app: &AppHandle) {
         .get_or_init(|| async {
             let dir = data_dir(app);
             let (roots, list) = tokio::task::spawn_blocking(move || {
-                let roots: Roots = read_json(&dir.join(ROOTS_FILE)).unwrap_or_default();
-                let list: Vec<Entry> = read_json(&dir.join(CACHE_FILE)).unwrap_or_default();
+                let roots: Roots = crate::store::load_json(&dir.join(ROOTS_FILE)).unwrap_or_default();
+                let list: Vec<Entry> = crate::store::load_json(&dir.join(CACHE_FILE)).unwrap_or_default();
                 (roots, list)
             })
             .await
@@ -391,7 +387,7 @@ async fn ensure_loaded(app: &AppHandle) {
 }
 
 fn save_roots(app: &AppHandle, roots: &Roots) {
-    crate::soundcloud::write_json(&data_dir(app).join(ROOTS_FILE), roots);
+    crate::store::save_json(&data_dir(app).join(ROOTS_FILE), roots);
 }
 
 fn snapshot(app: &AppHandle) -> Value {
@@ -412,7 +408,7 @@ async fn run_scan(app: &AppHandle) {
     let res = tokio::task::spawn_blocking(move || {
         let (cache, order) = scan(&roots, &old, &dir.join(COVERS_DIR));
         let list: Vec<&Entry> = order.iter().filter_map(|p| cache.get(p)).collect();
-        crate::soundcloud::write_json(&dir.join(CACHE_FILE), &list);
+        crate::store::save_json(&dir.join(CACHE_FILE), &list);
         (cache, order)
     })
     .await;

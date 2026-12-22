@@ -18,6 +18,7 @@ pub mod paths;
 pub mod prefs;
 pub mod settings;
 pub mod soundcloud;
+pub mod store;
 pub mod stream;
 pub mod track;
 

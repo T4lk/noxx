@@ -55,7 +55,7 @@ pub(crate) struct SettingsState {
 }
 
 pub fn read_settings(dir: &Path) -> Settings {
-    std::fs::read(dir.join(SETTINGS_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    crate::store::load_json(&dir.join(SETTINGS_FILE)).unwrap_or_default()
 }
 
 /// Settings read before the core exists (single-instance has to be decided before the
@@ -85,7 +85,9 @@ impl SettingsState {
             g.clone()
         };
         if let Ok(b) = serde_json::to_vec_pretty(&s) {
-            let _ = std::fs::write(dir.join(SETTINGS_FILE), b);
+            if let Err(e) = crate::store::save_bytes(&dir.join(SETTINGS_FILE), &b) {
+                log::warn!("couldn't save {SETTINGS_FILE}: {e}");
+            }
         }
         s
     }

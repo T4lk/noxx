@@ -672,7 +672,7 @@ pub(crate) struct PrefsState {
 }
 
 pub fn read(dir: &Path) -> Prefs {
-    std::fs::read(dir.join(FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    crate::store::load_json(&dir.join(FILE)).unwrap_or_default()
 }
 
 impl PrefsState {
@@ -706,7 +706,7 @@ impl PrefsState {
         }
         let _g = self.write.lock().unwrap_or_else(|e| e.into_inner());
         let snapshot = self.get();
-        crate::soundcloud::write_json(&self.path, &snapshot);
+        crate::store::save_json(&self.path, &snapshot);
     }
 
     pub(crate) fn save_delay() -> Duration {

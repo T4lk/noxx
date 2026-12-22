@@ -7,7 +7,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::soundcloud::{write_json, Track};
+use crate::soundcloud::Track;
+use crate::store::{load_json, save_json};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,12 +53,12 @@ pub struct Library {
 impl Library {
     pub fn load(dir: &PathBuf) -> Self {
         let path = dir.join("library.json");
-        let data = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let data = load_json(&path).unwrap_or_default();
         Self { path, data }
     }
 
     fn save(&self) {
-        write_json(&self.path, &self.data);
+        save_json(&self.path, &self.data);
     }
 
     pub fn is_favorite(&self, id: &str) -> bool {
