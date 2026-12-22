@@ -7,7 +7,7 @@ use super::widgets::{cover, tip};
 use super::{Cmd, Layout, NoxxApp};
 use crate::app_state::Load;
 use crate::assets::icon;
-use crate::model::TrackRow;
+use crate::model::{Blocked, TrackRow};
 use crate::motion;
 use crate::theme::*;
 #[allow(unused_imports)]
@@ -15,6 +15,7 @@ use crate::theme::{px, rx, tx};
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use std::collections::HashSet;
 
 /// Scale and opacity of a coverflow card `d` steps from the focused one (the steps
 /// `covers::flow_at` eases between).
@@ -54,7 +55,14 @@ impl NoxxApp {
         let st = self.state.read(cx);
         let title = || enter(heading("Fresh picks, stations and radio", "Discover"), "dc-head", 0);
         let feed = match &st.discover {
-            Load::Ready(d) => d.clone(),
+            Load::Ready(d) => {
+                let mut d = d.clone();
+                // "Don't play this" takes effect here at once, not with the next batch.
+                if !st.prefs.blocked.is_empty() {
+                    d.wave = unblocked(d.wave, &st.prefs.blocked);
+                }
+                d
+            }
             other => {
                 let el = Self::loading_state(other).unwrap_or_else(|| div().into_any_element());
                 return self.page("discover", vec![title(), el]);
@@ -424,6 +432,17 @@ impl NoxxApp {
     }
 }
 
+fn unblocked(wave: Vec<TrackRow>, blocked: &[Blocked]) -> Vec<TrackRow> {
+    let (mut keys, mut artists) = (HashSet::new(), HashSet::new());
+    for b in blocked {
+        match b {
+            Blocked::Song { key, .. } => keys.insert(key.clone()),
+            Blocked::Artist { name } => artists.insert(name.to_lowercase()),
+        };
+    }
+    wave.into_iter().filter(|t| !keys.contains(&t.key) && !artists.contains(&t.artist.to_lowercase())).collect()
+}
+
 /// Whole cards to move for a wheel delta of `lines` (signed, + = forward). GPUI reports each
 /// notch as `per_notch` lines (3 by default on Windows), so one notch is one card; fractions
 /// from high-resolution wheels add up in `acc` until they make a notch. `None`: the system
@@ -472,6 +491,16 @@ mod tests {
         assert_eq!(wheel_steps(&mut acc, 1.0, Some(1.0)), 1.0);
         assert_eq!(wheel_steps(&mut acc, 1.0, None), 1.0);
         assert_eq!(wheel_steps(&mut acc, -1.0, None), -1.0);
+    }
+
+    #[test]
+    fn blocked_songs_leave_the_wave() {
+        use super::{Blocked, TrackRow, unblocked};
+        let t = |key: &str, artist: &str| TrackRow { key: key.into(), artist: artist.into(), ..Default::default() };
+        let wave = vec![t("sc:1", "Ann"), t("sc:2", "Bob"), t("yt:3", "Cy")];
+        let blocked = [Blocked::Song { key: "sc:1".into(), title: "x".into(), artist: "Ann".into() }, Blocked::Artist { name: "bob".into() }];
+        let left: Vec<String> = unblocked(wave, &blocked).into_iter().map(|t| t.key).collect();
+        assert_eq!(left, ["yt:3"]);
     }
 
     #[test]

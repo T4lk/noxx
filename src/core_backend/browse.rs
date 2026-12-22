@@ -301,6 +301,10 @@ pub async fn home(c: &Arc<Core>, conv: &Conv, sources: MusicSources) -> anyhow::
                 }
             }
         }
+        // Nothing blocked, skipped or already saved, and no edits or hour-long sets.
+        if let Ok(v) = c.call("discover.sift", json!({ "tracks": &all })).await {
+            all = tracks_of(&v);
+        }
         if !all.is_empty() {
             feed.trending = dedupe(conv.rows(&all), usize::MAX);
             feed.trending_title = "Trending in your genres".into();
@@ -349,141 +353,26 @@ pub async fn discover(c: &Arc<Core>, conv: &Conv, sources: MusicSources) -> anyh
     Ok(feed)
 }
 
-/// discover.js waveBasis().
-fn wave_basis(n: usize) -> String {
-    if n >= 5 {
-        "Songs picked from your likes and what you play".into()
-    } else {
-        "Picked from what's trending. Like a few songs to make it yours".into()
-    }
-}
-
-/// My Wave (discover.js loadWave): SoundCloud picks from your likes and recent plays,
-/// YouTube Music radio from your YouTube songs, interleaved; 30 songs.
+/// My Wave: new songs from everything the listener finishes, repeats and likes (the core's
+/// `discover.my_wave` picks and ranks them); 30 songs and a line on what they are based on.
 pub async fn wave(c: &Arc<Core>, refresh: bool, sources: MusicSources, avoid: &[String]) -> anyhow::Result<(Vec<Track>, String)> {
-    let favs = c.library().favorites();
-    let recent: Vec<Track> = c.history().list(Some(100)).await.map(|h| h.into_iter().map(|e| e.track).collect()).unwrap_or_default();
-    let sc_favs: Vec<&Track> = favs.iter().filter(|t| is_sc(t)).collect();
-    let mut seen_recent = HashSet::new();
-    let sc_recent: Vec<&Track> = recent.iter().filter(|t| is_sc(t) && seen_recent.insert(t.id.clone())).take(20).collect();
-
-    let mut seeds: Vec<(String, f64)> = Vec::new();
-    for (i, t) in sc_favs.iter().take(40).enumerate() {
-        seeds.push((t.id.clone(), if i < 10 { 3.0 } else { 2.0 }));
-    }
-    for (i, t) in sc_recent.iter().enumerate() {
-        match seeds.iter_mut().find(|s| s.0 == t.id) {
-            Some(s) => s.1 += 1.0,
-            None => seeds.push((t.id.clone(), (2.0 * 0.9f64.powi(i as i32)).max(0.6))),
-        }
-    }
-    let basis = wave_basis(sc_favs.len() + sc_recent.len());
-    if seeds.len() < 5 && use_sc(sources) {
-        if let Ok(tr) = c.soundcloud().trending().await {
-            for t in tr.iter().filter(|t| is_sc(t)).take(12) {
-                if !seeds.iter().any(|s| s.0 == t.id) {
-                    seeds.push((t.id.clone(), 0.5));
-                }
-            }
-        }
-    }
-    let mut heard: Vec<String> = favs.iter().take(400).map(|t| t.id.clone()).collect();
-    heard.extend(recent.iter().take(60).map(|t| t.id.clone()));
-    let mut skip: HashSet<String> = heard.iter().cloned().collect();
-    skip.extend(avoid.iter().cloned());
-
-    let yt_seeds: Vec<Track> = {
-        let mut seen = HashSet::new();
-        recent.iter().filter(|t| is_yt(t)).take(3).chain(favs.iter().filter(|t| is_yt(t))).filter(|t| seen.insert(t.id.clone())).take(5).cloned().collect()
+    let from = match (use_sc(sources), use_yt(sources)) {
+        (true, false) => "sc",
+        (false, true) => "yt",
+        _ => "both",
     };
-    if (seeds.is_empty() || !use_sc(sources)) && (yt_seeds.is_empty() || !use_yt(sources)) {
-        return Err(anyhow!("Save at least 5 tracks to tune My Wave"));
-    }
-    let want_sc = use_sc(sources) && !seeds.is_empty();
-    let want_yt = use_yt(sources) && !yt_seeds.is_empty();
-    let yt_limit = if want_sc { 15 } else { 30 };
-    let (sc_list, yt_lists) = tokio::join!(
-        async {
-            if !want_sc {
-                return Vec::new();
-            }
-            let seeds: Vec<Value> = seeds.iter().map(|(id, w)| json!({ "id": id, "weight": w })).collect();
-            match c.discover().wave(json!({ "seeds": seeds, "heard": heard, "avoid": avoid, "refresh": refresh, "limit": 30 })).await {
-                Ok(v) => tracks_of(&v),
-                Err(e) => {
-                    log::warn!("wave: {e:#}");
-                    Vec::new()
-                }
-            }
-        },
-        async {
-            if !want_yt {
-                return Vec::new();
-            }
-            futures::future::join_all(
-                yt_seeds.iter().map(|t| async move { c.youtube().related(t.id.trim_start_matches("yt:"), 15).await.unwrap_or_default() }),
-            )
-            .await
-        }
-    );
-    // Round-robin over the YouTube radios, without songs you know.
-    let mut yt: Vec<Track> = Vec::new();
-    let mut seen = HashSet::new();
-    let longest = yt_lists.iter().map(Vec::len).max().unwrap_or(0);
-    'outer: for i in 0..longest {
-        for l in &yt_lists {
-            if let Some(t) = l.get(i)
-                && !skip.contains(&t.id)
-                && seen.insert(t.id.clone())
-            {
-                yt.push(t.clone());
-                if yt.len() >= yt_limit {
-                    break 'outer;
-                }
-            }
-        }
-    }
-    let sc_list: Vec<Track> = sc_list.into_iter().filter(|t| !avoid.contains(&t.id)).collect();
-    let mut out = Vec::new();
-    for i in 0..sc_list.len().max(yt.len()) {
-        for t in [sc_list.get(i), yt.get(i)].into_iter().flatten() {
-            if out.len() < 30 {
-                out.push(t.clone());
-            }
-        }
-    }
-    if out.is_empty() {
-        return Err(anyhow!("Nothing for My Wave right now. Try again in a moment."));
-    }
-    Ok((out, basis))
+    let v = c.call("discover.my_wave", json!({ "sources": from, "avoid": avoid, "refresh": refresh, "limit": 30 })).await?;
+    Ok((tracks_of(&v["tracks"]), s(&v, "basis")))
 }
 
 // ------------------------------------------------------------------ radio
 
-/// Song radio (discover.js startRadio): SoundCloud related tracks in the seed's genre,
-/// YouTube Music radio for YouTube songs; anything else (local files) is first matched
-/// to the same song on SoundCloud or YouTube Music by artist, title and length.
+/// Song radio and autoplay (`discover.radio`): songs like the seed, on its platform. Anything
+/// that isn't on SoundCloud or YouTube (local files) is first matched to the same song there
+/// by artist, title and length. `avoid` is the queue, first song first.
 pub async fn radio(c: &Arc<Core>, seed: Track, avoid: Vec<String>) -> anyhow::Result<Vec<Track>> {
     let seed = if is_sc(&seed) || is_yt(&seed) { seed } else { match_seed(c, &seed).await.ok_or_else(|| anyhow!("Couldn't find “{}” online to start a radio", seed.title))? };
-    let mut list = if let Some(vid) = seed.id.strip_prefix("yt:") {
-        c.youtube().related(vid, 25).await?
-    } else {
-        tracks_of(&c.discover().radio(json!({ "seed": seed, "avoid": avoid, "limit": 20 })).await?)
-    };
-    list.retain(|t| t.id != seed.id && !avoid.contains(&t.id));
-    if list.is_empty() && !is_yt(&seed) {
-        // A SoundCloud upload with no usable related tracks: YouTube Music's radio for
-        // the same song.
-        let q = format!("{} {}", seed.artist, seed.title);
-        let twin = c.youtube().search(YtSource::Music, &q, 0).await.ok().and_then(|l| {
-            l.into_iter().find(|x| seed.duration == 0 || x.duration.abs_diff(seed.duration) <= 8)
-        });
-        if let Some(t) = twin {
-            list = c.youtube().related(t.id.trim_start_matches("yt:"), 25).await.unwrap_or_default();
-            list.retain(|x| x.id != t.id && !avoid.contains(&x.id));
-        }
-    }
-    Ok(list)
+    Ok(tracks_of(&c.discover().radio(json!({ "seed": seed, "avoid": avoid, "limit": 20 })).await?))
 }
 
 async fn match_seed(c: &Arc<Core>, t: &Track) -> Option<Track> {

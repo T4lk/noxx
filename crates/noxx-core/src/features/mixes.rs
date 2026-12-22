@@ -30,6 +30,9 @@
 //! startup when older than 12 h, and when history / likes have changed a lot since.
 
 mod engine;
+pub(crate) mod taste;
+#[cfg(test)]
+mod eval;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,6 +45,7 @@ use serde_json::{json, Value};
 use crate::AppHandle;
 
 use crate::soundcloud::{artwork, collection, id_of, map_track, playable, str_of, unwrap_item, write_json, SoundCloud, Track};
+use taste::{Knobs, Taste};
 use engine::{Item, Mix, Plan, Rejects, Sources, MAX_TRACKS};
 
 const FILE: &str = "mixes.json";
@@ -51,7 +55,9 @@ const SOURCES_FILE: &str = "mixes-sources.json";
 // 5: every mix but On Repeat / Repeat Rewind fills to 50 with about half new songs; era mixes get new songs of their decade
 // 6: one clear style per mix: sub-genre mixes (and Daily Mixes about one) only take new songs that
 //    name the sub-genre; genre-less YouTube songs need an artist the mix knows; shorter mixes over off-genre filler
-const VERSION: u32 = 6;
+// 7: built from how songs were received (taste.rs): skips count against, repeats count less and
+//    less, new songs ranked by taste and not shared between mixes while there are others
+const VERSION: u32 = 7;
 /// SoundCloud seeds per plan that get a YouTube Music twin (more are tried when some have none).
 const TWIN_SEEDS: usize = 4;
 const TWIN_TRIES: usize = 6;
@@ -234,7 +240,7 @@ pub async fn handle(app: &AppHandle, cmd: &str, args: Value) -> super::Out {
             let id = args["id"].as_str().unwrap_or_default().to_string();
             let c = cache_async(app).await.ok_or("Mixes aren't ready yet")?;
             let m = c.mixes.iter().find(|m| m.id == id).ok_or_else(|| format!("No mix called {id}"))?;
-            serde_json::to_value(m).map_err(|e| e.to_string())
+            serde_json::to_value(&*unblocked(m, &blocks(app))).map_err(|e| e.to_string())
         }
         "refresh" => {
             if args["wait"].as_bool().unwrap_or(false) {
@@ -246,6 +252,29 @@ pub async fn handle(app: &AppHandle, cmd: &str, args: Value) -> super::Out {
             }
         }
         _ => Err(format!("mixes: unknown command {cmd}")),
+    }
+}
+
+/// "Don't play this" songs and artists, as they are now.
+fn blocks(app: &AppHandle) -> Option<Taste> {
+    app.prefs.with(|p| {
+        (!p.blocked.is_empty()).then(|| {
+            let mut t = Taste::new(Knobs::default());
+            t.block(&p.blocked);
+            t
+        })
+    })
+}
+
+/// A cached mix without what was blocked since it was built.
+fn unblocked<'a>(m: &'a Mix, blocks: &Option<Taste>) -> std::borrow::Cow<'a, Mix> {
+    match blocks {
+        Some(b) if m.tracks.iter().any(|t| b.is_blocked(t)) => {
+            let mut m = m.clone();
+            m.tracks.retain(|t| !b.is_blocked(t));
+            std::borrow::Cow::Owned(m)
+        }
+        _ => std::borrow::Cow::Borrowed(m),
     }
 }
 
@@ -262,6 +291,7 @@ fn summary(m: &Mix) -> Value {
 fn list_json(app: &AppHandle, c: Option<&Cache>, src: Sources) -> Value {
     let error = app.slots.mixes.last_error.lock().unwrap().clone();
     let building = app.slots.mixes.building.load(Ordering::SeqCst);
+    let blocks = blocks(app);
     match c {
         Some(c) => json!({
             "builtAt": c.built_at,
@@ -269,7 +299,7 @@ fn list_json(app: &AppHandle, c: Option<&Cache>, src: Sources) -> Value {
             "building": building,
             "error": error,
             "sources": src.as_str(),
-            "mixes": c.mixes.iter().map(summary).collect::<Vec<_>>(),
+            "mixes": c.mixes.iter().map(|m| summary(&unblocked(m, &blocks))).collect::<Vec<_>>(),
             "artists": c.artists,
         }),
         None => json!({ "builtAt": 0, "building": building, "error": error, "sources": src.as_str(), "mixes": [], "artists": [] }),
@@ -329,6 +359,33 @@ async fn run_build(app: &AppHandle) -> Result<(), String> {
 // ------------------------------------------------------------------
 // inputs
 // ------------------------------------------------------------------
+
+/// What the listener likes right now: read fresh each time, so a skip, a like or "Don't play
+/// this" counts from the next song on.
+pub(crate) async fn taste(app: &AppHandle) -> Arc<Taste> {
+    let app = app.clone();
+    let learn = move || {
+        let plays = super::history::heard(&app);
+        let (likes, saved) = {
+            let l = app.lib.lock().unwrap_or_else(|e| e.into_inner());
+            let at = |t: &Track| l.data.liked_at.get(&t.id).map_or(0, |a| (*a).max(0) as u64);
+            let likes: Vec<(Track, u64)> = l.data.favorites.iter().map(|t| (t.clone(), at(t))).collect();
+            let saved: Vec<Track> = l.data.playlists.iter().flat_map(|p| p.tracks.iter().cloned()).collect();
+            (likes, saved)
+        };
+        let mut t = Taste::learn(&plays, &likes, &saved, now_ms(), Knobs::default());
+        app.prefs.with(|p| t.block(&p.blocked));
+        t
+    };
+    Arc::new(tokio::task::spawn_blocking(learn).await.expect("taste"))
+}
+
+/// YouTube's share of new songs for these seeds ("both" sources).
+pub(crate) fn new_share(seeds: &[(Track, f64)]) -> f64 {
+    let yt: f64 = seeds.iter().filter(|s| engine::is_yt(&s.0)).map(|s| s.1).sum();
+    let all: f64 = seeds.iter().map(|s| s.1).sum();
+    engine::new_share(Sources::Both, if all > 0.0 { yt / all } else { 0.0 })
+}
 
 fn likes(app: &AppHandle) -> Vec<Track> {
     app.st().lib.lock().map(|l| l.data.favorites.clone()).unwrap_or_default()
@@ -634,6 +691,32 @@ async fn top_up(app: &AppHandle, plan: &Plan, known: &Known, src: Sources) -> (V
     let ((sc, mut r), (yt, ry)) = futures::join!(sc, yt);
     r.add(ry);
     (engine::blend(sc, yt, share), r)
+}
+
+/// New songs for one mix in the order to use them: nothing blocked, skipped or heard in the
+/// last month, no edits, the listener's taste next to how the sources ranked them, and songs
+/// other mixes already have (`used`) last.
+fn tidy(taste: &Taste, plan: &Plan, src: Sources, fresh: &[(Track, Vec<String>)], used: &HashSet<String>) -> Vec<(Track, Vec<String>)> {
+    let n = fresh.len().max(1) as f64;
+    let cands: Vec<taste::Candidate> = fresh
+        .iter()
+        .enumerate()
+        .filter(|(_, (t, _))| !taste.is_stale(t, 30) && !taste::is_junk(t))
+        .map(|(i, (t, _))| {
+            let again = taste::versions(t).iter().any(|k| used.contains(k));
+            taste::Candidate { track: t.clone(), near: 1.0 - 0.7 * i as f64 / n - if again { 2.0 } else { 0.0 } }
+        })
+        .collect();
+    let yt = cands.iter().filter(|c| engine::is_yt(&c.track)).count();
+    let opts = taste::Rerank {
+        limit: cands.len(),
+        // `finish` caps artists itself (an artist mix's own one is free).
+        per_artist: 0,
+        yt_share: Some(side_share(plan, src, yt < cands.len(), yt > 0)),
+        ..Default::default()
+    };
+    let fams: HashMap<&str, &Vec<String>> = fresh.iter().map(|(t, f)| (t.id.as_str(), f)).collect();
+    taste::rerank(taste, cands, &opts).into_iter().map(|t| { let f = fams[t.id.as_str()].clone(); (t, f) }).collect()
 }
 
 /// The YouTube share of a plan's new songs when one side may have nothing.
@@ -994,13 +1077,23 @@ async fn artist_cards(sc: &SoundCloud, items: &[Item]) -> Vec<Value> {
 async fn build(app: &AppHandle) -> Result<Cache, String> {
     let sc: Arc<SoundCloud> = app.st().sc.clone();
     let likes = likes(app);
-    let hist = history(app).await;
     let now = now_ms();
+    let taste = taste(app).await;
+    // Songs that were heard, not just started, newest first.
+    let hist: Vec<(Track, u64)> = {
+        let app = app.clone();
+        tokio::task::spawn_blocking(move || super::history::heard(&app))
+            .await
+            .map(|v| v.into_iter().rev().filter(|h| taste::verdict(h) > 0.0).map(|h| (h.track, h.at)).collect())
+            .unwrap_or_default()
+    };
     let old = cache_async(app).await;
     let mut items = engine::build_items(&likes, &hist, now);
     let lists = playlists(app);
     let saved: Vec<Track> = lists.iter().flat_map(|(_, t)| t.iter().cloned()).collect();
     engine::add_saved(&mut items, &saved);
+    items.retain(|it| !taste.is_blocked(&it.track));
+    engine::weigh(&mut items, &taste);
     if items.is_empty() {
         return Ok(Cache { version: VERSION, built_at: now, sources: sources(app).as_str().into(), ..Default::default() });
     }
@@ -1085,25 +1178,30 @@ async fn build(app: &AppHandle) -> Result<Cache, String> {
     let style = |text: String| async move { style_of(app, &text).await };
     let style = &style;
     let mut built: Vec<Mix> = Vec::new();
+    // New songs already in a mix: the next ones take others first.
+    let mut used: HashSet<String> = HashSet::new();
+    let taste = &taste;
     for group in plans.chunks(3) {
         let done = join_all(group.iter().map(|p| async move {
             let tp = with_twins(p, twins, fam, src);
             // Era mixes search the user's top genres of their decade (`Plan::families`).
-            let (mix, rejected) = if p.decade > 0 {
-                let (fresh, r) = era_top_up(scr, dir, &tp, &p.families, known, src, style).await;
-                (engine::finish(p, &fresh, now), r)
-            } else {
-                let (mut fresh, mut r) = top_up(app, &tp, known, src).await;
-                let mut mix = engine::finish(p, &fresh, now);
-                // Still under 50: more related tracks from more seeds (same genre checks).
-                if engine::tops_up(&p.kind) && mix.as_ref().map_or(0, |m| m.tracks.len()) < MAX_TRACKS {
-                    let (more, rm) = more_related(scr, &tp, known, src, 60, style).await;
-                    fresh.extend(more);
-                    r.add(rm);
-                    mix = engine::finish(p, &fresh, now);
-                }
-                (mix, r)
-            };
+            if p.decade > 0 {
+                return era_top_up(scr, dir, &tp, &p.families, known, src, style).await;
+            }
+            let (mut fresh, mut r) = top_up(app, &tp, known, src).await;
+            // Still under 50: more related tracks from more seeds (same genre checks).
+            let size = engine::finish(p, &tidy(taste, &tp, src, &fresh, &HashSet::new()), now).map_or(0, |m| m.tracks.len());
+            if engine::tops_up(&p.kind) && size < MAX_TRACKS {
+                let (more, rm) = more_related(scr, &tp, known, src, 60, style).await;
+                fresh.extend(more);
+                r.add(rm);
+            }
+            (fresh, r)
+        }))
+        .await;
+        for (p, (fresh, rejected)) in group.iter().zip(done) {
+            let fresh = tidy(taste, &with_twins(p, twins, fam, src), src, &fresh, &used);
+            let mix = engine::finish(p, &fresh, now);
             let n = mix.as_ref().map_or(0, |m| m.tracks.len());
             let style_name = engine::style_key(p.family.as_deref(), p.sub.as_deref());
             if engine::tops_up(&p.kind) && n < MAX_TRACKS {
@@ -1115,10 +1213,12 @@ async fn build(app: &AppHandle) -> Result<Cache, String> {
             } else if rejected.total() > 0 {
                 log(&format!("{} [{style_name}]: {} off-genre / {} unsure new songs dropped", p.title, rejected.off, rejected.unsure));
             }
-            mix
-        }))
-        .await;
-        built.extend(done.into_iter().flatten());
+            if let Some(m) = &mix {
+                let new: HashSet<&str> = fresh.iter().map(|(t, _)| t.id.as_str()).collect();
+                used.extend(m.tracks.iter().filter(|t| new.contains(t.id.as_str())).flat_map(taste::versions));
+            }
+            built.extend(mix);
+        }
     }
     // Renumber Daily Mixes in case one was too small.
     let mut n = 0u8;
