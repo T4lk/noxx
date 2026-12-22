@@ -27,7 +27,8 @@ powershell -ExecutionPolicy Bypass -File scripts/package-android.ps1
 ```
 
 gives `dist/noxx_<version>_arm64-debug.apk` (debug-signed, arm64, Android 8.0+).
-Install with `adb install -r <apk>`; logs: `adb logcat -s noxx`.
+Install with `adb install -r <apk>`; logs: `adb logcat -s noxx`, or Settings > Storage >
+Logs > Share log on the phone (the end of `noxx.log`, without logins and links' private parts).
 
 ## Build on Linux
 

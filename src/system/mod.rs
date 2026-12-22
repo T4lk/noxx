@@ -23,6 +23,7 @@
 pub mod back;
 pub mod dialogs;
 pub mod haptic;
+pub mod share;
 pub mod insets;
 #[cfg(not(target_os = "android"))]
 pub mod hotkeys;
@@ -222,6 +223,13 @@ impl SystemHandle {
     pub fn set_media_flags(&self, liked: bool, shuffle: bool) {
         if let Some(m) = &self.inner.media {
             m.set_flags(liked, shuffle);
+        }
+    }
+
+    /// Nothing plays, but the next song is on its way (Android stays awake for it).
+    pub fn set_media_loading(&self, on: bool) {
+        if let Some(m) = &self.inner.media {
+            m.set_loading(on);
         }
     }
 

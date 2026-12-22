@@ -15,10 +15,57 @@ pub fn logs_dir() -> Option<PathBuf> {
     crate::system::paths::data_dir().map(|d| d.join("logs"))
 }
 
+/// Android's logger: every line goes to logcat, noxx's own (and other crates' warnings) also to
+/// `noxx.log`.
+#[cfg(target_os = "android")]
+struct Both {
+    logcat: Box<dyn log::Log>,
+    data: PathBuf,
+}
+
+#[cfg(target_os = "android")]
+impl log::Log for Both {
+    fn enabled(&self, m: &log::Metadata) -> bool {
+        m.level() <= log::max_level()
+    }
+    fn log(&self, r: &log::Record) {
+        if !self.enabled(r.metadata()) {
+            return;
+        }
+        self.logcat.log(r);
+        if in_file(r.target(), r.level()) {
+            let level = r.level().as_str().to_ascii_lowercase();
+            noxx_core::logging::write_line(&self.data, &level, &format!("{}: {}", r.target(), r.args()));
+        }
+    }
+    fn flush(&self) {
+        self.logcat.flush();
+    }
+}
+
+/// Which lines Android keeps in `noxx.log`: the user can share that file, so what other crates
+/// merely mention (opened links, devices, fonts) stays out.
+#[cfg(any(target_os = "android", test))]
+fn in_file(target: &str, level: log::Level) -> bool {
+    level <= if target.starts_with("noxx") { log::Level::Info } else { log::Level::Warn }
+}
+
+/// Android: sends the `log` crate to `logcat` and to `noxx.log`. `NOXX_DATA_DIR` must be set.
+#[cfg(target_os = "android")]
+pub fn start_android(logcat: Box<dyn log::Log>) {
+    let logger: Box<dyn log::Log> = match crate::system::paths::data_dir() {
+        Some(data) => Box::new(Both { logcat, data }),
+        None => logcat,
+    };
+    if log::set_boxed_logger(logger).is_ok() {
+        log::set_max_level(log::LevelFilter::Info);
+    }
+}
+
 /// Starts logging and installs the panic hook.
 pub fn init() {
     let data = crate::system::paths::data_dir();
-    // Android: noxx-android already sent `log` to logcat.
+    // Android: `start_android` has set the logger.
     let filed = cfg!(target_os = "android") || data.as_deref().is_some_and(noxx_core::logging::install_logger);
     if !filed {
         env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -92,6 +139,14 @@ mod tests {
         left.sort();
         assert_eq!(left, ["crash-20261203-120000.log", "crash-20261204-120000.log", "noxx.log"]);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_shared_log_has_noxx_and_warnings() {
+        use log::Level::*;
+        assert!(in_file("noxx::os", Info) && in_file("noxx_core::store", Error) && in_file("noxx_android::media", Info));
+        assert!(in_file("wgpu_core", Warn) && !in_file("gpui_mobile::android::jni", Info));
+        assert!(!in_file("noxx", Debug));
     }
 
     #[test]

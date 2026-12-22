@@ -294,7 +294,7 @@ pub const DEFS: &[Def] = &[
     Def { tab: Storage, group: "Folders", id: "music", title: "Music folders", desc: "", keys: "my files local folders rescan", ..D },
     Def { tab: Storage, group: "Folders", id: "dl-folder", title: "Download folder", desc: "", keys: "downloads", ..D },
     Def { tab: Storage, group: "Folders", id: "offline", title: "Offline library", desc: "", keys: "downloads downloaded", ..D },
-    Def { tab: Storage, group: "Folders", id: "logs", title: "Logs", desc: "noxx's log and crash reports. Send these with a bug report.", keys: "crash log logs debug bug report", ..D },
+    Def { tab: Storage, group: "Folders", id: "logs", title: "Logs", desc: if cfg!(target_os = "android") { "noxx's log, to send with a bug report. Logins are left out." } else { "noxx's log and crash reports. Send these with a bug report." }, keys: "crash log logs debug bug report share", ..D },
     Def { tab: Storage, group: "Tools", id: "tools", title: "yt-dlp", desc: "", keys: "required tools ytdlp youtube download", ..D },
     // ------------------------------------------------------------ Advanced: the app on your PC
     Def { tab: Advanced, group: "System", id: "tray", title: "Minimize to tray on close", desc: "Closing the window keeps noxx playing in the tray.", keys: "minimise", ..D },
@@ -345,7 +345,7 @@ pub fn def(id: &str) -> Option<&'static Def> {
 const DESKTOP_ONLY: &[&str] = &[
     "no-hand", "mini-open", "mini-pos", "mini-cover", "mini-viz", "mini-min",
     "discord", "dc-shows", "dc-line1", "dc-line2", "dc-image", "dc-large-text", "dc-logo", "dc-time", "dc-listen",
-    "dc-custom-label", "dc-custom-url", "dc-paused", "dc-reset", "yt-tools", "tools", "logs",
+    "dc-custom-label", "dc-custom-url", "dc-paused", "dc-reset", "yt-tools", "tools",
     "tray", "autostart", "autostart-tray", "media-keys", "multi", "keys", "updates",
     // Android routes the sound itself (headphones and Bluetooth take over on their own);
     // cpal's list there also holds the earpiece and telephony outputs, and pinning one
@@ -651,8 +651,15 @@ mod tests {
             assert_eq!(left == 0, t == Advanced, "{n}: {left} rows left on Android");
         }
         // What the phone visibly uses stays.
-        for id in ["ui-scale", "font-scale", "radius", "th-accent", "bg-source", "bg-media", "ban-media", "reduce", "frame-rate", "cover-shape", "np-cover", "xfade", "eq", "sources"] {
+        for id in ["ui-scale", "font-scale", "radius", "th-accent", "bg-source", "bg-media", "ban-media", "reduce", "frame-rate", "cover-shape", "np-cover", "xfade", "eq", "sources", "logs"] {
             assert!(!hidden(id), "{id} is hidden on Android");
+        }
+    }
+
+    #[test]
+    fn a_phone_has_no_desktop_windows_or_startup_rows() {
+        for d in DEFS.iter().filter(|d| d.group == "Mini player" || d.need == Need::Autostart || d.desc.contains("tray") || d.title.contains("Windows")) {
+            assert!(DESKTOP_ONLY.contains(&d.id), "{} shows on Android", d.id);
         }
     }
 

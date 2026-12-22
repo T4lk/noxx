@@ -649,8 +649,10 @@ impl NoxxApp {
             "logs",
             self.btn(
                 "logs",
-                "Open folder",
+                if cfg!(target_os = "android") { "Share log" } else { "Open folder" },
                 |this, _, cx| match crate::crashlog::logs_dir() {
+                    // An app's own folder can't be opened on Android.
+                    Some(_) if cfg!(target_os = "android") => this.share_log(cx),
                     Some(d) => {
                         let _ = std::fs::create_dir_all(&d);
                         if let Err(e) = crate::system::dialogs::open_path(&d) {
@@ -664,6 +666,25 @@ impl NoxxApp {
             ),
         );
         m
+    }
+
+    /// Android: offers the end of noxx's log to the other apps, without anything private.
+    fn share_log(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            // Android refuses to pass on more than about 1 MB.
+            let read = || crate::system::paths::data_dir().map(|d| noxx_core::logging::shareable(&d, 800, 200_000)).unwrap_or_default();
+            let text = cx.background_executor().spawn(async move { read() }).await;
+            let _ = this.update(cx, |this, cx| {
+                if text.is_empty() {
+                    return this.info("The log is empty", cx);
+                }
+                if let Some(Err(e)) = crate::system::share::text(&text) {
+                    log::warn!("share log: {e}");
+                    this.info("Couldn't share the log", cx);
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn advanced_ctls(&mut self, cx: &mut Context<Self>) -> Ctls {

@@ -13,6 +13,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Keeps the phone and its Wi-Fi awake while music plays with the screen off. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
     <!-- Vulkan feature declaration.
          `required="false"` allows the app to fall back to OpenGL ES on
          devices without Vulkan support. -->
@@ -39,6 +42,8 @@
 
     <application
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="false"
         android:hardwareAccelerated="true"
         android:largeHeap="true"
         android:icon="@mipmap/ic_launcher"

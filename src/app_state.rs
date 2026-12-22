@@ -1063,7 +1063,9 @@ impl AppState {
         let seq = self.sign_in_seq;
         self.signing_in = true;
         self.set_sign_in_step(None, cx);
-        if browser {
+        // Android: the page opens inside noxx, and the outcome is a toast, not the window's card.
+        let in_app = noxx_core::platform::has_web_login();
+        if browser && !in_app {
             self.toast("Follow the steps in your browser to connect SoundCloud", cx);
         }
         let f = self.backend.sign_in(browser);
@@ -1074,6 +1076,13 @@ impl AppState {
             }
             s.signing_in = false;
             match r {
+                Ok(a) if in_app => {
+                    if a.signed_in {
+                        s.toast(connected_text(&a), cx);
+                    }
+                    s.set_account(a, cx);
+                    s.reload_library(cx);
+                }
                 Ok(a) => {
                     s.set_sign_in_step(a.signed_in.then(|| SignInStep::Done(connected_text(&a))), cx);
                     cx.spawn(async move |this, cx| {
@@ -1362,6 +1371,11 @@ impl AppState {
                 }
             }
         }
+    }
+
+    /// The queue ran out and the music goes on once more songs are here.
+    pub fn next_loading(&self) -> bool {
+        self.refill.waiting()
     }
 
     /// Extend the queue with songs like the last ones (radio / autoplay).

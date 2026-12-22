@@ -1,30 +1,35 @@
 //! The native library the noxx APK loads. `android-activity` calls [`android_main`] on its
-//! own thread; it sets up logcat, the app's folders and GPUI's Android platform, then runs
+//! own thread; it sets up the app's folders, the log and GPUI's Android platform, then runs
 //! noxx as on the desktop. It returns when the activity is destroyed.
 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 fn android_main(app: android_activity::AndroidApp) {
-    android_logger::init_once(
-        android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("noxx"),
-    );
-    log::info!("android_main");
-
     // noxx and noxx-core keep everything under NOXX_DATA_DIR; the default download folder
     // comes from HOME and temp files from TMPDIR. All inside the app's private storage.
-    match app.internal_data_path() {
+    let data = app.internal_data_path();
+    match &data {
         Some(data) => {
             let tmp = data.join("tmp");
             let _ = std::fs::create_dir_all(&tmp);
             // SAFETY: nothing else of ours runs yet, and no other thread reads the
             // environment this early.
             unsafe {
-                std::env::set_var("NOXX_DATA_DIR", &data);
-                std::env::set_var("HOME", &data);
+                std::env::set_var("NOXX_DATA_DIR", data);
+                std::env::set_var("HOME", data);
                 std::env::set_var("TMPDIR", &tmp);
             }
+            forget_web_pages(data);
         }
-        None => log::error!("no internal data path: settings and the library won't be kept"),
+        None => {}
+    }
+    // Only now: the log file is in the data folder.
+    noxx::start_logging(Box::new(android_logger::AndroidLogger::new(
+        android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("noxx"),
+    )));
+    log::info!("android_main");
+    if data.is_none() {
+        log::error!("no internal data path: settings and the library won't be kept");
     }
 
     let _platform = gpui_mobile::android::jni::init_platform(&app);
@@ -38,6 +43,7 @@ fn android_main(app: android_activity::AndroidApp) {
     noxx::set_back_to_background(Box::new(to_background));
     // A light tick on long-press menus, likes and confirmed swipes.
     noxx::set_haptic(Box::new(haptic));
+    noxx::set_share_text(Box::new(share_text));
     // "Keep awake" while playing: the window keeps the screen on. NativeActivity posts the
     // flag change to the UI thread, so this may run on any thread.
     let window = app.clone();
@@ -398,6 +404,7 @@ mod media {
             Update::NowPlaying(_) => "metadata",
             Update::Playback(_) => "playback",
             Update::Flags { .. } => "flags",
+            Update::Loading(_) => "loading",
             Update::Enabled(_) => "enabled",
             Update::Shutdown => "release",
         };
@@ -469,6 +476,14 @@ mod media {
                     &[JValue::Bool(*liked), JValue::Bool(*shuffle)],
                 )?;
             }
+            Update::Loading(on) => {
+                env.call_static_method(
+                    &cls,
+                    jni_str!("setLoading"),
+                    jni_sig!("(Z)V"),
+                    &[JValue::Bool(*on)],
+                )?;
+            }
             Update::Enabled(on) => {
                 env.call_static_method(
                     &cls,
@@ -514,6 +529,40 @@ mod media {
         log::info!("media session: {action:?}");
         noxx::android_media::action(action);
     }
+}
+
+/// Deletes what a sign-in page left on the phone when noxx was killed during it, or by a noxx
+/// before it cleaned up itself (`NoxxWebLogin.forget`). Before any WebView exists: Android
+/// makes the folder (next to `files`) anew for the next one.
+#[cfg(target_os = "android")]
+fn forget_web_pages(files: &std::path::Path) {
+    if let Some(root) = files.parent() {
+        let _ = std::fs::remove_dir_all(root.join("app_webview"));
+    }
+}
+
+/// Android's share sheet with `text` (`dev.noxx.NoxxShare`).
+#[cfg(target_os = "android")]
+fn share_text(text: &str) -> Result<(), String> {
+    use gpui_mobile::android::jni::{activity, find_app_class, with_env};
+    use jni::objects::JValue;
+    with_env(|env| {
+        let act = activity(env)?;
+        let cls = find_app_class(env, "dev.noxx.NoxxShare")?;
+        let r = env.new_string(text).and_then(|t| {
+            env.call_static_method(
+                &cls,
+                jni::jni_str!("text"),
+                jni::jni_sig!("(Landroid/app/Activity;Ljava/lang/String;)V"),
+                &[JValue::Object(&act), JValue::Object(&t)],
+            )
+            .map(drop)
+        });
+        if env.exception_check() {
+            env.exception_clear();
+        }
+        r.map_err(|e| e.to_string())
+    })
 }
 
 /// `activity.moveTaskToBack(true)`: Home's Back sends noxx to the background like the Home
