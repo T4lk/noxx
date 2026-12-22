@@ -43,6 +43,9 @@ pub const FAMILY_NAMES: &[(&str, &str)] = &[
     ("latin", "Latin"),
     ("jazz", "Jazz"),
     ("folk", "Folk"),
+    ("reggae", "Reggae & Dub"),
+    ("synthwave", "Synthwave"),
+    ("afro", "Afrobeats"),
 ];
 
 /// Genre field values too broad to name a mix after.
@@ -57,6 +60,13 @@ pub fn family_label(f: &str) -> String {
 
 pub fn family_rank(f: &str) -> usize {
     FAMILY_NAMES.iter().position(|(k, _)| *k == f).unwrap_or(99)
+}
+
+/// A genre field that names no genre ("Dance & EDM", "Electronic").
+pub fn is_generic(genre: &str) -> bool {
+    let g = genre.trim().to_lowercase();
+    let words: Vec<&str> = g.split(['&', '/', ',']).map(str::trim).filter(|w| !w.is_empty()).collect();
+    words.iter().all(|w| GENERIC.contains(w))
 }
 
 pub fn title_case(s: &str) -> String {

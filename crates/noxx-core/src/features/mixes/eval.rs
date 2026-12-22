@@ -443,6 +443,52 @@ fn recs_report() {
     }
 }
 
+/// How the radio's genre check changed on a real log: song pairs only, nothing is sent.
+/// Prints counts; `NOXX_RECS_SAMPLE` also prints some pairs, for reading on this computer.
+#[test]
+#[ignore]
+fn radio_fit_report() {
+    let Ok(dir) = std::env::var("NOXX_RECS_DATA") else { return println!("NOXX_RECS_DATA is not set") };
+    let w = load(std::path::Path::new(&dir));
+    let mut seen = HashSet::new();
+    let all: Vec<&Track> = w.plays.iter().map(|p| &p.track).chain(w.likes.iter().map(|l| &l.0)).chain(&w.saved).chain(&w.others).filter(|t| seen.insert(t.id.clone())).collect();
+    let mut seeds: Vec<&Track> = all.iter().copied().filter(|t| !t.genre.trim().is_empty()).collect();
+    seeds.sort_by(|a, b| taste::noise(&a.id, 1).total_cmp(&taste::noise(&b.id, 1)));
+    seeds.truncate(150);
+    let names = ["same kind", "family", "neighbour / no genre", "hardly", "unrelated"];
+    // Rows: the old verdict; columns: the new step.
+    let mut n = [[0usize; 5]; 4];
+    let mut samples: HashMap<(usize, usize), Vec<String>> = HashMap::new();
+    for s in &seeds {
+        for t in all.iter().filter(|t| t.id != s.id) {
+            let (old, new) = crate::features::discover::fits(s, t);
+            let o = match old {
+                None => 1,
+                Some(f) if f >= 0.5 => 0,
+                Some(f) if f > 0.0 => 2,
+                Some(_) => 3,
+            };
+            n[o][new as usize] += 1;
+            let v = samples.entry((o, new as usize)).or_default();
+            v.push(format!("{} [{}] {} -> {} [{}] {}", s.title, s.genre, s.style, t.title, t.genre, t.style));
+        }
+    }
+    println!("{} seeds, {} songs; columns: {names:?}", seeds.len(), all.len());
+    for (o, row) in ["was a full match", "had no genre", "was a neighbour", "was rejected"].iter().zip(&n) {
+        println!("{o:18} {row:?}");
+    }
+    if std::env::var_os("NOXX_RECS_SAMPLE").is_some() {
+        let mut keys: Vec<_> = samples.keys().copied().collect();
+        keys.sort();
+        for k in keys {
+            let mut v = samples.remove(&k).unwrap();
+            v.sort_by(|a, b| taste::noise(a, 3).total_cmp(&taste::noise(b, 3)));
+            println!("== {k:?}");
+            v.iter().take(12).for_each(|l| println!("  {}", l.chars().take(330).collect::<String>()));
+        }
+    }
+}
+
 /// A made-up listener with three interests of different size: some artists of each they love,
 /// some they skip; now and then they flick through a run of songs without listening.
 fn made_up(seed: u64) -> World {

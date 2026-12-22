@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use super::engine::{is_yt, song_key, style_key, track_subs, DAY_MS};
-use crate::features::discover::{detect_families, is_edit, is_not_a_song};
+use crate::features::discover::{detect_families, is_edit, is_not_a_song, Reading};
 use crate::features::wrapped::{Ev, Log};
 use crate::soundcloud::Track;
 
@@ -527,7 +527,10 @@ impl Taste {
     /// The interest a track belongs to: its sub-genre, else its family, else its artist's.
     pub fn interest(&self, t: &Track) -> String {
         let s = self.track_styles(t);
-        s.iter().find(|s| s.contains('/')).or(s.first()).cloned().unwrap_or_else(|| format!("artist:{}", lead_artist(&t.artist)))
+        // Not a style only a stray tag names.
+        let sure = Reading::of(t).families();
+        let real = |s: &&String| sure.contains(&s.split('/').next().unwrap_or_default());
+        s.iter().find(|s| s.contains('/') && real(s)).or(s.iter().find(real)).or(s.first()).cloned().unwrap_or_else(|| format!("artist:{}", lead_artist(&t.artist)))
     }
 }
 
@@ -585,6 +588,8 @@ pub fn rotate(good: &[(Track, f64)], nonce: u64, round: usize) -> Vec<(Track, f6
 pub struct Candidate {
     pub track: Track,
     pub near: f64,
+    /// Songs of a lower step all come first, whatever the listener's taste (0 = no steps).
+    pub step: u8,
 }
 
 /// Merges the lists of several seeds: songs near the top score more, and each further list
@@ -608,7 +613,7 @@ pub fn merge(lists: &[(f64, Vec<Track>)]) -> Vec<Candidate> {
                     ix
                 }
                 None => {
-                    out.push(Candidate { track: t.clone(), near });
+                    out.push(Candidate { track: t.clone(), near, step: 0 });
                     out.len() - 1
                 }
             };
@@ -681,6 +686,7 @@ pub fn rerank(taste: &Taste, cands: Vec<Candidate>, o: &Rerank) -> Vec<Track> {
         style: String,
         fresh: bool,
         yt: bool,
+        step: u8,
     }
     let mut songs = HashSet::new();
     let mut rows: Vec<Row> = Vec::new();
@@ -696,10 +702,11 @@ pub fn rerank(taste: &Taste, cands: Vec<Candidate>, o: &Rerank) -> Vec<Track> {
             style: taste.interest(&c.track),
             fresh: !taste.knows_artist(&c.track),
             yt: is_yt(&c.track),
+            step: c.step,
             t: c.track,
         });
     }
-    rows.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.t.id.cmp(&b.t.id)));
+    rows.sort_by(|a, b| a.step.cmp(&b.step).then(b.score.total_cmp(&a.score)).then(a.t.id.cmp(&b.t.id)));
     rows.retain(|r| {
         let keys = versions(&r.t);
         let new = !keys.iter().any(|k| songs.contains(k));
@@ -711,9 +718,10 @@ pub fn rerank(taste: &Taste, cands: Vec<Candidate>, o: &Rerank) -> Vec<Track> {
     let mut last: Vec<(String, String)> = Vec::new();
     let mut yt = 0usize;
     while out.len() < o.limit && !rows.is_empty() {
+        let step = rows.iter().map(|r| r.step).min().unwrap_or(0);
         // The platform furthest behind its share, while it has songs left.
-        let side = o.yt_share.map(|s| (yt as f64) < s * (out.len() + 1) as f64).filter(|want| rows.iter().any(|r| r.yt == *want));
-        let on_side = |r: &Row| side.is_none_or(|want| r.yt == want);
+        let side = o.yt_share.map(|s| (yt as f64) < s * (out.len() + 1) as f64).filter(|want| rows.iter().any(|r| r.step == step && r.yt == *want));
+        let on_side = |r: &Row| r.step == step && side.is_none_or(|want| r.yt == want);
         let explore = o.explore_every > 0 && (out.len() + 1) % o.explore_every == 0 && rows.iter().any(|r| r.fresh && on_side(r));
         let mut best: Option<(usize, f64)> = None;
         for (i, r) in rows.iter().enumerate() {

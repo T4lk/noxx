@@ -29,7 +29,7 @@
 //! The cache is `mixes.json` in the data folder. It is rebuilt in the background on
 //! startup when older than 12 h, and when history / likes have changed a lot since.
 
-mod engine;
+pub(crate) mod engine;
 pub(crate) mod taste;
 #[cfg(test)]
 mod eval;
@@ -704,7 +704,7 @@ fn tidy(taste: &Taste, plan: &Plan, src: Sources, fresh: &[(Track, Vec<String>)]
         .filter(|(_, (t, _))| !taste.is_stale(t, 30) && !taste::is_junk(t))
         .map(|(i, (t, _))| {
             let again = taste::versions(t).iter().any(|k| used.contains(k));
-            taste::Candidate { track: t.clone(), near: 1.0 - 0.7 * i as f64 / n - if again { 2.0 } else { 0.0 } }
+            taste::Candidate { track: t.clone(), near: 1.0 - 0.7 * i as f64 / n - if again { 2.0 } else { 0.0 }, step: 0 }
         })
         .collect();
     let yt = cands.iter().filter(|c| engine::is_yt(&c.track)).count();

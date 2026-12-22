@@ -732,23 +732,26 @@ async fn system_playlist(sc: &SoundCloud, urn: &str) -> super::Out {
 // ------------------------------------------------------------------
 
 const FAMILIES: &[(&str, &[&str])] = &[
-    ("harddance", &["tekk", "tekno", "hardstyle", "jumpstyle", "rawstyle", "schranz", "gabber", "hardcore", "frenchcore", "uptempo", "speedcore", "hard dance", "harddance", "hardbass", "hard techno", "hardtechno", "mylancore", "rave"]),
+    ("harddance", &["tekk", "tekno", "hardstyle", "jumpstyle", "rawstyle", "schranz", "gabber", "hardcore", "frenchcore", "uptempo", "speedcore", "hard dance", "harddance", "hardbass", "hard techno", "hardtechno", "mylancore", "rave", "hardcore techno", "happy hardcore", "terrorcore", "hardtek", "gabba"]),
     ("techno", &["techno", "minimal", "acid", "industrial", "ebm"]),
-    ("house", &["house", "deep house", "tech house", "garage", "ukg", "disco", "baile", "jersey club", "jersey", "club"]),
+    ("house", &["house", "deep house", "tech house", "garage", "ukg", "disco", "baile", "jersey club", "jersey", "club", "amapiano", "gqom", "eurodance"]),
     ("trance", &["trance", "psytrance", "psy", "goa"]),
-    ("dnb", &["drum and bass", "drum & bass", "drum n bass", "dnb", "jungle", "breakcore", "breakbeat", "breaks", "liquid"]),
+    ("dnb", &["drum and bass", "drum & bass", "drum n bass", "dnb", "jungle", "breakcore", "breakbeat", "breaks", "liquid", "neurofunk", "jump up"]),
     ("bass", &["dubstep", "riddim", "bass music", "brostep", "trap edm", "future bass", "wave", "drift"]),
     ("phonk", &["phonk", "drift phonk", "cowbell", "montagem", "funk", "brazilian funk", "baile funk"]),
     ("rap", &["hip hop", "hip-hop", "hiphop", "rap", "trap", "drill", "grime", "plugg", "pluggnb", "rage", "opium", "opiumcore", "jerk", "hoodtrap", "boom bap", "cloud rap"]),
     ("hyperpop", &["hyperpop", "digicore", "glitchcore", "nightcore", "pc music"]),
     ("pop", &["pop", "dance pop", "k-pop", "kpop", "j-pop", "synthpop", "electropop"]),
     ("rnb", &["r&b", "rnb", "soul", "neo soul"]),
-    ("rock", &["rock", "punk", "emo", "grunge", "shoegaze", "post-punk", "indie rock", "alternative"]),
+    ("rock", &["rock", "punk", "emo", "grunge", "shoegaze", "post-punk", "indie rock", "alternative", "indie", "post-hardcore", "post hardcore", "hardcore punk", "melodic hardcore", "screamo"]),
     ("metal", &["metal", "metalcore", "deathcore", "djent", "nu metal", "black metal", "doom"]),
-    ("ambient", &["ambient", "lofi", "lo-fi", "chill", "downtempo", "drone", "piano", "classical", "soundtrack", "cinematic"]),
+    ("ambient", &["ambient", "lofi", "lo-fi", "chill", "downtempo", "drone", "piano", "classical", "soundtrack", "cinematic", "psybient", "psychill", "psydub", "chillout", "trip hop", "trip-hop", "new age"]),
     ("latin", &["reggaeton", "latin", "cumbia", "bachata", "salsa", "dembow", "corrido"]),
     ("jazz", &["jazz", "swing", "blues", "bossa"]),
     ("folk", &["folk", "country", "acoustic", "singer-songwriter", "bluegrass"]),
+    ("reggae", &["reggae", "dub", "dancehall", "ska", "ragga"]),
+    ("synthwave", &["synthwave", "retrowave", "darksynth", "vaporwave", "darkwave", "coldwave", "chillwave"]),
+    ("afro", &["afrobeat", "afropop"]),
 ];
 
 /// Stems artists glue into names and titles ("tekk" in "HUMPSTEKK"): matched anywhere.
@@ -850,35 +853,245 @@ pub(crate) fn is_not_a_song(text: &str) -> bool {
     NOT_A_SONG_RE.is_match(text)
 }
 
-fn add_profile(profile: &mut Profile, families: &Profile, weight: f64) {
-    for (f, w) in families {
-        *profile.entry(f.clone()).or_insert(0.0) += w * weight;
+/// Words that turn up as tags on every kind of song: alone they say next to nothing.
+const WEAK: &[&str] = &[
+    "rave", "club", "wave", "funk", "chill", "alternative", "minimal", "acid", "industrial", "drift", "breaks", "breakbeat", "liquid", "rage", "jerk",
+    "piano", "soul", "garage", "drone", "doom", "swing", "jersey", "psy", "dub", "soundtrack", "cinematic", "opium", "cowbell", "acoustic", "indie", "pop",
+    "dance pop", "disco", "bass music", "country", "trap", "latin",
+];
+
+/// Words that name a whole family, not a scene within it.
+const BROAD: &[&str] = &["hard dance", "harddance", "techno", "house", "trance", "bass music", "phonk", "hip hop", "hip-hop", "hiphop", "rap", "pop", "rock", "metal", "ambient", "latin", "jazz", "folk"];
+
+/// Scenes: words of one family that sound alike.
+const SCENES: &[&[&str]] = &[
+    &["frenchcore", "uptempo", "hardcore", "gabber", "gabba", "speedcore", "terrorcore", "hardcore techno", "happy hardcore"],
+    &["hardstyle", "rawstyle", "jumpstyle"],
+    &["tekk", "tekno", "hardtek", "mylancore"],
+    &["schranz", "hard techno", "hardtechno"],
+    &["plugg", "pluggnb", "rage", "opium", "opiumcore", "hoodtrap", "jerk"],
+    &["drill", "grime"],
+    &["drift phonk", "phonk"],
+    &["montagem", "brazilian funk", "baile funk", "funk"],
+    &["drum and bass", "drum & bass", "drum n bass", "dnb", "neurofunk", "liquid", "jump up"],
+    &["jungle", "breakcore", "breaks", "breakbeat"],
+    &["dubstep", "riddim", "brostep"],
+    &["psytrance", "psy", "goa"],
+    &["psybient", "psychill", "psydub"],
+    &["lofi", "lo-fi", "chill"],
+    &["piano", "classical", "soundtrack", "cinematic"],
+];
+
+/// Every stem, longest first, so "hardcore techno" is read as one genre and not also as techno.
+static BY_LENGTH: LazyLock<Vec<(&'static str, &'static str)>> = LazyLock::new(|| {
+    let mut v: Vec<(&str, &str)> = FAMILIES.iter().flat_map(|(f, l)| l.iter().map(move |s| (*f, *s))).collect();
+    v.sort_by_key(|(_, s)| std::cmp::Reverse(s.len()));
+    v
+});
+static BPM_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(\d{2,3})\s*bpm\b").unwrap());
+
+/// What a song says about its genre: its genre field first, then the title, then the tags.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Reading {
+    /// Family -> how sure (1 = the genre field says so).
+    pub fams: HashMap<&'static str, f64>,
+    /// The genre words behind it, with their family.
+    words: HashMap<&'static str, (&'static str, f64)>,
+    /// A genre field naming a genre noxx doesn't know.
+    unknown: Option<String>,
+    bpm: Option<f64>,
+    /// Only everyday words of the title ("House of ...") hint at a genre.
+    vague: bool,
+}
+
+/// Below this only weak words speak for a family.
+const SURE: f64 = 0.5;
+
+impl Reading {
+    pub fn of(t: &Track) -> Self {
+        let field = t.genre.trim().to_lowercase();
+        // The style text is title, genre and tags in a row.
+        let style = t.style.to_lowercase();
+        let title = t.title.trim().to_lowercase();
+        let rest = style.trim().strip_prefix(title.as_str()).unwrap_or(style.trim()).trim();
+        let tags = rest.strip_prefix(field.as_str()).unwrap_or(rest).to_string();
+        let mut r = Reading { bpm: BPM_RE.captures(&format!("{title} {style}")).and_then(|c| c[1].parse().ok()).filter(|b| (50.0..=400.0).contains(b)), ..Default::default() };
+        r.add(&field, 1.0, 1.0, 0.6);
+        let named = !r.fams.is_empty();
+        if !named && !field.is_empty() && !super::mixes::engine::is_generic(&field) {
+            r.unknown = Some(field);
+        }
+        let less = if named { 0.5 } else { 1.0 };
+        let broad_field = named && r.words.keys().all(|w| BROAD.contains(w));
+        r.add(&tags, 0.6 * less, 0.6 * less, 0.15 * less);
+        r.vague = r.fams.is_empty() && r.unknown.is_none();
+        r.add(&title, 0.7 * less, 0.25 * less, 0.2 * less);
+        r.vague &= r.top() < SURE;
+        // SoundCloud's own genre list stops at "Techno": tags naming a scene next to it know better.
+        if broad_field {
+            let near = |f: &str| NEIGHBOURS.iter().any(|(n, l)| r.fams.get(n) == Some(&1.0) && l.contains(&f));
+            let scenes: Vec<&'static str> = r.words.iter().filter(|(s, (f, _))| near(f) && !BROAD.contains(s) && !WEAK.contains(s)).map(|(_, (f, _))| *f).collect();
+            for f in scenes {
+                r.fams.insert(f, 1.0);
+            }
+        }
+        r
+    }
+
+    /// The families `text` names: `strong` for a scene, `broad` for a family's own name.
+    fn add(&mut self, text: &str, strong: f64, broad: f64, weak: f64) {
+        let mut t = format!(" {} ", SEPARATORS.replace_all(text, " "));
+        for (family, stem) in BY_LENGTH.iter() {
+            let hit = if INSIDE_WORD.contains(stem) { t.contains(stem) } else { has_word(&t, stem) };
+            if !hit {
+                continue;
+            }
+            t = t.replace(stem, &" ".repeat(stem.len()));
+            let w = if WEAK.contains(stem) { weak } else if BROAD.contains(stem) { broad } else { strong };
+            let f = self.fams.entry(family).or_insert(0.0);
+            *f = f.max(w);
+            let e = self.words.entry(stem).or_insert((family, 0.0));
+            e.1 = e.1.max(w);
+        }
+    }
+
+    fn top(&self) -> f64 {
+        self.fams.values().copied().fold(0.0, f64::max)
+    }
+
+    /// The families that count, surest first: not the ones only a stray tag names.
+    pub fn families(&self) -> Vec<&'static str> {
+        let top = self.top();
+        let mut v: Vec<(&str, f64)> = self.fams.iter().map(|(f, w)| (*f, *w)).filter(|(_, w)| *w >= top * 0.5).collect();
+        v.sort_by(|a, b| b.1.total_cmp(&a.1).then(super::mixes::engine::family_rank(a.0).cmp(&super::mixes::engine::family_rank(b.0))));
+        v.into_iter().map(|x| x.0).collect()
     }
 }
 
-/// How well a candidate fits a radio's style profile: 1 = same family,
-/// 0.4 = a neighbour that is a real part of the profile, 0 = unrelated,
-/// None = the candidate has no detectable genre.
-fn style_fit(profile: &Profile, cand: &Profile) -> Option<f64> {
-    if cand.is_empty() {
-        return None;
+/// The style of a radio: its song, and what else the uploader makes.
+#[derive(Clone, Debug, Default)]
+struct Style {
+    fams: HashMap<&'static str, f64>,
+    words: HashMap<&'static str, (&'static str, f64)>,
+    unknown: Option<String>,
+    bpm: Option<f64>,
+}
+
+impl Style {
+    fn of(song: &Track, others: &[Track]) -> Self {
+        let own = Reading::of(song);
+        let mut s = Style { unknown: own.unknown.clone(), bpm: own.bpm, ..Default::default() };
+        // A song that names its genre is the measure; the other uploads only fill in. Without
+        // one they are all there is to go by.
+        let share = if own.top() >= SURE { 0.25 } else { 1.0 };
+        s.add(&own, 1.0);
+        for o in others {
+            s.add(&Reading::of(o), share / others.len() as f64);
+        }
+        s
     }
-    let sum: f64 = profile.values().sum();
-    let total = if sum > 0.0 { sum } else { 1.0 };
-    let mut best: f64 = 0.0;
-    for f in cand.keys() {
-        match profile.get(f).copied().filter(|w| *w > 0.0) {
-            Some(w) => best = best.max(0.5 + 0.5 * (w / total * 2.0).min(1.0)),
-            None => {
-                // A neighbouring genre counts only if it is a real part of the profile, not a stray tag.
-                let near = NEIGHBOURS.iter().find(|(n, _)| *n == f.as_str()).map(|(_, l)| *l).unwrap_or(&[]);
-                if near.iter().any(|n| profile.get(*n).copied().unwrap_or(0.0) / total >= 0.25) {
-                    best = best.max(0.4);
-                }
-            }
+
+    fn add(&mut self, r: &Reading, weight: f64) {
+        for (f, w) in &r.fams {
+            *self.fams.entry(f).or_insert(0.0) += w * weight;
+        }
+        for (s, (f, w)) in &r.words {
+            self.words.entry(s).or_insert((f, 0.0)).1 += w * weight;
         }
     }
-    Some(best)
+
+    fn is_empty(&self) -> bool {
+        self.fams.is_empty() && self.unknown.is_none()
+    }
+
+    /// How well a song fits: 1 = the same kind, about 0.7 = another scene of the family,
+    /// 0.4 = a neighbouring family, less = hardly or not. None = nothing to compare.
+    fn fit(&self, r: &Reading) -> Option<f64> {
+        if self.unknown.is_some() && self.unknown == r.unknown {
+            return Some(1.0);
+        }
+        if r.fams.is_empty() || r.vague || self.fams.is_empty() {
+            return None;
+        }
+        let total = self.fams.values().sum::<f64>().max(1e-9);
+        let top = r.top();
+        let part = |f: &str| self.fams.get(f).copied().unwrap_or(0.0) / total;
+        let mut best: f64 = 0.0;
+        for (f, w) in &r.fams {
+            let near = NEIGHBOURS.iter().find(|(n, _)| n == f).map(|(_, l)| *l).unwrap_or(&[]);
+            let mut v = 0.0;
+            if part(f) > 0.0 {
+                // A family only a stray tag of the seed names is no real part of its style.
+                v = (0.5 * (part(f) / 0.15).min(1.0) + part(f)).min(1.0) * self.scene(f, r);
+            }
+            // A neighbour counts only if it is a real part of the style, not a stray tag.
+            if near.iter().any(|n| part(n) >= 0.25) {
+                v = v.max(0.4);
+            }
+            best = best.max(v * w / top);
+        }
+        if top < SURE {
+            best *= 0.3;
+        }
+        if let (Some(a), Some(b)) = (self.bpm, r.bpm) {
+            // Half and double time are the same beat.
+            let d = [0.5, 1.0, 2.0].iter().map(|m| (a / b * m).ln().abs()).fold(f64::MAX, f64::min);
+            if d > 0.18 {
+                best *= 0.9;
+            }
+        }
+        Some(best)
+    }
+
+    /// Within one family: the same scene first.
+    fn scene(&self, family: &str, r: &Reading) -> f64 {
+        let max = self.words.values().filter(|(f, _)| *f == family).map(|x| x.1).fold(0.0, f64::max);
+        let mine: Vec<&str> = self.words.iter().filter(|(s, (f, w))| *f == family && *w >= max * 0.3 && !BROAD.contains(s)).map(|x| *x.0).collect();
+        let theirs: Vec<&str> = r.words.iter().filter(|(s, (f, _))| *f == family && !BROAD.contains(s)).map(|x| *x.0).collect();
+        if mine.is_empty() && theirs.is_empty() {
+            return 1.0;
+        }
+        if mine.iter().any(|w| theirs.contains(w)) {
+            return 1.0;
+        }
+        if mine.is_empty() || theirs.is_empty() {
+            return 0.85;
+        }
+        let alike = SCENES.iter().any(|g| mine.iter().any(|w| g.contains(w)) && theirs.iter().any(|w| g.contains(w)));
+        if alike { 0.93 } else { 0.7 }
+    }
+}
+
+/// How far from the radio's style a song is: 0 = the same kind, 1 = the same family,
+/// 2 = a neighbour or no genre given, 3 = hardly related, 4 = something else.
+fn step_of(fit: Option<f64>) -> u8 {
+    match fit {
+        None => 2,
+        Some(f) if f >= 0.8 => 0,
+        Some(f) if f >= 0.6 => 1,
+        Some(f) if f >= 0.32 => 2,
+        Some(f) if f > 0.0 => 3,
+        Some(_) => 4,
+    }
+}
+
+/// The check before `Style` and the step now, for the offline report.
+#[cfg(test)]
+pub(crate) fn fits(seed: &Track, cand: &Track) -> (Option<f64>, u8) {
+    let (p, c) = (detect_families(&seed.style), detect_families(&cand.style));
+    let total = p.values().sum::<f64>().max(1.0);
+    let old = (!c.is_empty() && !p.is_empty()).then(|| {
+        c.keys()
+            .map(|f| match p.get(f) {
+                Some(w) => 0.5 + 0.5 * (w / total * 2.0).min(1.0),
+                None => {
+                    let near = NEIGHBOURS.iter().find(|(n, _)| n == f).map(|(_, l)| *l).unwrap_or(&[]);
+                    if near.iter().any(|n| p.get(*n).copied().unwrap_or(0.0) / total >= 0.25) { 0.4 } else { 0.0 }
+                }
+            })
+            .fold(0.0, f64::max)
+    });
+    (old, step_of(Style::of(seed, &[]).fit(&Reading::of(cand))))
 }
 
 // ------------------------------------------------------------------
@@ -887,7 +1100,7 @@ fn style_fit(profile: &Profile, cand: &Profile) -> Option<f64> {
 
 #[derive(Clone)]
 struct Anchor {
-    profile: Profile,
+    style: Style,
     is_edit: bool,
     duration: u64,
 }
@@ -969,23 +1182,22 @@ async fn anchor_for(sc: &SoundCloud, id: &str) -> Anchor {
     if let Some(a) = hit {
         return a;
     }
-    let mut profile = Profile::new();
+    let mut style = Style::default();
     let mut anchor_edit = false;
     let mut duration = 0;
     if let Ok(track) = sc.api(&format!("/tracks/{id}"), &[]).await {
         let t = map_track(&track);
-        add_profile(&mut profile, &detect_families(&t.style), 3.0);
         anchor_edit = is_edit(&t.style);
         duration = t.duration;
+        let mut others = Vec::new();
         if let Some(uid) = id_of(&track["user"]) {
             if let Ok(data) = sc.api(&format!("/users/{uid}/tracks"), &[("limit", "30".into())]).await {
-                for u in collection(&data) {
-                    add_profile(&mut profile, &detect_families(&map_track(u).style), 1.0);
-                }
+                others = collection(&data).iter().map(map_track).collect();
             }
         }
+        style = Style::of(&t, &others);
     }
-    let a = Anchor { profile, is_edit: anchor_edit, duration };
+    let a = Anchor { style, is_edit: anchor_edit, duration };
     RADIO.lock().unwrap().anchors.put(id.to_string(), a.clone());
     a
 }
@@ -1008,7 +1220,7 @@ fn seed_arg(args: &Value) -> u64 {
 /// songs with no genre words from anywhere in the lists.
 async fn radio_pool(sc: &SoundCloud, anchor_id: &str, liked: &[String], loose: bool) -> Vec<Candidate> {
     let anchor = anchor_for(sc, anchor_id).await;
-    let has_profile = !anchor.profile.is_empty();
+    let has_style = !anchor.style.is_empty();
     // Hour-long DJ sets sit in the same genre but aren't songs; skip them unless the radio started from one.
     let max_duration = 600u64.max(anchor.duration * 3 / 2);
     // Branch out only from songs that clearly fit the style (a song with no genre info would
@@ -1016,7 +1228,7 @@ async fn radio_pool(sc: &SoundCloud, anchor_id: &str, liked: &[String], loose: b
     let branch: Vec<String> = {
         let mem = RADIO.lock().unwrap();
         let fits = |id: &str| {
-            has_profile && mem.handed.get(id).is_some_and(|t| style_fit(&anchor.profile, &detect_families(&t.style)).unwrap_or(0.0) >= 0.9)
+            has_style && mem.handed.get(id).is_some_and(|t| step_of(anchor.style.fit(&Reading::of(t))) == 0)
         };
         liked.iter().rev().filter(|id| is_num_id(id) && *id != anchor_id && fits(id)).take(2).cloned().collect()
     };
@@ -1030,15 +1242,15 @@ async fn radio_pool(sc: &SoundCloud, anchor_id: &str, liked: &[String], loose: b
             if t.id == anchor_id || t.duration > max_duration || (!anchor.is_edit && taste::is_junk(&t)) {
                 continue;
             }
-            let fit = if has_profile { style_fit(&anchor.profile, &detect_families(&t.style)) } else { None };
-            if fit == Some(0.0) {
+            let fit = anchor.style.fit(&Reading::of(&t));
+            if fit.is_some() && step_of(fit) >= if loose { 4 } else { 3 } {
                 continue; // a different genre
             }
             // No genre info: trust only the anchor's own list, and only near its top.
             if fit.is_none() && !loose && (li > 0 || rank >= 12) {
                 continue;
             }
-            out.push(Candidate { near: (fit.unwrap_or(0.3) + (1.0 - rank as f64 / 50.0) * 0.5) * weight, track: t });
+            out.push(Candidate { near: (fit.unwrap_or(0.3) + (1.0 - rank as f64 / 50.0) * 0.5) * weight, track: t, step: 0 });
         }
     }
     out
@@ -1100,6 +1312,7 @@ async fn radio(app: &AppHandle, sc: &SoundCloud, args: &Value) -> super::Out {
                     // Handed out lately: later, not never (small lists ran dry).
                     if mem.recent_ids.has(&c.track.id) {
                         c.near -= 0.5;
+                        c.step += 1;
                     }
                     c
                 })
@@ -1107,25 +1320,37 @@ async fn radio(app: &AppHandle, sc: &SoundCloud, args: &Value) -> super::Out {
         };
         taste::rerank(&taste, c, &Rerank { limit, ..Default::default() })
     };
+    // The closest songs that make a radio of decent length: a wider step opens only when the
+    // ones before it are too few.
+    let enough = (limit / 2).max(5);
+    let pick = |pool: &mut Vec<Candidate>, judge: &Judge, widest: u8| -> Vec<Track> {
+        judge.steps(pool);
+        order(&up_to(pool, widest, enough, |c| allowed(&c.track, true)), true)
+    };
 
     // The queue's first song keeps a long radio from drifting away song by song.
     let first = avoid.first().filter(|id| **id != song.id);
-    let (mut pool, more) = futures::join!(near(sc, &song.id, &liked, 1.0, false), async {
-        match first {
-            Some(id) => near(sc, id, &[], 0.6, false).await,
-            None => Vec::new(),
-        }
-    });
+    let (mut pool, more, judge) = futures::join!(
+        near(sc, &song.id, &liked, 1.0, false),
+        async {
+            match first {
+                Some(id) => near(sc, id, &[], 0.6, false).await,
+                None => Vec::new(),
+            }
+        },
+        Judge::new(sc, &song, first)
+    );
     pool.extend(more);
-    let mut out = order(&pool, true);
-    let enough = (limit / 2).max(5);
+    let mut out = pick(&mut pool, &judge, 1);
     if out.len() < enough && is_num_id(&song.id) {
         // An upload with few usable related songs: the same song's radio on YouTube Music.
         if let Some(v) = twins_of(app, std::slice::from_ref(&song), 1).await.first() {
             pool.extend(near(sc, v, &[], 0.9, true).await);
         }
         pool.extend(near(sc, &song.id, &liked, 0.7, true).await);
-        out = order(&pool, true);
+    }
+    if out.len() < enough {
+        out = pick(&mut pool, &judge, 2);
     }
     if out.len() < enough {
         // Still thin: songs near the listener's favourites of the same kind, else of any kind.
@@ -1137,13 +1362,63 @@ async fn radio(app: &AppHandle, sc: &SoundCloud, args: &Value) -> super::Out {
         for list in join_all(seeds.iter().map(|(t, _)| near(sc, &t.id, &[], 0.4, false))).await {
             pool.extend(list);
         }
-        out = order(&pool, true);
+        out = pick(&mut pool, &judge, u8::MAX);
     }
     if out.is_empty() {
         out = order(&pool, false);
     }
     hand_out(&out);
     Ok(json!(out))
+}
+
+/// Measures every song of a radio against the song it started from, whichever list it came from.
+struct Judge {
+    song: Style,
+    /// The queue's first song, when it is of the same kind.
+    first: Option<Style>,
+}
+
+impl Judge {
+    async fn new(sc: &SoundCloud, song: &Track, first: Option<&String>) -> Self {
+        let style = if is_num_id(&song.id) { within(async { Some(anchor_for(sc, &song.id).await.style) }).await } else { None };
+        // Offline or on YouTube: what the song itself says.
+        let style = style.filter(|s| !s.is_empty()).unwrap_or_else(|| Style::of(song, &[]));
+        let first = match first.filter(|id| is_num_id(id)) {
+            Some(id) => within(async { Some(anchor_for(sc, id).await.style) }).await,
+            None => None,
+        };
+        let own = Reading::of(song);
+        Judge { song: style, first: first.filter(|f| step_of(f.fit(&own)) <= 1 && !f.is_empty()) }
+    }
+
+    fn fit(&self, t: &Track) -> Option<f64> {
+        let r = Reading::of(t);
+        let a = self.song.fit(&r)?;
+        Some(match self.first.as_ref().and_then(|f| f.fit(&r)) {
+            Some(b) => 0.7 * a + 0.3 * b,
+            None => a,
+        })
+    }
+
+    fn steps(&self, pool: &mut [Candidate]) {
+        for c in pool {
+            // Without a genre to go by, every song the lists offer is as good.
+            c.step = if self.song.is_empty() { 0 } else { step_of(self.fit(&c.track)) };
+        }
+    }
+}
+
+/// The songs up to the first step at which there are `enough` different ones, `widest` at most.
+fn up_to(pool: &[Candidate], widest: u8, enough: usize, ok: impl Fn(&Candidate) -> bool) -> Vec<Candidate> {
+    let mut last = 1.min(widest);
+    while last < widest.min(4) {
+        let n: HashSet<String> = pool.iter().filter(|c| c.step <= last && ok(c)).map(|c| taste::versions(&c.track).swap_remove(0)).collect();
+        if n.len() >= enough {
+            break;
+        }
+        last += 1;
+    }
+    pool.iter().filter(|c| c.step <= last).cloned().collect()
 }
 
 fn hand_out(list: &[Track]) {
@@ -1432,16 +1707,122 @@ mod tests {
         assert!(!is_not_a_song("Presence"));
     }
 
+    /// A made-up song: genre field, title, tags.
+    fn song(genre: &str, title: &str, tags: &str) -> Track {
+        Track { genre: genre.into(), ..track("1", "someone", title, &format!("{title} {genre} {tags}")) }
+    }
+
+    fn fit(seed: &Track, cand: &Track) -> Option<f64> {
+        Style::of(seed, &[]).fit(&Reading::of(cand))
+    }
+
+    fn step(seed: &Track, cand: &Track) -> u8 {
+        step_of(fit(seed, cand))
+    }
+
+    fn frenchcore() -> Track {
+        song("frenchcore", "Loud", "hardcore \"hardcore techno\" 215bpm")
+    }
+
+    fn psybient() -> Track {
+        song("Psybient", "Slow Crossing", "psychedelic dub reggae rave psybient breakbeat electronic")
+    }
+
     #[test]
-    fn style_fit_scores() {
-        let mut p = Profile::new();
-        add_profile(&mut p, &detect_families("techno"), 3.0);
-        add_profile(&mut p, &detect_families("hard techno"), 1.0);
-        assert_eq!(style_fit(&p, &detect_families("berlin techno")), Some(1.0));
-        assert_eq!(style_fit(&p, &detect_families("country")), Some(0.0));
-        assert_eq!(style_fit(&p, &detect_families("")), None);
-        // house neighbours techno, which is most of the profile
-        assert_eq!(style_fit(&p, &detect_families("tech house")), Some(0.4));
+    fn a_stray_rave_tag_is_not_frenchcore() {
+        let good = song("osu!", "someone and other - Sleep", "osu! Hardcore 230 Sleep Frenchcore");
+        assert_eq!(step(&frenchcore(), &good), 0);
+        assert!(step(&frenchcore(), &psybient()) >= 3, "{:?}", fit(&frenchcore(), &psybient()));
+        assert!(step(&psybient(), &frenchcore()) >= 3, "{:?}", fit(&psybient(), &frenchcore()));
+    }
+
+    #[test]
+    fn the_genre_field_outweighs_stray_tags() {
+        let house = song("Deep House", "Evening", "house");
+        assert_eq!(step(&house, &song("Tech House", "Night", "")), 1);
+        assert_eq!(step(&house, &song("", "Night", "\"deep house\"")), 0);
+        for t in [song("Metal", "Night", "club"), song("Zorbcore", "Night", "club"), song("", "Night", "club"), song("Electronic", "Night", "club chill")] {
+            assert!(step(&house, &t) >= 3, "{} {:?}", t.style, fit(&house, &t));
+        }
+        // Words of a family inside another genre's name.
+        assert!(step(&frenchcore(), &song("Post-Hardcore", "Night", "")) >= 3);
+        assert_eq!(Reading::of(&song("", "Night", "\"hardcore techno\"")).families(), ["harddance"]);
+        // SoundCloud's list has "Techno" but no frenchcore: the tags say which it is.
+        assert_eq!(step(&frenchcore(), &song("Techno", "Night", "frenchcore techno hardtekk")), 0);
+        assert_eq!(step(&frenchcore(), &song("Techno", "Night", "rave")), 2);
+        // Everyday words in a title are no genre.
+        assert_eq!(fit(&frenchcore(), &song("", "House of the Morning", "")), None);
+        assert_eq!(step(&house, &song("", "Morning (Deep House Remix)", "")), 0);
+        // A weak word is a genre when the field says so.
+        assert_eq!(step(&song("Alternative", "A", ""), &song("Alternative", "B", "")), 0);
+        assert_eq!(Reading::of(&song("Pop", "Rave Night", "pop rave")).families(), ["pop"]);
+    }
+
+    #[test]
+    fn unknown_genres_match_their_own_kind() {
+        let seed = song("Zorbcore", "A", "");
+        assert_eq!(step(&seed, &song("zorbcore", "B", "rave")), 0);
+        assert_eq!(fit(&seed, &song("Techno", "B", "")), None, "nothing to compare");
+        assert_eq!(fit(&frenchcore(), &song("", "B", "")), None);
+        assert_eq!(step(&frenchcore(), &song("Zorbcore", "B", "rave")), 3);
+    }
+
+    #[test]
+    fn the_same_scene_comes_first() {
+        let f = |g: &str| fit(&frenchcore(), &song(g, "B", "")).unwrap();
+        for near in ["Frenchcore", "Uptempo", "Hardcore"] {
+            for far in ["Hardstyle", "Schranz", "Hardtekk"] {
+                assert!(f(near) > f(far) + 0.15, "{near} {far}");
+            }
+        }
+        assert!(f("Hardstyle") > f("Techno") && f("Techno") > f("Reggae"));
+        let bpm = |b: &str| fit(&frenchcore(), &song("Frenchcore", "B", b)).unwrap();
+        assert_eq!(bpm("108bpm"), bpm("215 BPM"), "half time");
+        assert!(bpm("150bpm") < bpm("210bpm") && bpm("150bpm") > 0.8, "a soft sign only");
+    }
+
+    #[test]
+    fn a_seed_without_a_genre_uses_the_uploader() {
+        let seed = song("", "Untitled", "");
+        assert!(Style::of(&seed, &[]).is_empty());
+        let others = [song("Techno", "x", ""), song("Techno", "y", ""), song("Pop", "z", "")];
+        let s = Style::of(&seed, &others);
+        assert!(s.fit(&Reading::of(&song("Techno", "B", ""))) > s.fit(&Reading::of(&song("Pop", "B", ""))));
+        // A seed with one is not outvoted by thirty other uploads.
+        let many: Vec<Track> = (0..30).map(|_| song("Pop", "z", "")).collect();
+        let s = Style::of(&frenchcore(), &many);
+        assert_eq!(step_of(s.fit(&Reading::of(&song("Frenchcore", "B", "")))), 0);
+        assert!(step_of(s.fit(&Reading::of(&song("Pop", "B", "")))) >= 1);
+    }
+
+    fn pool(genres: &[(&str, usize)]) -> Vec<Candidate> {
+        let mut v = Vec::new();
+        for (g, n) in genres {
+            for _ in 0..*n {
+                let i = v.len();
+                let t = Track { id: format!("{}", 100 + i), artist: format!("artist {i}"), ..song(g, &format!("Song {i}"), "") };
+                // The furthest songs come from the best places of the lists.
+                v.push(Candidate { near: 1.0 + i as f64 * 0.02, track: t, step: 0 });
+            }
+        }
+        Judge { song: Style::of(&frenchcore(), &[]), first: None }.steps(&mut v);
+        v
+    }
+
+    #[test]
+    fn a_radio_widens_step_by_step() {
+        let full = up_to(&pool(&[("Frenchcore", 6), ("Hardstyle", 6), ("Techno", 6), ("Reggae", 6)]), 4, 10, |_| true);
+        assert_eq!(full.len(), 12, "good fits remain: nothing wider");
+        let thin = pool(&[("Frenchcore", 2), ("Techno", 2), ("Reggae", 3)]);
+        assert_eq!(up_to(&thin, 1, 10, |_| true).len(), 2);
+        assert_eq!(up_to(&thin, 2, 10, |_| true).len(), 4);
+        let all = up_to(&thin, u8::MAX, 10, |_| true);
+        assert_eq!(all.len(), 7, "never dry");
+        // New artists everywhere, but only closest first.
+        let taste = taste::Taste::learn(&[], &[], &[], 1_000_000_000_000, Default::default());
+        let out = taste::rerank(&taste, all, &Rerank::default());
+        let g: Vec<&str> = out.iter().map(|t| t.genre.as_str()).collect();
+        assert_eq!(g, ["Frenchcore", "Frenchcore", "Techno", "Techno", "Reggae", "Reggae", "Reggae"]);
     }
 
     #[test]
