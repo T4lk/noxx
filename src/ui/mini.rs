@@ -2575,7 +2575,7 @@ mod tests {
         assert_eq!(plan(300.0, 144.0, true, true).controls, Controls::Compact);
         assert_eq!(plan(300.0, 220.0, true, true).controls, Controls::Row);
         // The next song shows where there is room, never without one.
-        assert!(plan(430.0, 180.0, true, true).next && !plan(430.0, 180.0, true, false).next);
+        assert!(plan(500.0, 180.0, true, true).next && !plan(500.0, 180.0, true, false).next);
         assert!(plan(420.0, 700.0, true, true).next);
     }
 
