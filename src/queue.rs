@@ -15,6 +15,13 @@ pub enum Advance {
     End,
 }
 
+/// One name for a song's uploads: artist and title without "(Official Video)" and the like.
+fn song_of(t: &TrackRow) -> String {
+    let title = &t.title[..t.title.find(['(', '[']).filter(|i| *i > 0).unwrap_or(t.title.len())];
+    let artist = t.artist.strip_suffix(" - Topic").unwrap_or(&t.artist);
+    format!("{}|{}", artist.trim(), title.trim()).to_lowercase()
+}
+
 impl PlayerState {
     fn rand(&mut self) -> u64 {
         // xorshift64*
@@ -82,6 +89,9 @@ impl PlayerState {
 
     /// Move to the next song. `auto` = the current one ended by itself.
     pub fn advance(&mut self, auto: bool, blocked: impl Fn(&TrackRow) -> bool) -> Advance {
+        if !auto && self.radio.is_some() {
+            self.ease_off();
+        }
         if auto && self.repeat == Repeat::One && self.current.is_some() {
             return Advance::Again;
         }
@@ -119,6 +129,17 @@ impl PlayerState {
                 _ => pos += 1,
             }
         }
+    }
+
+    /// A radio song skipped early: the rest of its artist's songs wait at the end of the radio
+    /// (what the listener queued themselves stays put).
+    fn ease_off(&mut self) {
+        let early = self.position_now() < (self.duration_ms * 3 / 10).max(30_000);
+        let Some(artist) = self.current.as_ref().filter(|_| early).map(|t| t.artist.to_lowercase()) else { return };
+        let from = (self.queue_pos + 1).min(self.order.len());
+        let queue = &self.queue;
+        // false sorts first, and the sort is stable: both parts keep their order.
+        self.order[from..].sort_by_key(|&i| queue.get(i).is_some_and(|t| t.artist.to_lowercase() == artist));
     }
 
     /// "Previous": restart when past 3 s or at the top, else step back.
@@ -248,8 +269,10 @@ impl PlayerState {
     }
 
     pub fn extend_context(&mut self, more: Vec<TrackRow>) {
+        let mut songs: std::collections::HashSet<String> = self.queue.iter().map(song_of).collect();
         for t in more {
-            if self.queue.iter().any(|q| q.key == t.key) {
+            // Another upload of a song that is already here is a repeat too.
+            if self.queue.iter().any(|q| q.key == t.key) || !songs.insert(song_of(&t)) {
                 continue;
             }
             self.order.push(self.queue.len());
@@ -377,6 +400,36 @@ mod tests {
         assert_eq!(p.upcoming_len(), 4);
         // The current song is unaffected.
         assert_eq!(p.queue[p.order[p.queue_pos]].key, "t0");
+    }
+
+    #[test]
+    fn an_early_radio_skip_puts_the_artist_last() {
+        let by = |i: usize, artist: &str| TrackRow { artist: artist.into(), ..t(i) };
+        let mut p = PlayerState::default();
+        p.play_list(vec![by(0, "X"), by(1, "X"), by(2, "Y"), by(3, "x"), by(4, "Z")], 0, Some(false));
+        let keys = |p: &PlayerState| p.upcoming(9).into_iter().map(|t| t.key).collect::<Vec<_>>();
+        // A playlist keeps its order.
+        let mut plain = p.clone();
+        plain.advance(false, none);
+        assert_eq!(keys(&plain), ["t2", "t3", "t4"]);
+        p.radio = Some("My Wave".into());
+        let mut heard = p.clone();
+        heard.duration_ms = 180_000;
+        heard.position_ms = 170_000;
+        heard.advance(false, none);
+        assert_eq!(keys(&heard), ["t2", "t3", "t4"], "skipped near its end: heard");
+        p.duration_ms = 180_000;
+        assert_eq!(p.advance(false, none), Advance::Play(by(2, "Y")));
+        assert_eq!(keys(&p), ["t4", "t1", "t3"]);
+    }
+
+    #[test]
+    fn extend_skips_other_uploads() {
+        let mut p = PlayerState::default();
+        p.play_list(list(2), 0, Some(false));
+        let twin = TrackRow { key: "yt:x".into(), title: "Song 1 (Official Video)".into(), artist: "A - Topic".into(), ..t(9) };
+        p.extend_context(vec![twin, t(5)]);
+        assert_eq!(p.upcoming_len(), 2);
     }
 
     #[test]

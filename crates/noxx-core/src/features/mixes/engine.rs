@@ -480,6 +480,15 @@ pub fn add_saved(items: &mut Vec<Item>, saved: &[Track]) {
     }
 }
 
+/// Weights from how the songs were received: likes and full listens add, less and less with
+/// each repeat (one song played all week isn't a whole genre), skips take away.
+pub fn weigh(items: &mut [Item], taste: &super::taste::Taste) {
+    for it in items {
+        let net = taste.song(&it.track).map_or(0.0, |e| e.yes - e.no);
+        it.weight = 0.2 + 2.0 * net.max(0.0).ln_1p();
+    }
+}
+
 /// Families from the names of the playlists a song is saved in (first name that has one).
 pub fn hint_families(playlists: &[String], name_families: &HashMap<String, Vec<String>>) -> Vec<String> {
     playlists.iter().filter_map(|n| name_families.get(n)).find(|f| !f.is_empty()).cloned().unwrap_or_default()
