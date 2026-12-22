@@ -188,8 +188,9 @@ impl Core {
 async fn resolve_inner(core: &Arc<Core>, track: &TrackInfo, fresh: bool) -> Result<Resolution> {
     let id = track.id.as_str();
     let file = |p: PathBuf, via: Via| Resolution { stream: ResolvedStream::File(p), via, detail: String::new(), alt: None };
-    // 1. downloads, 2. song cache, 3. local file
-    if !id.is_empty() {
+    // 1. downloads, 2. song cache, 3. local file. `fresh`: playback just failed, and a damaged
+    // file would only fail again.
+    if !id.is_empty() && !fresh {
         let c = core.clone();
         let key = id.to_string();
         let song_cache = core.prefs.with(|p| p.song_cache);
@@ -211,7 +212,7 @@ async fn resolve_inner(core: &Arc<Core>, track: &TrackInfo, fresh: bool) -> Resu
             return Ok(file(p, via));
         }
     }
-    if track.source == Source::Local || track.path.is_some() {
+    if track.source == Source::Local || (track.path.is_some() && !fresh) {
         if let Some(p) = track.path.as_ref().filter(|p| p.is_file()) {
             return Ok(file(p.clone(), Via::LocalFile));
         }
@@ -255,7 +256,9 @@ async fn resolve_inner(core: &Arc<Core>, track: &TrackInfo, fresh: bool) -> Resu
                 return Err(anyhow!(msg));
             }
             // SoundCloud→YouTube fallback (system.js): the same song from YouTube Music / YouTube.
-            let alt = crate::features::imports::youtube_alt(&core.sc, &track.title, &track.artist, track.duration_secs()).await;
+            let alt = crate::features::imports::youtube_alt(&core.sc, &track.title, &track.artist, track.duration_secs())
+                .await
+                .map_err(|e| anyhow!("{msg} (looking for it on YouTube failed: {e})"))?;
             let Some(alt) = alt else { bail!("{msg} (no YouTube match either)") };
             let info = TrackInfo::from(&alt);
             let vid = info.youtube_id().map(str::to_string).ok_or_else(|| anyhow!("{msg}"))?;

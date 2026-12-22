@@ -206,15 +206,16 @@ fn order(prefer: &str) -> [Plat; 2] {
 }
 
 /// The same song on YouTube Music / YouTube, for SoundCloud tracks that won't stream
-/// (playback fallback and downloads).
-pub async fn youtube_alt(sc: &SoundCloud, title: &str, artist: &str, duration: u64) -> Option<Track> {
+/// (playback fallback and downloads). An error is a search that failed, not a missing song.
+pub async fn youtube_alt(sc: &SoundCloud, title: &str, artist: &str, duration: u64) -> Result<Option<Track>, String> {
     if title.trim().is_empty() {
-        return None;
+        return Ok(None);
     }
-    match_one(sc, "alt", &Item::new(title.to_string(), artist.to_string(), duration)).await.ok().flatten()
+    match_one(sc, "alt", &Item::new(title.to_string(), artist.to_string(), duration)).await
 }
 
-/// Ok(None) = searched fine but nothing close enough. Err = every search failed.
+/// Ok(None) = searched fine but nothing close enough. Err = nothing found, and a search failed:
+/// the song may well be there.
 async fn match_one(sc: &SoundCloud, prefer: &str, it: &Item) -> Result<Option<Track>, String> {
     if let Some(t) = &it.track {
         return Ok(Some(t.clone()));
@@ -222,6 +223,10 @@ async fn match_one(sc: &SoundCloud, prefer: &str, it: &Item) -> Result<Option<Tr
     let [first, second] = order(prefer);
     let q1 = format!("{} {}", it.artist, it.title).trim().to_string();
     let mut tries: Vec<(Plat, String)> = vec![(first, q1.clone()), (second, q1.clone())];
+    let clean = matcher::query(&it.title, &it.artist);
+    if clean != q1 {
+        tries.push((first, clean));
+    }
     let q2 = it.title.trim().to_string();
     if !q2.is_empty() && q2 != q1 {
         tries.push((first, q2));
@@ -233,7 +238,6 @@ async fn match_one(sc: &SoundCloud, prefer: &str, it: &Item) -> Result<Option<Tr
             tries.push((first, q3));
         }
     }
-    let mut ok_once = false;
     let mut last = String::new();
     // Best so far; an exact-length hit ends the search, otherwise the other platform gets a look too.
     let mut best: Option<(Track, f64)> = None;
@@ -246,7 +250,6 @@ async fn match_one(sc: &SoundCloud, prefer: &str, it: &Item) -> Result<Option<Tr
         }
         match search(sc, p, &q).await {
             Ok(list) => {
-                ok_once = true;
                 if let Some((t, score, exact)) = matcher::pick_scored(&it.title, &it.artist, it.duration, &list) {
                     if exact {
                         return Ok(Some(t.clone()));
@@ -262,11 +265,7 @@ async fn match_one(sc: &SoundCloud, prefer: &str, it: &Item) -> Result<Option<Tr
     if let Some((t, _)) = best {
         return Ok(Some(t));
     }
-    if ok_once || last.is_empty() {
-        Ok(None)
-    } else {
-        Err(last)
-    }
+    if last.is_empty() { Ok(None) } else { Err(last) }
 }
 
 pub struct Outcome {
