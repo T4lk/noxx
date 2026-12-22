@@ -132,9 +132,10 @@ impl Conv {
     pub(crate) fn rows(&self, list: &[Track]) -> Vec<TrackRow> {
         let lib = self.core.library();
         let mut map = self.tracks.lock().unwrap();
-        // Bounded: rows not in the map fall back to `track_from_row`.
+        // Bounded: rows not in the map fall back to `track_from_row`. A row doesn't hold the
+        // path of a local file, so those stay.
         if map.len() > 20_000 {
-            map.clear();
+            map.retain(|_, t| !t.path.is_empty());
         }
         list.iter()
             .map(|t| {
@@ -277,6 +278,12 @@ impl CoreBackend {
         }
     }
 
+    /// The "Music from" setting. Not `load_prefs`: that also sets the engine up (it opened the
+    /// chosen output device again, a gap in the music) and waits for the feature files.
+    fn sources(&self) -> MusicSources {
+        self.core.prefs().with(crate::prefs_bridge::sources_of)
+    }
+
     /// Runs `f` on the core runtime.
     fn task<T: Send + 'static>(
         &self,
@@ -355,6 +362,7 @@ impl Backend for CoreBackend {
 
     // ---- settings and account
 
+    /// Once, at start: it also hands the sound settings to the engine.
     fn load_prefs(&self) -> Prefs {
         let p = crate::prefs_bridge::load(&self.core);
         if let Some(e) = &self.engine {
@@ -363,6 +371,7 @@ impl Backend for CoreBackend {
             }
             e.set_crossfade(p.crossfade);
         }
+        self.player.set_pause_on_unplug(p.pause_on_unplug);
         self.saver.started(&p);
         p
     }
@@ -463,12 +472,12 @@ impl Backend for CoreBackend {
     // ---- browsing
 
     fn home(&self) -> Fut<HomeFeed> {
-        let (c, conv, src) = (self.core.clone(), self.conv(), self.load_prefs().music_sources);
+        let (c, conv, src) = (self.core.clone(), self.conv(), self.sources());
         self.task(async move { browse::home(&c, &conv, src).await })
     }
 
     fn refresh_mixes(&self) -> Fut<HomeFeed> {
-        let (c, conv, src) = (self.core.clone(), self.conv(), self.load_prefs().music_sources);
+        let (c, conv, src) = (self.core.clone(), self.conv(), self.sources());
         self.task(async move {
             c.mixes().refresh(true).await?;
             browse::home(&c, &conv, src).await
@@ -481,7 +490,7 @@ impl Backend for CoreBackend {
     }
 
     fn discover(&self) -> Fut<DiscoverFeed> {
-        let (c, conv, src) = (self.core.clone(), self.conv(), self.load_prefs().music_sources);
+        let (c, conv, src) = (self.core.clone(), self.conv(), self.sources());
         self.task(async move { browse::discover(&c, &conv, src).await })
     }
 
@@ -516,7 +525,7 @@ impl Backend for CoreBackend {
     }
 
     fn lyrics(&self, track: TrackRow) -> Fut<Lyrics> {
-        let (c, online) = (self.core.clone(), self.load_prefs().lyrics_online);
+        let (c, online) = (self.core.clone(), self.core.prefs().with(|p| p.lyrics.online));
         self.task(async move { browse::lyrics(&c, track, online).await })
     }
 
@@ -535,12 +544,12 @@ impl Backend for CoreBackend {
     }
 
     fn wave(&self, refresh: bool) -> Fut<Vec<TrackRow>> {
-        let (c, conv, src) = (self.core.clone(), self.conv(), self.load_prefs().music_sources);
+        let (c, conv, src) = (self.core.clone(), self.conv(), self.sources());
         self.task(async move { Ok(conv.rows(&browse::wave(&c, refresh, src, &[]).await?.0)) })
     }
 
     fn wave_more(&self, avoid: Vec<String>) -> Fut<Vec<TrackRow>> {
-        let (c, conv, src) = (self.core.clone(), self.conv(), self.load_prefs().music_sources);
+        let (c, conv, src) = (self.core.clone(), self.conv(), self.sources());
         self.task(async move {
             let avoid: Vec<String> = avoid.iter().map(|k| core_id(k)).collect();
             Ok(conv.rows(&browse::wave(&c, true, src, &avoid).await?.0))
@@ -605,12 +614,12 @@ impl Backend for CoreBackend {
         });
     }
 
-    fn download(&self, tracks: Vec<TrackRow>) -> Fut<()> {
+    fn download(&self, tracks: Vec<TrackRow>) -> Fut<crate::model::DownloadStart> {
         let c = self.core.clone();
         let list: Vec<Track> = tracks.iter().map(|r| self.conv().track(r)).collect();
         self.task(async move {
-            c.downloads().start(&list, None).await?;
-            Ok(())
+            let r = c.downloads().start(&list, None).await?;
+            Ok(crate::model::DownloadStart { queued: r.queued, already: r.already, skipped: r.skipped })
         })
     }
 

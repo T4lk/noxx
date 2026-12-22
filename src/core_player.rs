@@ -8,8 +8,12 @@
 //! song the engine already preloaded starts from that preload.
 //!
 //! Errors (like the webview player's `recover`): a failed open or a stream that dies is
-//! retried twice with fresh links from where it stopped; then `BackendEvent::Error` (the UI
-//! toasts and skips). An open that takes over 15 s counts as failed.
+//! retried twice with fresh links from where it stopped, unless another try can't help (see
+//! `trouble`); then `BackendEvent::Error` (the UI toasts and skips, or stays when there is no
+//! connection). An open that takes over 15 s counts as failed.
+
+#[path = "core_player/trouble.rs"]
+mod trouble;
 
 use super::key_of;
 use crate::app_state::BackendEvent;
@@ -27,6 +31,8 @@ const LISTEN_CHUNK_MS: u64 = 30_000;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 /// Fresh-link retries before a song counts as unplayable (webview: `player.retries >= 2`).
 const RETRIES: u32 = 2;
+/// A song that played this long since the last retry may be retried twice again.
+const STEADY_MS: u64 = 30_000;
 const FALLBACK_TOAST: &str = "Not playable on SoundCloud, playing it from YouTube instead";
 
 /// Which song the engine is on, and what comes next.
@@ -44,6 +50,9 @@ pub(super) struct Play {
     pre_opening: Option<String>,
     /// The engine asked for the next song (`NeedNext`) for the current one.
     need_next: bool,
+    /// The user paused (a song reloaded after an error or a seek then stays paused). The
+    /// engine's state can't tell: it is `Stopped` after an error.
+    paused: bool,
     /// The load in flight.
     task: Option<tokio::task::AbortHandle>,
 }
@@ -76,6 +85,8 @@ struct Cur {
     /// Where the load in flight starts.
     start_ms: u64,
     retries: u32,
+    /// Playing time since it was loaded, ms.
+    played_ms: u64,
     /// The engine played it to the end (nothing to seek in any more).
     ended: bool,
     /// Started by the engine itself (crossfade / gapless into the preloaded song). The UI's
@@ -95,6 +106,7 @@ impl Cur {
             loaded: false,
             start_ms,
             retries,
+            played_ms: 0,
             ended: false,
             auto: false,
             cache: false,
@@ -111,6 +123,17 @@ impl Cur {
     }
 }
 
+impl Cur {
+    /// It played for `ms` more: a stream that ran fine for a while gets its retries back
+    /// (hiccups an hour apart in a long mix are not the same trouble).
+    fn heard(&mut self, ms: u64) {
+        self.played_ms += ms;
+        if self.played_ms >= STEADY_MS {
+            self.retries = 0;
+        }
+    }
+}
+
 impl Play {
     fn new_id(&mut self) -> TrackId {
         self.next_id += 1;
@@ -119,6 +142,12 @@ impl Play {
 
     fn is_cur(&self, id: TrackId) -> bool {
         self.cur.as_ref().is_some_and(|c| c.id == id)
+    }
+
+    /// Forgets the preloaded song. True when the current one has ended and was waiting for
+    /// it: nothing starts by itself any more, so the UI has to hear of the end.
+    fn drop_pre(&mut self) -> bool {
+        self.pre.take().is_some() && self.cur.as_ref().is_some_and(|c| c.ended)
     }
 
     /// Ends the load in flight (if any) and makes every open still running stale.
@@ -195,6 +224,7 @@ impl Player {
     pub(super) fn play(&self, t: Track, start_ms: u64) {
         let key = key_of(&t);
         let mut p = self.lock();
+        p.paused = false;
         if start_ms == 0 {
             if let Some(cur) = p.cur.as_mut().filter(|c| c.auto && c.key == key) {
                 // Already playing: the engine crossfaded / went gapless into it. The UI set
@@ -234,6 +264,7 @@ impl Player {
     }
 
     pub(super) fn pause(&self) {
+        self.lock().paused = true;
         if let Some(e) = &self.engine {
             e.pause();
         }
@@ -241,7 +272,8 @@ impl Player {
 
     pub(super) fn resume(&self) {
         let reload = {
-            let p = self.lock();
+            let mut p = self.lock();
+            p.paused = false;
             p.cur.as_ref().filter(|c| c.ended).map(|c| c.track.clone())
         };
         match reload {
@@ -259,17 +291,15 @@ impl Player {
         let Some(engine) = self.engine.clone() else { return };
         let reload = {
             let mut p = self.lock();
+            let autoplay = !p.paused;
             let Some(c) = p.cur.as_mut() else { return };
             // Still opening (start there instead: the stream may have to start elsewhere), HLS
             // can't seek, and a song that ended has nothing left in the engine (repeat one):
             // open it again from there.
-            (!c.loaded || !c.seekable || c.ended).then(|| (c.track.clone(), c.retries))
+            (!c.loaded || !c.seekable || c.ended).then(|| (c.track.clone(), c.retries, autoplay))
         };
         match reload {
-            Some((t, retries)) => {
-                let autoplay = engine.state() != PlayState::Paused;
-                self.load(t, ms, false, retries, autoplay)
-            }
+            Some((t, retries, autoplay)) => self.load(t, ms, false, retries, autoplay),
             None => engine.seek(Duration::from_millis(ms)),
         }
     }
@@ -285,6 +315,12 @@ impl Player {
         }
     }
 
+    pub(super) fn set_pause_on_unplug(&self, on: bool) {
+        if let Some(e) = &self.engine {
+            e.set_pause_on_unplug(on);
+        }
+    }
+
     pub(super) fn set_crossfade(&self, secs: f32) {
         if let Some(e) = &self.engine {
             e.set_crossfade(secs);
@@ -295,9 +331,10 @@ impl Player {
     pub(super) fn preload(&self, next: Option<Track>) {
         let mut p = self.lock();
         let next_key = next.as_ref().map(key_of);
+        let mut over = false;
         // A different next song than the one preloaded: the engine must not advance into it.
         if p.pre.as_ref().is_some_and(|pre| Some(key_of(&pre.track)) != next_key) {
-            p.pre = None;
+            over = p.drop_pre();
             if let Some(e) = &self.engine {
                 e.clear_next();
             }
@@ -309,6 +346,9 @@ impl Player {
         // The engine already asked for it (or the queue was refilled after it did).
         let ask = p.need_next && p.pre.is_none() && p.pre_opening.is_none();
         drop(p);
+        if over {
+            self.send(BackendEvent::Ended);
+        }
         if ask {
             self.start_preload();
         } else if let Some(t) = next {
@@ -344,26 +384,41 @@ impl Player {
 
     /// Resolves and loads `track` into the engine as the current song.
     fn load(&self, track: Track, start_ms: u64, fresh: bool, retries: u32, autoplay: bool) {
+        self.load_after(Duration::ZERO, None, track, start_ms, fresh, retries, autoplay);
+    }
+
+    /// `load`, opening the stream after `wait`. `only_for`: only while this load is still the
+    /// current one (the user may have moved on).
+    #[allow(clippy::too_many_arguments)]
+    fn load_after(&self, wait: Duration, only_for: Option<TrackId>, track: Track, start_ms: u64, fresh: bool, retries: u32, autoplay: bool) {
         let Some(engine) = self.engine.clone() else {
-            self.send(BackendEvent::Error { key: key_of(&track), message: "no audio output".into() });
+            self.send(BackendEvent::Error { key: key_of(&track), message: "There is no audio output to play on".into(), stay: true });
             return;
         };
         let (id, generation) = {
             let mut p = self.lock();
+            if only_for.is_some_and(|id| !p.is_cur(id)) {
+                return;
+            }
             p.invalidate();
+            p.paused = !autoplay;
             let id = p.new_id();
             p.cur = Some(Cur::new(id, track.clone(), start_ms, retries));
+            if track.duration > 0 {
+                engine.set_duration_hint(id, Duration::from_secs(track.duration));
+            }
+            // The old song fades out now, not when the new one is ready. Sent under the lock,
+            // like `start_preload`: a preload for the old song can't slip in behind it.
+            engine.prepare(id, Duration::from_millis(start_ms), autoplay);
             (id, p.generation)
         };
-        if track.duration > 0 {
-            engine.set_duration_hint(id, Duration::from_secs(track.duration));
-        }
-        // The old song fades out now, not when the new one is ready.
-        engine.prepare(id, Duration::from_millis(start_ms), autoplay);
         self.send(BackendEvent::State { playing: autoplay, loading: true });
         let me = self.clone();
         let task = self.core.rt.spawn(async move {
             let stale = || me.lock().generation != generation;
+            if !wait.is_zero() {
+                tokio::time::sleep(wait).await;
+            }
             let res = tokio::time::timeout(OPEN_TIMEOUT, open(&me.core, &track, fresh, start_ms, &stale)).await;
             let res = match res {
                 Ok(r) => r,
@@ -408,32 +463,39 @@ impl Player {
     /// The current song failed (open or mid-stream): retry with a fresh link from where it
     /// was, or give up and tell the UI.
     fn failed(&self, id: TrackId, message: String) {
+        let trouble = trouble::of(&message);
         let retry = {
-            let p = self.lock();
-            let Some(c) = p.cur.as_ref().filter(|c| c.id == id) else { return };
-            if c.retries < RETRIES {
-                let at = if c.loaded {
-                    self.engine.as_ref().map(|e| e.position().as_millis() as u64).unwrap_or(0)
-                } else {
-                    c.start_ms
-                };
-                Ok((c.track.clone(), at, c.retries + 1))
-            } else {
-                Err(c.key.clone())
+            let mut p = self.lock();
+            let autoplay = !p.paused;
+            let Some(c) = p.cur.as_mut().filter(|c| c.id == id) else { return };
+            let waits = trouble.waits();
+            match waits.get(c.retries as usize) {
+                Some(&wait) => {
+                    let at = if c.loaded {
+                        self.engine.as_ref().map(|e| e.position().as_millis() as u64).unwrap_or(0)
+                    } else {
+                        c.start_ms
+                    };
+                    Ok((c.track.clone(), at, c.retries + 1, wait, autoplay))
+                }
+                None => {
+                    // The engine has nothing of it any more: play opens it again.
+                    c.ended = true;
+                    Err(c.key.clone())
+                }
             }
         };
         match retry {
-            Ok((t, at, n)) => {
+            Ok((t, at, n, wait, autoplay)) => {
                 log::info!("retrying {} at {at} ms with a fresh link ({n}/{RETRIES}): {message}", t.id);
-                let autoplay = self.engine.as_ref().is_none_or(|e| e.state() != PlayState::Paused);
-                self.load(t, at, true, n, autoplay);
+                self.load_after(wait, Some(id), t, at, true, n, autoplay);
             }
             Err(key) => {
                 // Nothing will play: leave Buffering, or the spinner stays.
                 if let Some(e) = &self.engine {
                     e.stop();
                 }
-                self.send(BackendEvent::Error { key, message })
+                self.send(BackendEvent::Error { key, message: trouble.text(&message), stay: trouble == trouble::Trouble::Offline })
             }
         }
     }
@@ -444,7 +506,7 @@ impl Player {
         let (id, track, generation, cur_id) = {
             let mut p = self.lock();
             let Some(track) = p.want_next.clone() else { return };
-            let Some(cur_id) = p.cur.as_ref().filter(|c| c.loaded).map(|c| c.id) else { return };
+            let Some(cur_id) = p.cur.as_ref().filter(|c| c.loaded && !c.ended).map(|c| c.id) else { return };
             p.pre_opening = Some(key_of(&track));
             let id = p.new_id();
             (id, track, p.generation, cur_id)
@@ -454,7 +516,7 @@ impl Player {
             let key = key_of(&track);
             let ok = |p: &Play| {
                 p.generation == generation
-                    && p.is_cur(cur_id)
+                    && p.cur.as_ref().is_some_and(|c| c.id == cur_id && !c.ended)
                     && p.pre.is_none()
                     && p.pre_opening.as_deref() == Some(key.as_str())
             };
@@ -467,7 +529,6 @@ impl Player {
                     }
                     p.pre_opening = None;
                     p.pre = Some(Pre { id, track: track.clone(), opened });
-                    drop(p);
                     if track.duration > 0 {
                         engine.set_duration_hint(id, Duration::from_secs(track.duration));
                     }
@@ -537,13 +598,14 @@ impl Player {
                 }
             }
             EngineEvent::Ended(id) => {
-                // With a preloaded song the engine starts it next (`TrackStarted` reports the end).
-                if p.is_cur(id) && p.pre.is_none() {
-                    if let Some(c) = p.cur.as_mut() {
-                        c.ended = true;
+                if let Some(c) = p.cur.as_mut().filter(|c| c.id == id) {
+                    c.ended = true;
+                    // With a preloaded song the engine starts it next, also when it is still
+                    // opening (`TrackStarted` reports the end).
+                    if p.pre.is_none() {
+                        drop(p);
+                        self.send(BackendEvent::Ended);
                     }
-                    drop(p);
-                    self.send(BackendEvent::Ended);
                 }
             }
             EngineEvent::NeedNext(id) => {
@@ -561,10 +623,19 @@ impl Player {
                     drop(p);
                     self.failed(id, msg);
                 } else if p.pre.as_ref().is_some_and(|pre| pre.id == id) {
-                    p.pre = None;
+                    // Not again for this song: it gets its own tries when it is its turn.
+                    if p.drop_pre() {
+                        drop(p);
+                        self.send(BackendEvent::Ended);
+                    }
                 }
             }
             EngineEvent::DeviceChanged => {}
+            EngineEvent::Unplugged => {
+                p.paused = true;
+                drop(p);
+                self.send(BackendEvent::Toast("Paused: the audio output was disconnected".into()));
+            }
         }
     }
 
@@ -597,6 +668,9 @@ impl Player {
                     let duration_ms = engine.duration().map(|d| d.as_millis() as u64).unwrap_or(0);
                     if me.tx.send(BackendEvent::Position { ms, duration_ms }).is_err() {
                         break;
+                    }
+                    if let Some(c) = me.lock().cur.as_mut() {
+                        c.heard(TICK.as_millis() as u64);
                     }
                     me.song_cache(ms, duration_ms);
                 }
@@ -755,6 +829,74 @@ mod tests {
         p.engine_event(EngineEvent::Ended(1));
         assert!(matches!(rx.try_recv(), Ok(BackendEvent::Ended)));
         assert!(p.lock().cur.as_ref().unwrap().ended);
+        p.core.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A song whose next one is preloaded in the engine; `ended`: it has played out.
+    fn with_pre(p: &Player, ended: bool) {
+        let mut g = p.lock();
+        let mut c = Cur::new(1, track("1"), 0, 0);
+        c.loaded = true;
+        c.ended = ended;
+        g.cur = Some(c);
+        g.pre = Some(Pre { id: 2, track: track("2"), opened: Opened::default() });
+    }
+
+    /// The current song ended while the preloaded one was still opening. The engine starts it
+    /// when it is ready; if it never will be, the UI has to hear of the end or the music stops.
+    #[test]
+    fn end_with_a_preload_is_reported_when_it_starts_or_fails() {
+        let (p, rx, dir) = player();
+        // It starts.
+        with_pre(&p, false);
+        p.engine_event(EngineEvent::Ended(1));
+        assert!(rx.try_recv().is_err(), "the next song is about to start");
+        p.engine_event(EngineEvent::TrackStarted(2));
+        assert!(matches!(rx.try_recv(), Ok(BackendEvent::Ended)));
+        // It fails.
+        with_pre(&p, false);
+        p.engine_event(EngineEvent::Ended(1));
+        p.engine_event(EngineEvent::Error(2, "broken".into()));
+        assert!(matches!(rx.try_recv(), Ok(BackendEvent::Ended)));
+        // The queue changes.
+        with_pre(&p, true);
+        p.preload(None);
+        assert!(matches!(rx.try_recv(), Ok(BackendEvent::Ended)));
+        // While the song still plays, neither is an end.
+        with_pre(&p, false);
+        p.engine_event(EngineEvent::Error(2, "broken".into()));
+        with_pre(&p, false);
+        p.preload(None);
+        assert!(rx.try_recv().is_err());
+        p.core.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retries_come_back_after_steady_playback() {
+        let mut c = Cur::new(1, track("1"), 0, 2);
+        c.heard(STEADY_MS - 1);
+        assert_eq!(c.retries, 2);
+        c.heard(1);
+        assert_eq!(c.retries, 0);
+    }
+
+    /// Another try can't help: the UI hears of it at once, in plain words.
+    #[test]
+    fn hopeless_errors_are_not_retried() {
+        let (p, rx, dir) = player();
+        with_pre(&p, false);
+        p.lock().pre = None;
+        p.engine_event(EngineEvent::Error(1, "No playable stream for this track. (no YouTube match either)".into()));
+        match rx.try_recv() {
+            Ok(BackendEvent::Error { key, message, stay }) => {
+                assert_eq!(key, "sc:1");
+                assert!(!stay && !message.contains("stream"), "{message}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(p.lock().cur.as_ref().unwrap().ended, "play opens it again");
         p.core.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }

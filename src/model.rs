@@ -287,6 +287,33 @@ pub enum DownloadState {
     Failed(String),
 }
 
+/// What came of asking for downloads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DownloadStart {
+    pub queued: usize,
+    /// Downloaded before, or on its way.
+    pub already: usize,
+    /// Not SoundCloud songs: noxx can't save those.
+    pub skipped: usize,
+}
+
+impl DownloadStart {
+    /// What to tell the user, and whether it is bad news.
+    pub fn text(&self) -> (String, bool) {
+        let songs = |n: usize| plural(n, "song", "songs");
+        match (self.queued, self.already, self.skipped) {
+            (0, 0, 0) => ("Nothing to download".into(), false),
+            (0, 0, _) => ("Only SoundCloud songs can be downloaded".into(), true),
+            (0, 1, 0) => ("Already downloaded".into(), false),
+            (0, n, 0) => (format!("All {} are already downloaded", songs(n)), false),
+            (0, _, n) => (format!("Already downloaded. Skipped {}: only SoundCloud songs can be downloaded", songs(n)), false),
+            (1, _, 0) => ("Downloading".into(), false),
+            (q, _, 0) => (format!("Downloading {}", songs(q)), false),
+            (q, _, n) => (format!("Downloading {}. Skipped {}: only SoundCloud songs can be downloaded", songs(q), songs(n)), false),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct DownloadRow {
     pub track: TrackRow,
@@ -305,6 +332,16 @@ pub struct LibrarySnapshot {
     pub local_files: Vec<TrackRow>,
     /// Where each of `likes` comes from and when it was liked (by key; missing = noxx, undated).
     pub like_info: HashMap<String, LikeInfo>,
+}
+
+impl LibrarySnapshot {
+    /// The snapshot only knows finished downloads: keep the ones still on their way.
+    pub fn keep_running_downloads(&mut self, shown: &[DownloadRow]) {
+        let running = |d: &&DownloadRow| matches!(d.state, DownloadState::Queued | DownloadState::Running { .. });
+        let add: Vec<DownloadRow> =
+            shown.iter().filter(running).filter(|d| self.downloads.iter().all(|x| x.track.key != d.track.key)).cloned().collect();
+        self.downloads.splice(0..0, add);
+    }
 }
 
 /// A service a like lives on.
@@ -1518,5 +1555,29 @@ mod tests {
         assert_eq!(Shortcut::ALL.len(), 16);
         let bound = Shortcut::ALL.iter().filter(|s| !s.default_keys().is_empty()).count();
         assert_eq!(bound, 14);
+    }
+
+    #[test]
+    fn downloads_say_what_really_happens() {
+        let say = |queued, already, skipped| DownloadStart { queued, already, skipped }.text();
+        assert_eq!(say(0, 0, 1), ("Only SoundCloud songs can be downloaded".into(), true));
+        assert_eq!(say(0, 1, 0).0, "Already downloaded");
+        assert_eq!(say(1, 0, 0).0, "Downloading");
+        assert_eq!(say(3, 0, 1).0, "Downloading 3 songs. Skipped 1 song: only SoundCloud songs can be downloaded");
+    }
+
+    #[test]
+    fn a_reload_keeps_downloads_on_their_way() {
+        let d = |key: &str, state| DownloadRow { track: row(key), state };
+        let mut new = LibrarySnapshot { downloads: vec![d("a", DownloadState::Done)], ..Default::default() };
+        new.keep_running_downloads(&[
+            d("a", DownloadState::Running { done: 1, total: 2 }),
+            d("b", DownloadState::Running { done: 1, total: 2 }),
+            d("c", DownloadState::Queued),
+            d("gone", DownloadState::Done),
+        ]);
+        let keys: Vec<&str> = new.downloads.iter().map(|d| d.track.key.as_str()).collect();
+        assert_eq!(keys, ["b", "c", "a"]);
+        assert!(matches!(new.downloads[2].state, DownloadState::Done));
     }
 }

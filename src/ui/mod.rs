@@ -563,6 +563,7 @@ impl NoxxApp {
             .base_handle
             .set_offset(point(gpui_kit::px(0.0), gpui_kit::px(0.0)));
         let route = self.route.clone();
+        self.state.update(cx, |s, cx| s.retry_failed(cx));
         self.state.update(cx, |s, cx| match &route {
             Route::Playlist(id) if id != "likes" => s.ensure_page(&PageKey::Playlist(id.clone()), cx),
             Route::Album(id) => s.ensure_page(&PageKey::Album(id.clone()), cx),
@@ -570,6 +571,11 @@ impl NoxxApp {
             Route::Artist(id) | Route::ArtistCat(id, _) => s.ensure_artist(id, cx),
             Route::Library(LibTab::Likes) | Route::Playlist(_) => s.likes_opened(cx),
             Route::Wrapped => s.load_wrapped(self.wrap.period, self.wrap.back, cx),
+            // Its listening numbers move on while noxx stays open.
+            Route::Home => {
+                s.load_wrapped(WrapPeriod::Week, 0, cx);
+                s.load_wrapped(WrapPeriod::Week, 1, cx);
+            }
             _ => {}
         });
         cx.notify();

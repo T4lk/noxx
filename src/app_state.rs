@@ -24,8 +24,9 @@ pub enum BackendEvent {
     State { playing: bool, loading: bool },
     /// The current song finished by itself.
     Ended,
-    /// The current song could not be played.
-    Error { key: String, message: String },
+    /// The current song could not be played (`message` is for the user). `stay`: the
+    /// trouble isn't the song (no connection), so skipping to the next one won't help.
+    Error { key: String, message: String, stay: bool },
     /// Likes or playlists changed (sync, another window): reload the library.
     LibraryChanged,
     /// A download moved on.
@@ -109,7 +110,7 @@ pub trait Backend: 'static {
     fn import_run(&self, job: String, name: String, target: Option<String>, prefer: String) -> Fut<crate::imports::ImportResult>;
     /// Stops `import_run` for `job` (its result then says `cancelled`).
     fn import_cancel(&self, job: String);
-    fn download(&self, tracks: Vec<TrackRow>) -> Fut<()>;
+    fn download(&self, tracks: Vec<TrackRow>) -> Fut<DownloadStart>;
     fn follow(&self, artist_id: String, on: bool) -> Fut<bool>;
     fn clear_history(&self) -> Fut<()>;
     /// Wrapped for the `back`-th period before the current one (0 = this week / month / year).
@@ -284,10 +285,19 @@ pub struct AppState {
     pub sys: crate::prefs_bridge::SysInfo,
     /// Spotify, Discord and likes-sync state for Settings > Integrations.
     pub integrations: crate::integrations::Integrations,
-    /// The restored session's song is shown but not loaded: the first play loads it.
+    /// The song in the bar is not in the engine (the restored session, or playback stopped):
+    /// play loads it, from `position_ms`.
     session_pending: bool,
     search_seq: u64,
-    refilling: bool,
+    /// What the results (or the search in flight) are for.
+    search_query: String,
+    /// Bumped with every library reload: only the latest snapshot counts.
+    library_seq: u64,
+    /// Bumped with every heart: a snapshot read before it would flip the heart back.
+    like_seq: u64,
+    refill: crate::queue::Refill,
+    /// Bumped when a list starts or a radio is asked for: only the latest of them plays.
+    play_seq: u64,
     error_streak: u32,
 }
 
@@ -305,7 +315,7 @@ impl AppState {
         }
         backend.set_volume(player.volume);
         backend.set_sound(&prefs.sound);
-        player.rng ^= Instant::now().elapsed().as_nanos() as u64 | 1;
+        player.rng = crate::queue::fresh_seed();
         let mut me = AppState {
             backend,
             prefs,
@@ -340,7 +350,11 @@ impl AppState {
             integrations: Default::default(),
             session_pending,
             search_seq: 0,
-            refilling: false,
+            search_query: String::new(),
+            library_seq: 0,
+            like_seq: 0,
+            refill: Default::default(),
+            play_seq: 0,
             error_streak: 0,
         };
         me.start(cx);
@@ -443,10 +457,21 @@ impl AppState {
     // ------------------------------------------------------------ loading
 
     pub fn reload_library(&mut self, cx: &mut Context<Self>) {
+        self.library_seq += 1;
+        let (seq, likes) = (self.library_seq, self.like_seq);
         let f = self.backend.library();
-        self.run_or(f, cx, |s, r, cx| {
+        self.run_or(f, cx, move |s, r, cx| {
+            if s.library_seq != seq {
+                return;
+            }
+            if s.like_seq != likes {
+                return s.reload_library(cx);
+            }
             match r {
-                Ok(lib) => {
+                Ok(mut lib) => {
+                    if let Load::Ready(old) = &s.library {
+                        lib.keep_running_downloads(&old.downloads);
+                    }
                     s.library = Load::Ready(lib);
                     s.rebuild_likes();
                 }
@@ -546,6 +571,7 @@ impl AppState {
         self.search_seq += 1;
         let seq = self.search_seq;
         self.search = Some(Load::Loading);
+        self.search_query = q.clone();
         cx.notify();
         let f = self.backend.search(self.search_source, q, 0);
         self.run_or(f, cx, move |s, r, cx| {
@@ -588,11 +614,9 @@ impl AppState {
 
     pub fn set_search_source(&mut self, src: Source, cx: &mut Context<Self>) {
         self.search_source = src;
-        let q = match &self.search {
-            Some(Load::Ready(p)) => Some(p.query.clone()),
-            _ => None,
-        };
-        if let Some(q) = q {
+        // Also while the last search is still loading or failed: its answer is for the old source.
+        if self.search.is_some() {
+            let q = self.search_query.clone();
             self.search(&q, cx);
         }
         cx.notify();
@@ -601,6 +625,20 @@ impl AppState {
     pub fn clear_recent_searches(&mut self, cx: &mut Context<Self>) {
         self.recent_searches.clear();
         cx.notify();
+    }
+
+    /// A page is opened (again): what failed to load last time gets another try.
+    pub fn retry_failed(&mut self, cx: &mut Context<Self>) {
+        self.pages.retain(|_, p| !matches!(p, Load::Failed(_)));
+        self.artists.retain(|_, a| !matches!(a, Load::Failed(_)));
+        if matches!(self.home, Load::Failed(_)) {
+            self.home = Load::Loading;
+            self.load_home(cx);
+        }
+        if matches!(self.discover, Load::Failed(_)) {
+            self.discover = Load::Loading;
+            self.load_discover(cx);
+        }
     }
 
     /// Load a playlist / album / mix page once (cached).
@@ -795,6 +833,7 @@ impl AppState {
     /// Likes / unlikes one noxx or SoundCloud entry (`toast`: say so).
     pub(crate) fn set_like(&mut self, t: &TrackRow, on: bool, toast: bool, cx: &mut Context<Self>) {
         // Optimistic: the heart flips at once, the backend confirms.
+        self.like_seq += 1;
         let signed_in = self.account.signed_in;
         if on {
             self.liked.insert(t.key.clone());
@@ -916,17 +955,10 @@ impl AppState {
     }
 
     pub fn download(&mut self, tracks: Vec<TrackRow>, cx: &mut Context<Self>) {
-        let n = tracks.len();
         let f = self.backend.download(tracks);
-        self.run(f, cx, move |s, _, cx| {
-            s.toast(
-                if n == 1 {
-                    "Downloading".to_string()
-                } else {
-                    format!("Downloading {n} songs")
-                },
-                cx,
-            );
+        self.run(f, cx, |s, r, cx| {
+            let (text, bad) = r.text();
+            if bad { s.toast_err(text, cx) } else { s.toast(text, cx) }
         });
     }
 
@@ -976,6 +1008,8 @@ impl AppState {
                 p.blocked.remove(0);
             }
         });
+        // It may be the song the engine is about to fade into.
+        self.repreload();
         self.toast(msg, cx);
     }
 
@@ -1038,6 +1072,11 @@ impl AppState {
 
     fn start_track(&mut self, t: TrackRow, start_ms: u64, cx: &mut Context<Self>) {
         self.session_pending = false;
+        self.refill.song_started();
+        // Lyrics that couldn't be loaded get another try when the song plays again.
+        if matches!(self.lyrics.get(&t.key), Some(Load::Failed(_))) {
+            self.lyrics.remove(&t.key);
+        }
         let p = &mut self.player;
         p.current = Some(t.clone());
         p.position_ms = start_ms;
@@ -1056,7 +1095,7 @@ impl AppState {
         cx.emit(AppEvent::TrackChanged);
         cx.notify();
         // Keep the queue going before the last song ends (radio / autoplay).
-        if self.player.peek_next().is_none() && self.player.repeat == crate::model::Repeat::Off {
+        if self.player.peek_next(|t| self.is_blocked(t)).is_none() && self.player.repeat == crate::model::Repeat::Off {
             self.refill(false, cx);
         }
     }
@@ -1067,6 +1106,8 @@ impl AppState {
         if tracks.is_empty() {
             return;
         }
+        self.play_seq += 1;
+        self.refill.new_list();
         if let Some(t) = self.player.play_list(tracks, i, shuffle) {
             self.error_streak = 0;
             self.start_track(t, 0, cx);
@@ -1078,8 +1119,7 @@ impl AppState {
         if tracks.is_empty() {
             return;
         }
-        let n = tracks.len();
-        let start = (Instant::now().elapsed().as_nanos() as usize ^ self.player.rng as usize) % n;
+        let start = self.player.rand_below(tracks.len());
         self.play_list(tracks, start, Some(true), cx);
     }
 
@@ -1117,9 +1157,10 @@ impl AppState {
             return;
         }
         if self.session_pending {
-            // Restored at startup: load the song now, where it stopped.
+            // Restored at startup, or playback stopped: load the song now, where the bar shows it.
             if let Some(t) = self.player.current.clone() {
                 let at = self.player.position_ms;
+                self.error_streak = 0;
                 self.start_track(t, at, cx);
             }
             return;
@@ -1131,17 +1172,28 @@ impl AppState {
     }
 
     pub fn next(&mut self, cx: &mut Context<Self>) {
+        self.error_streak = 0;
         self.advance(false, cx);
+    }
+
+    /// Playback stops, the song stays in the bar at `at_ms`. The engine drops it, so the next
+    /// play has to load it again.
+    fn stop_at(&mut self, at_ms: u64, cx: &mut Context<Self>) {
+        let p = &mut self.player;
+        p.playing = false;
+        p.loading = false;
+        p.position_ms = at_ms;
+        p.position_at = Instant::now();
+        self.session_pending = true;
+        self.backend.stop();
+        cx.notify();
     }
 
     fn advance(&mut self, auto: bool, cx: &mut Context<Self>) {
         if auto && self.sleep == Some(Sleep::EndOfTrack) {
             self.sleep = None;
-            self.player.playing = false;
-            self.player.position_ms = 0;
-            self.backend.stop();
+            self.stop_at(0, cx);
             self.toast("Sleep timer: stopped after the song", cx);
-            cx.notify();
             return;
         }
         let blocked: Vec<Blocked> = self.prefs.blocked.clone();
@@ -1158,12 +1210,10 @@ impl AppState {
                 if self.prefs.autoplay || self.player.radio.is_some() {
                     self.refill(true, cx);
                 } else {
-                    self.player.playing = false;
-                    self.backend.stop();
+                    self.stop_at(0, cx);
                     if !auto {
                         self.toast("Nothing more to play right now", cx);
                     }
-                    cx.notify();
                 }
             }
         }
@@ -1171,25 +1221,23 @@ impl AppState {
 
     /// Extend the queue with songs like the last ones (radio / autoplay).
     fn refill(&mut self, play: bool, cx: &mut Context<Self>) {
-        if self.refilling {
-            return;
-        }
         let Some(seed) = self.player.current.clone() else {
             return;
         };
         if !self.prefs.autoplay && self.player.radio.is_none() {
             return;
         }
-        self.refilling = true;
+        // While one is on its way it only learns that the queue has run out meanwhile.
+        let Some(list) = self.refill.ask(play) else { return };
         let avoid: Vec<String> = self.player.queue.iter().map(|t| t.key.clone()).collect();
         let f = self.backend.radio(seed, avoid);
         self.run_or(f, cx, move |s, r, cx| {
-            s.refilling = false;
+            let Some(play) = s.refill.done(list) else { return };
             match r {
                 Ok(more) if !more.is_empty() => {
                     s.player.extend_context(more);
                     if play {
-                        s.next(cx);
+                        s.advance(false, cx);
                     } else {
                         let next = s.preload_next();
                         s.backend.preload(next.as_ref(), s.prefs.crossfade);
@@ -1197,7 +1245,7 @@ impl AppState {
                 }
                 _ => {
                     if play {
-                        s.player.playing = false;
+                        s.stop_at(0, cx);
                         s.toast("Nothing more to play right now", cx);
                     }
                 }
@@ -1272,7 +1320,7 @@ impl AppState {
         if self.player.repeat == Repeat::One || self.sleep == Some(Sleep::EndOfTrack) {
             return None;
         }
-        self.player.peek_next()
+        self.player.peek_next(|t| self.is_blocked(t))
     }
 
     /// The queue changed: the engine must not crossfade into a song that is no longer next.
@@ -1347,10 +1395,17 @@ impl AppState {
         let label = format!("{} radio", seed.title);
         let f = self.backend.radio(seed.clone(), vec![seed.key.clone()]);
         self.toast(format!("Starting {label}"), cx);
+        self.play_seq += 1;
+        let seq = self.play_seq;
         self.run(f, cx, move |s, more, cx| {
+            // Something else was started while the radio was being put together: that one stays.
+            if s.play_seq != seq {
+                return;
+            }
             let playing = s.player.current.as_ref().is_some_and(|c| c.key == seed.key);
             if playing && s.player.radio_from_current(more.clone()) {
                 // The seed is the song playing: keep it going, only the queue after it changes.
+                s.refill.new_list();
                 s.repreload();
             } else {
                 let mut list = vec![seed];
@@ -1374,7 +1429,12 @@ impl AppState {
             }
             None => {
                 let f = self.backend.wave(false);
-                self.run(f, cx, |s, w, cx| {
+                self.play_seq += 1;
+                let seq = self.play_seq;
+                self.run(f, cx, move |s, w, cx| {
+                    if s.play_seq != seq {
+                        return;
+                    }
                     s.play_list(w, 0, Some(false), cx);
                     s.player.radio = Some("My Wave".into());
                 });
@@ -1403,6 +1463,8 @@ impl AppState {
 
     fn on_backend(&mut self, ev: BackendEvent, cx: &mut Context<Self>) {
         match ev {
+            // Sent before the engine heard of the stop: the bar stays where playback stopped.
+            BackendEvent::Position { .. } | BackendEvent::State { .. } if self.session_pending => {}
             BackendEvent::Position { ms, duration_ms } => {
                 let p = &mut self.player;
                 // Moving while playing: not loading, whatever a missed State said.
@@ -1430,28 +1492,32 @@ impl AppState {
                 cx.notify();
             }
             BackendEvent::Ended => self.advance(true, cx),
-            BackendEvent::Error { key, message } => {
-                self.error_streak += 1;
-                self.toast_err(format!("Couldn't play this song: {message}"), cx);
-                let current = self.player.current.as_ref().map(|t| t.key == key);
-                if current == Some(true) && self.error_streak < 4 {
-                    cx.spawn(async move |this, cx| {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(900))
-                            .await;
-                        // Not if the user moved on meanwhile.
-                        let _ = this.update(cx, |s, cx| {
-                            if s.player.current.as_ref().is_some_and(|t| t.key == key) {
-                                s.next(cx)
-                            }
-                        });
-                    })
-                    .detach();
-                } else {
-                    self.player.playing = false;
-                    self.player.loading = false;
-                    cx.notify();
+            BackendEvent::Error { key, message, stay } => {
+                // A song the user has already left.
+                if self.player.current.as_ref().is_none_or(|t| t.key != key) {
+                    return;
                 }
+                self.error_streak += 1;
+                self.toast_err(message, cx);
+                if stay || self.error_streak >= 4 {
+                    self.stop_at(self.player.position_ms, cx);
+                    return;
+                }
+                // Loading again by then means the user pressed play for another try.
+                self.player.loading = false;
+                let seq = self.play_seq;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(900))
+                        .await;
+                    // Not if the user moved on meanwhile.
+                    let _ = this.update(cx, |s, cx| {
+                        if s.play_seq == seq && !s.player.loading && s.player.current.as_ref().is_some_and(|t| t.key == key) {
+                            s.advance(false, cx)
+                        }
+                    });
+                })
+                .detach();
             }
             BackendEvent::LibraryChanged => self.reload_library(cx),
             BackendEvent::Download(row) => {
