@@ -86,7 +86,7 @@ impl Model {
     fn actions(&self) -> [(Act, IconName, &'static str); 4] {
         [
             (Act::ToggleWindow, IconName::AppWindow, if self.window_visible { "Hide noxx" } else { "Show noxx" }),
-            (Act::Mini, IconName::PictureInPicture, if self.mini_open { "Close mini player" } else { "Mini player" }),
+            (Act::Mini, IconName::PictureInPicture2, if self.mini_open { "Close mini player" } else { "Mini player" }),
             (Act::Settings, IconName::Settings, "Settings"),
             (Act::Quit, IconName::Power, "Quit"),
         ]

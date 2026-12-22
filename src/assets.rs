@@ -211,3 +211,49 @@ pub fn icon(name: IconName, size: f32, color: Hsla) -> Svg {
         .size(crate::theme::px(size))
         .text_color(color)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::AppAssets;
+    use gpui_kit::AssetSource;
+
+    /// An icon missing from `icon_assets!` renders as nothing and logs on every frame.
+    #[test]
+    fn every_icon_a_view_names_is_embedded() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    let text = std::fs::read_to_string(&p).unwrap();
+                    for rest in text.split("IconName::").skip(1) {
+                        let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+                        if !name.is_empty() {
+                            out.push(name);
+                        }
+                    }
+                }
+            }
+        }
+        let mut names = Vec::new();
+        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut names);
+        names.sort();
+        names.dedup();
+        assert!(names.len() > 50, "found only {names:?}");
+        for name in names {
+            // "PictureInPicture2" -> "icons/picture-in-picture-2.svg".
+            let mut file = String::new();
+            let mut last = ' ';
+            for c in name.chars() {
+                if (c.is_ascii_uppercase() && last != ' ') || (c.is_ascii_digit() && !last.is_ascii_digit()) {
+                    file.push('-');
+                }
+                file.push(c.to_ascii_lowercase());
+                last = c;
+            }
+            let path = format!("icons/{file}.svg");
+            assert!(matches!(AppAssets.load(&path), Ok(Some(_))), "IconName::{name} ({path}) is not embedded");
+        }
+    }
+}
