@@ -43,7 +43,7 @@ pub async fn dispatch(app: &AppHandle, name: &str, args: Value) -> Out {
 /// Runs once in `Core::start`, inside the runtime. `background` false skips the long-running
 /// tasks (tests / tools).
 pub fn setup(app: &AppHandle, background: bool) {
-    crate::logging::line(&app.data_dir, "info", &format!("noxx {} started", crate::logging::VERSION));
+    crate::logging::line(&app.data_dir, "info", &format!("noxx {} started", app.version));
     audiocache::setup(app);
     history::setup(app);
     wrapped::setup(app);

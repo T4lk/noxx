@@ -110,15 +110,19 @@ fn entry<'a>(m: &'a Manifest) -> Option<&'a PlatformEntry> {
 }
 
 pub async fn check(current: &str) -> Result<UpdateInfo, String> {
-    let m = manifest().await?;
+    Ok(offer(&manifest().await?, current))
+}
+
+/// What `current` is told about the published version.
+fn offer(m: &Manifest, current: &str) -> UpdateInfo {
     let available = newer(&m.version, current);
-    Ok(UpdateInfo {
+    UpdateInfo {
         available,
         version: available.then(|| m.version.clone()),
         current: current.into(),
         notes: (available && !m.notes.is_empty()).then(|| m.notes.clone()),
-        manual: !self_updatable() || entry(&m).is_none(),
-    })
+        manual: !self_updatable() || entry(m).is_none(),
+    }
 }
 
 /// Checks `data` against a tauri-updater signature (base64 of a minisign `.sig` file).
@@ -172,7 +176,7 @@ pub async fn download(app: &AppHandle, current: &str) -> Result<(PathBuf, String
 }
 
 pub async fn handle(app: &AppHandle, cmd: &str, _args: Value) -> super::Out {
-    let current = crate::logging::VERSION;
+    let current = app.version.as_str();
     match cmd {
         "check" => Ok(json!(check(current).await?)),
         "download" | "install" => {
@@ -194,6 +198,19 @@ mod tests {
         assert!(!newer("0.1.24", "0.2.0-gpui"));
         assert!(!newer("0.2.0", "0.2.0-gpui"));
         assert!(newer("v1.0.0", "0.9.9"));
+    }
+
+    #[test]
+    fn the_installed_version_is_not_offered_again() {
+        let m = Manifest { version: "0.4.3".into(), notes: "news".into(), platforms: Default::default() };
+        for current in ["0.4.3", "0.4.4", "v0.4.3", "1.0.0"] {
+            let u = offer(&m, current);
+            assert!(!u.available && u.version.is_none() && u.notes.is_none(), "{current}");
+            assert_eq!(u.current, current);
+        }
+        let u = offer(&m, "0.4.2");
+        assert!(u.available);
+        assert_eq!(u.version.as_deref(), Some("0.4.3"));
     }
 
     #[test]

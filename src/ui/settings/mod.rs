@@ -147,7 +147,7 @@ fn row_icon(d: &Def) -> IconName {
         "ui-alpha" | "nx-glass" | "ui-alpha-auto" | "smooth-presets" => I::Layers,
         "text-alpha" | "viz-op" | "bg-op" | "ban-op" => I::Eye,
         "rail" => I::PanelLeft,
-        "docked" | "tray" => I::AppWindow,
+        "docked" | "tray" | "autostart" | "autostart-tray" => I::AppWindow,
         "show-local" | "music" => I::Folder,
         "no-hand" => I::MousePointer,
         "search-engine" | "ly-online" => I::Globe,

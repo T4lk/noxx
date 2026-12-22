@@ -16,7 +16,6 @@ const MAX_BOOT_LOG: u64 = 256 * 1024;
 static LOCK: Mutex<()> = Mutex::new(());
 
 pub const APP_NAME: &str = "noxx";
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn log_dir(data: &Path) -> PathBuf {
     data.join("logs")
@@ -67,10 +66,10 @@ pub struct AppInfo {
     pub log_file: String,
 }
 
-pub fn info(data: &Path) -> AppInfo {
+pub fn info(data: &Path, version: &str) -> AppInfo {
     AppInfo {
         name: APP_NAME.into(),
-        version: VERSION.into(),
+        version: version.into(),
         os: std::env::consts::OS.into(),
         arch: std::env::consts::ARCH.into(),
         data_dir: data.to_string_lossy().into_owned(),

@@ -7,7 +7,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::soundcloud::{write_json, Track};
+use crate::soundcloud::Track;
+use crate::store::{load_json, save_json};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,12 +53,12 @@ pub struct Library {
 impl Library {
     pub fn load(dir: &PathBuf) -> Self {
         let path = dir.join("library.json");
-        let data = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let data = load_json(&path).unwrap_or_default();
         Self { path, data }
     }
 
     fn save(&self) {
-        write_json(&self.path, &self.data);
+        save_json(&self.path, &self.data);
     }
 
     pub fn is_favorite(&self, id: &str) -> bool {
@@ -94,6 +95,20 @@ impl Library {
             ids.insert(0, id.to_string());
         }
         self.save();
+    }
+
+    /// [`apply_likes`](Self::apply_likes) when `fresh` likes were sent so recently that
+    /// SoundCloud's list may not show them yet: they stay.
+    pub fn apply_likes_with(&mut self, liked: Vec<(Track, i64)>, fresh: &[String]) -> SyncResult {
+        self.data.synced_like_ids.retain(|id| !fresh.contains(id));
+        let r = self.apply_likes(liked);
+        let mut again: Vec<String> = fresh.iter().filter(|id| self.is_favorite(id)).cloned().collect();
+        if !again.is_empty() {
+            again.append(&mut self.data.synced_like_ids);
+            self.data.synced_like_ids = again;
+            self.save();
+        }
+        r
     }
 
     /// Mirror SoundCloud likes into favorites:

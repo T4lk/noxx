@@ -55,6 +55,9 @@ pub struct Renderer {
     pub next: Option<VoiceRt>,
     pub fading: Vec<VoiceRt>,
     pub playing: bool,
+    /// The last song ended with nothing ready behind it: a next song that shows up now plays
+    /// right away (`Control::carry_on`).
+    pub ran_out: bool,
     play_env: Env,
     pause_pending: bool,
     /// Paused, but the effect tails still ring out (the chain runs on silence).
@@ -87,6 +90,7 @@ impl Renderer {
             next: None,
             fading: Vec::with_capacity(16),
             playing: false,
+            ran_out: false,
             play_env: Env::constant(0.0),
             pause_pending: false,
             tail: false,
@@ -137,6 +141,7 @@ impl Renderer {
     /// Fade the music out, then stop advancing it. Reverb / echo ring out on their own first;
     /// with a kernel they are flushed once they have died away (user pause, fx.js `flushEffects`).
     pub fn pause(&mut self, flush: Option<Kernel>) {
+        self.ran_out = false;
         if !self.playing {
             if let Some(k) = flush {
                 if self.tail {
@@ -152,6 +157,13 @@ impl Renderer {
             self.flush_kernel = flush;
         }
         self.play_env = self.play_env.to(0.0, PLAY_FADE_SECS * self.dev_rate as f32);
+    }
+
+    /// Stop at once, without the fade: the device it would be heard on is gone.
+    pub fn halt(&mut self) {
+        self.playing = false;
+        self.pause_pending = false;
+        self.play_env = Env::constant(0.0);
     }
 
     /// Make `v` the current track; the old one fades out quickly (no Ended event).
@@ -173,6 +185,7 @@ impl Renderer {
         }
         self.need_next_sent = false;
         self.underrun = false;
+        self.ran_out = false;
     }
 
     pub fn set_next(&mut self, v: Option<VoiceRt>) {
@@ -296,6 +309,7 @@ impl Renderer {
                         // nothing queued: stop, letting the effect tails ring out
                         self.playing = false;
                         self.play_env = Env::constant(0.0);
+                        self.ran_out = true;
                         queue_ended = true;
                         break;
                     }

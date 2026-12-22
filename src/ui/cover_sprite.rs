@@ -156,6 +156,12 @@ fn polyline(pts: impl Iterator<Item = (f32, f32)>) -> Option<sk::Path> {
     pb.finish()
 }
 
+/// Is there a dot (`dot` long, one every `period`) on a line of `left` that starts `phase` into
+/// the pattern?
+fn dot_ahead(phase: f32, left: f32, period: f32, dot: f32) -> bool {
+    left > 0.0 && (phase < dot || phase + left > period + 0.01)
+}
+
 fn solid(c: Rgba) -> sk::Paint<'static> {
     let mut p = sk::Paint::default();
     p.set_color(c.sk());
@@ -287,14 +293,17 @@ pub fn render(s: &Scene, art: Option<&Art>) -> Option<(u32, u32, Vec<u8>)> {
             // creep along as the song plays. Here the dash is phased by the arc length
             // from the top, so the dots keep their places and the played arc covers them.
             let period = (RING_DASH[0] + RING_DASH[1]) * k;
-            let along: f32 = (0..rest_from)
-                .map(|i| {
-                    let (a, b) = (pt(i), pt(i + 1));
-                    (b.0 - a.0).hypot(b.1 - a.1)
-                })
-                .sum();
-            let dash = sk::StrokeDash::new(vec![RING_DASH[0] * k, RING_DASH[1] * k], along % period);
-            pix.stroke_path(&rest, &solid(ring.color.with_alpha(ring.color.a * RING_REST_ALPHA)), &stroke(dash), sk::Transform::identity(), None);
+            let step = |i: usize| {
+                let (a, b) = (pt(i), pt(i + 1));
+                (b.0 - a.0).hypot(b.1 - a.1)
+            };
+            let along: f32 = (0..rest_from).map(step).sum();
+            let left: f32 = (rest_from..RING_STEPS).map(step).sum();
+            // Near the end no dot is left; tiny-skia would log an error for every frame.
+            if dot_ahead(along % period, left, period, RING_DASH[0] * k) {
+                let dash = sk::StrokeDash::new(vec![RING_DASH[0] * k, RING_DASH[1] * k], along % period);
+                pix.stroke_path(&rest, &solid(ring.color.with_alpha(ring.color.a * RING_REST_ALPHA)), &stroke(dash), sk::Transform::identity(), None);
+            }
         }
         if p > 0.0 {
             let played = ((p * RING_STEPS as f32).round() as usize).max(2);
@@ -365,6 +374,23 @@ mod tests {
     use crate::ui::shapes::PROFILES;
 
     const WHITE: Rgba = Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+
+    /// Whenever the ring strokes its dots, tiny-skia finds at least one.
+    #[test]
+    fn dots_are_only_drawn_where_there_are_some() {
+        let (dot, period) = (RING_DASH[0], RING_DASH[0] + RING_DASH[1]);
+        let mut skipped = 0;
+        for phase in (0..56).map(|i| i as f32 * 0.1) {
+            for left in (1..80).map(|i| i as f32 * 0.1) {
+                let line = polyline([(0.0, 0.0), (left, 0.0)].into_iter()).unwrap();
+                let found = line.dash(&sk::StrokeDash::new(vec![dot, RING_DASH[1]], phase).unwrap(), 1.0).is_some();
+                let ahead = dot_ahead(phase, left, period, dot);
+                assert!(!ahead || found, "phase {phase}, left {left}");
+                skipped += !ahead as u32;
+            }
+        }
+        assert!(skipped > 100);
+    }
 
     fn scene<'a>(p: &'a [f32]) -> Scene<'a> {
         Scene {

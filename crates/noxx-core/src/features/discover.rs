@@ -9,8 +9,11 @@
 //! - `set {id}` → one album / playlist with hydrated tracks (order kept)
 //! - `for_you {refresh?}` → SoundCloud system playlists (needs login)
 //! - `system_playlist {urn}` → tracks of one system playlist (hydrated, order kept)
-//! - `radio {seed, played?, avoid?, limit?}` → related tracks that stay in the seed's genre family
-//! - `wave {seeds: [{id, weight}], heard?, avoid?, limit?, refresh?}` → My Wave picks from related tracks
+//! - `radio {seed, avoid?, limit?}` → songs like `seed` on its platform, in its genre and to the listener's taste
+//! - `my_wave {sources?, avoid?, limit?, refresh?}` → `{tracks, basis}`: new songs from every interest of the listener
+//! - `wave {seeds: [{id, weight}], heard?, avoid?, limit?, refresh?}` → related tracks of given seeds (for mixes)
+//! - `sift {tracks}` → the ones worth offering as new, in order: not blocked, liked, saved or skipped, no
+//!   edits, type beats or hour-long sets, two per artist
 //! - `search_extras {q, artists?, albums?}` → artists and albums matching a search (riff's search rows)
 //! - `style {text}` → genre families found in a piece of text (debug / selftest)
 //!
@@ -26,6 +29,8 @@ use regex::Regex;
 use serde_json::{json, Value};
 use crate::AppHandle;
 
+use super::mixes::taste::{self, Candidate, Rerank, Why};
+use super::youtube::Yt;
 use crate::soundcloud::{artwork, collection, id_of, listable, map_track, playable, str_of, unwrap_item, SoundCloud, Track};
 
 const PAGE_TTL: Duration = Duration::from_secs(10 * 60);
@@ -43,8 +48,10 @@ pub async fn handle(app: &AppHandle, cmd: &str, args: Value) -> super::Out {
         "set" => set_tracks(&sc, &arg_str(&args, "id")).await,
         "for_you" => for_you(&sc, args["refresh"].as_bool().unwrap_or(false)).await,
         "system_playlist" => system_playlist(&sc, &arg_str(&args, "urn")).await,
-        "radio" => radio(&sc, &args).await,
+        "radio" => radio(app, &sc, &args).await,
+        "my_wave" => my_wave(app, &sc, &args).await,
         "wave" => wave(&sc, &args).await,
+        "sift" => sift(app, &args).await,
         "search_extras" => search_extras(&sc, &args).await,
         "trending_for" => trending_for(&sc, &args).await,
         "style" => {
@@ -835,11 +842,11 @@ pub(crate) fn detect_families(text: &str) -> Profile {
     found
 }
 
-fn is_edit(text: &str) -> bool {
+pub(crate) fn is_edit(text: &str) -> bool {
     EDIT_RE.is_match(text)
 }
 
-fn is_not_a_song(text: &str) -> bool {
+pub(crate) fn is_not_a_song(text: &str) -> bool {
     NOT_A_SONG_RE.is_match(text)
 }
 
@@ -913,23 +920,18 @@ impl Recent {
 
 struct RadioMem {
     anchors: Ttl<Anchor>,
-    /// style text of tracks radio handed out (track id -> text)
-    style_by_id: HashMap<String, String>,
-    style_order: VecDeque<String>,
-    /// anchor id -> ids of handed-out tracks that clearly fit its style
-    good: HashMap<String, Vec<String>>,
+    /// Songs radio and My Wave handed out, by id (oldest dropped first).
+    handed: HashMap<String, Track>,
+    order: VecDeque<String>,
     recent_ids: Recent,
-    recent_keys: Recent,
 }
 
 static RADIO: LazyLock<Mutex<RadioMem>> = LazyLock::new(|| {
     Mutex::new(RadioMem {
         anchors: Ttl::new(PROFILE_TTL, 50),
-        style_by_id: HashMap::new(),
-        style_order: VecDeque::new(),
-        good: HashMap::new(),
+        handed: HashMap::new(),
+        order: VecDeque::new(),
         recent_ids: Recent::new(100),
-        recent_keys: Recent::new(100),
     })
 });
 
@@ -953,7 +955,10 @@ async fn related(sc: &SoundCloud, id: &str, limit: u32) -> Vec<Track> {
             list = public;
         }
     }
-    remember(&key, &json!(list));
+    // An empty answer may be a failed request: ask again next time instead of in ten minutes.
+    if !list.is_empty() {
+        remember(&key, &json!(list));
+    }
     list
 }
 
@@ -985,131 +990,272 @@ async fn anchor_for(sc: &SoundCloud, id: &str) -> Anchor {
     a
 }
 
-struct Cand {
-    t: Track,
-    key: String,
-    score: f64,
-    fit: Option<f64>,
+/// How long one platform may take before the other's songs are used alone.
+const SIDE_BUDGET: Duration = Duration::from_secs(10);
+/// A radio leaves out what was heard this recently.
+const RADIO_REST_MS: u64 = 12 * 60 * 60 * 1000;
+
+async fn within<T: Default>(f: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(SIDE_BUDGET, f).await.unwrap_or_default()
 }
 
-async fn radio(sc: &SoundCloud, args: &Value) -> super::Out {
-    let seed = &args["seed"];
-    let anchor_id = arg_str(seed, "id");
-    if !is_num_id(&anchor_id) {
-        return Err("Song radio works with SoundCloud tracks".into());
-    }
-    let limit = args["limit"].as_u64().unwrap_or(10).clamp(1, 40) as usize;
-    let avoid = ids_of(&args["avoid"]);
-    let played: Vec<String> = args["played"]
-        .as_array()
-        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from).or_else(|| id_of(x))).collect())
-        .unwrap_or_default();
+fn seed_arg(args: &Value) -> u64 {
+    args["seed"].as_u64().unwrap_or_else(|| (random() * u64::MAX as f64) as u64)
+}
 
-    let anchor = anchor_for(sc, &anchor_id).await;
+/// Songs near a SoundCloud song that stay in its genre: its related tracks, and those of up to
+/// two songs of this radio that were heard in full (`liked`, newest last). `loose` also takes
+/// songs with no genre words from anywhere in the lists.
+async fn radio_pool(sc: &SoundCloud, anchor_id: &str, liked: &[String], loose: bool) -> Vec<Candidate> {
+    let anchor = anchor_for(sc, anchor_id).await;
     let has_profile = !anchor.profile.is_empty();
     // Hour-long DJ sets sit in the same genre but aren't songs; skip them unless the radio started from one.
     let max_duration = 600u64.max(anchor.duration * 3 / 2);
-
-    // Branch out only from radio songs that clearly fit the style (a song with no
-    // genre info would pull its own off-genre list in); top up from earlier good picks.
-    let branch_ids: Vec<String> = {
+    // Branch out only from songs that clearly fit the style (a song with no genre info would
+    // pull its own off-genre list in).
+    let branch: Vec<String> = {
         let mem = RADIO.lock().unwrap();
-        let fit_of = |id: &str| -> f64 {
-            match mem.style_by_id.get(id) {
-                Some(text) if has_profile => style_fit(&anchor.profile, &detect_families(text)).unwrap_or(0.0),
-                _ => 0.0,
-            }
+        let fits = |id: &str| {
+            has_profile && mem.handed.get(id).is_some_and(|t| style_fit(&anchor.profile, &detect_families(&t.style)).unwrap_or(0.0) >= 0.9)
         };
-        let mut branch: Vec<String> =
-            played.iter().rev().take(2).filter(|id| is_num_id(id) && **id != anchor_id && fit_of(id) >= 0.9).cloned().collect();
-        let mut good: Vec<String> = mem.good.get(&anchor_id).cloned().unwrap_or_default().into_iter().filter(|id| !branch.contains(id)).collect();
-        while branch.len() < 2 && !good.is_empty() {
-            let i = ((random() * good.len() as f64) as usize).min(good.len() - 1);
-            branch.push(good.swap_remove(i));
-        }
-        branch
+        liked.iter().rev().filter(|id| is_num_id(id) && *id != anchor_id && fits(id)).take(2).cloned().collect()
     };
-
-    // Candidate lists: the anchor's related tracks count fully, branch songs' lists less.
-    let mut sources: Vec<(String, f64, bool)> = vec![(anchor_id.clone(), 1.0, true)];
-    sources.extend(branch_ids.into_iter().take(2).map(|id| (id, 0.6, false)));
-    let lists = join_all(sources.iter().map(|(id, _, _)| related(sc, id, 50))).await;
-
-    let anchor_key = track_key(&arg_str(seed, "artist"), &arg_str(seed, "title"));
-    let rank = |profile: &Profile| -> Vec<Cand> {
-        let mem = RADIO.lock().unwrap();
-        let mut by_id: HashMap<String, Cand> = HashMap::new();
-        for (li, list) in lists.iter().enumerate() {
-            let (_, weight, is_anchor) = sources[li];
-            for (rank, t) in list.iter().enumerate() {
-                let key = track_key(&t.artist, &t.title);
-                if t.id == anchor_id || key == anchor_key || avoid.contains(&t.id) {
-                    continue;
-                }
-                if mem.recent_ids.has(&t.id) || mem.recent_keys.has(&key) {
-                    continue;
-                }
-                if (!anchor.is_edit && is_edit(&t.style)) || is_not_a_song(&t.style) || t.duration > max_duration {
-                    continue;
-                }
-                let fit = if has_profile { style_fit(profile, &detect_families(&t.style)) } else { None };
-                if fit == Some(0.0) {
-                    continue; // a different genre
-                }
-                // No genre info: trust only the anchor's own list, and only near its top.
-                if fit.is_none() && (!is_anchor || rank >= 12) {
-                    continue;
-                }
-                let score = (fit.unwrap_or(0.3) + (1.0 - rank as f64 / 50.0) * 0.5) * weight + random() * 0.1;
-                if by_id.get(&t.id).is_none_or(|p| score > p.score) {
-                    by_id.insert(t.id.clone(), Cand { t: t.clone(), key, score, fit });
-                }
+    let mut sources: Vec<(String, f64)> = vec![(anchor_id.to_string(), 1.0)];
+    sources.extend(branch.into_iter().map(|id| (id, 0.6)));
+    let lists = join_all(sources.iter().map(|(id, _)| related(sc, id, 50))).await;
+    let mut out: Vec<Candidate> = Vec::new();
+    for (li, list) in lists.into_iter().enumerate() {
+        let weight = sources[li].1;
+        for (rank, t) in list.into_iter().enumerate() {
+            if t.id == anchor_id || t.duration > max_duration || (!anchor.is_edit && taste::is_junk(&t)) {
+                continue;
             }
+            let fit = if has_profile { style_fit(&anchor.profile, &detect_families(&t.style)) } else { None };
+            if fit == Some(0.0) {
+                continue; // a different genre
+            }
+            // No genre info: trust only the anchor's own list, and only near its top.
+            if fit.is_none() && !loose && (li > 0 || rank >= 12) {
+                continue;
+            }
+            out.push(Candidate { near: (fit.unwrap_or(0.3) + (1.0 - rank as f64 / 50.0) * 0.5) * weight, track: t });
         }
-        let mut v: Vec<Cand> = by_id.into_values().collect();
-        v.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
-        v
-    };
-    let ranked = rank(&anchor.profile);
+    }
+    out
+}
 
-    // Better a short batch than a wrong one: the app asks again before the queue runs out.
+/// Songs near any song: `radio_pool` on SoundCloud, YouTube Music's radio on YouTube.
+async fn near(sc: &SoundCloud, id: &str, liked: &[String], weight: f64, loose: bool) -> Vec<Candidate> {
+    let mut v = if is_num_id(id) {
+        within(radio_pool(sc, id, liked, loose)).await
+    } else if id.starts_with("yt:") {
+        let list = within(async { Yt::global().related(id, 50).await.unwrap_or_default() }).await;
+        taste::merge(&[(1.0, list)])
+    } else {
+        Vec::new()
+    };
+    for c in &mut v {
+        c.near *= weight;
+    }
+    v
+}
+
+/// The same song on YouTube Music (found once, then remembered).
+async fn twins_of(app: &AppHandle, songs: &[Track], max: usize) -> Vec<String> {
+    let reqs: Vec<(String, String, String, u64)> =
+        songs.iter().filter(|t| is_num_id(&t.id)).take(max).map(|t| (t.id.clone(), t.title.clone(), t.artist.clone(), t.duration)).collect();
+    if reqs.is_empty() {
+        return Vec::new();
+    }
+    let (found, _) = Yt::global().song_twins(&app.data_dir, &reqs, max, Duration::from_secs(5)).await;
+    reqs.iter().filter_map(|r| found.get(&r.0)).map(|v| format!("yt:{v}")).collect()
+}
+
+/// Song radio and autoplay. Close to the seed first, then to the listener's taste; when the
+/// seed's own lists are thin the search widens step by step instead of ending the music.
+async fn radio(app: &AppHandle, sc: &SoundCloud, args: &Value) -> super::Out {
+    let song: Track = serde_json::from_value(args["seed"].clone()).map_err(|_| "Song radio needs a song")?;
+    let limit = args["limit"].as_u64().unwrap_or(20).clamp(1, 40) as usize;
+    let avoid: Vec<String> = args["avoid"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+    let taste = super::mixes::taste(app).await;
+    let liked: Vec<String> = taste.session.iter().filter(|(_, v)| *v > 0.0).map(|(t, _)| t.id.clone()).collect();
+    let edits_ok = taste::is_junk(&song);
+    let gone: HashSet<&str> = avoid.iter().map(String::as_str).chain([song.id.as_str()]).collect();
+    let mut songs = songs_of(avoid.iter().map(String::as_str));
+    songs.extend(taste::versions(&song));
+    let allowed = |t: &Track, rested: bool| {
+        !gone.contains(t.id.as_str())
+            && (edits_ok || !taste::is_junk(t))
+            && !taste::versions(t).iter().any(|k| songs.contains(k))
+            && !taste.skipped_lately(t)
+            && (!rested || !taste.heard_within(t, RADIO_REST_MS))
+    };
+    let order = |pool: &[Candidate], rested: bool| -> Vec<Track> {
+        let c = {
+            let mem = RADIO.lock().unwrap();
+            pool.iter()
+                .filter(|c| allowed(&c.track, rested))
+                .cloned()
+                .map(|mut c| {
+                    // Handed out lately: later, not never (small lists ran dry).
+                    if mem.recent_ids.has(&c.track.id) {
+                        c.near -= 0.5;
+                    }
+                    c
+                })
+                .collect()
+        };
+        taste::rerank(&taste, c, &Rerank { limit, ..Default::default() })
+    };
+
+    // The queue's first song keeps a long radio from drifting away song by song.
+    let first = avoid.first().filter(|id| **id != song.id);
+    let (mut pool, more) = futures::join!(near(sc, &song.id, &liked, 1.0, false), async {
+        match first {
+            Some(id) => near(sc, id, &[], 0.6, false).await,
+            None => Vec::new(),
+        }
+    });
+    pool.extend(more);
+    let mut out = order(&pool, true);
+    let enough = (limit / 2).max(5);
+    if out.len() < enough && is_num_id(&song.id) {
+        // An upload with few usable related songs: the same song's radio on YouTube Music.
+        if let Some(v) = twins_of(app, std::slice::from_ref(&song), 1).await.first() {
+            pool.extend(near(sc, v, &[], 0.9, true).await);
+        }
+        pool.extend(near(sc, &song.id, &liked, 0.7, true).await);
+        out = order(&pool, true);
+    }
+    if out.len() < enough {
+        // Still thin: songs near the listener's favourites of the same kind, else of any kind.
+        let kind = taste.interest(&song);
+        let mut seeds = taste.seeds(3, |t| playable_seed(t) && taste.interest(t) == kind);
+        if seeds.is_empty() {
+            seeds = taste.seeds(3, playable_seed);
+        }
+        for list in join_all(seeds.iter().map(|(t, _)| near(sc, &t.id, &[], 0.4, false))).await {
+            pool.extend(list);
+        }
+        out = order(&pool, true);
+    }
+    if out.is_empty() {
+        out = order(&pool, false);
+    }
+    hand_out(&out);
+    Ok(json!(out))
+}
+
+fn hand_out(list: &[Track]) {
     let mut mem = RADIO.lock().unwrap();
-    let mut per_artist: HashMap<String, u32> = HashMap::new();
-    let mut good = mem.good.remove(&anchor_id).unwrap_or_default();
-    let mut out = Vec::new();
-    for c in ranked {
-        let n = per_artist.entry(artist_key(&c.t.artist)).or_insert(0);
-        if *n >= 2 {
+    for t in list {
+        if mem.handed.insert(t.id.clone(), t.clone()).is_none() {
+            mem.order.push_back(t.id.clone());
+        }
+        mem.recent_ids.add(t.id.clone());
+    }
+    while mem.order.len() > 1000 {
+        if let Some(old) = mem.order.pop_front() {
+            mem.handed.remove(&old);
+        }
+    }
+}
+
+/// The songs behind ids handed out before, so other uploads of them are repeats too.
+fn songs_of<'a>(ids: impl Iterator<Item = &'a str>) -> HashSet<String> {
+    let mem = RADIO.lock().unwrap();
+    ids.filter_map(|id| mem.handed.get(id)).flat_map(taste::versions).collect()
+}
+
+async fn sift(app: &AppHandle, args: &Value) -> super::Out {
+    let list: Vec<Track> = serde_json::from_value(args["tracks"].clone()).map_err(e)?;
+    let taste = super::mixes::taste(app).await;
+    Ok(json!(taste::worth_offering(&taste, list)))
+}
+
+/// A song the services can find others like.
+fn playable_seed(t: &Track) -> bool {
+    (t.source.is_empty() && is_num_id(&t.id)) || t.id.starts_with("yt:")
+}
+
+/// My Wave: new songs near what the listener finishes, repeats and likes, from every interest
+/// and both platforms, ranked together.
+async fn my_wave(app: &AppHandle, sc: &SoundCloud, args: &Value) -> super::Out {
+    let limit = args["limit"].as_u64().unwrap_or(30).clamp(1, 60) as usize;
+    let sources = args["sources"].as_str().unwrap_or("both");
+    let (use_sc, use_yt) = (sources != "yt", sources != "sc");
+    let avoid = ids_of(&args["avoid"]);
+    let offered = songs_of(avoid.iter().map(String::as_str));
+    // The same list all day (minus what was heard) until a refresh asks for another.
+    let day = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() / 86_400).unwrap_or(0);
+    let nonce = if args["refresh"].as_bool().unwrap_or(false) { seed_arg(args) } else { args["seed"].as_u64().unwrap_or(day) };
+    let taste = super::mixes::taste(app).await;
+
+    let usable = |t: &Track| playable_seed(t) && if is_num_id(&t.id) { use_sc || use_yt } else { use_yt };
+    let good = taste.seeds(24, usable);
+    let tuned = good.len() >= 5;
+    let mut rounds = [taste::rotate(&good, nonce, 0), taste::rotate(&good, nonce, 1)];
+    if !tuned {
+        // New here: what is popular now, until there is something to go by.
+        let popular = within(async { sc.trending().await.unwrap_or_default() }).await;
+        rounds[0].extend(popular.iter().filter(|t| playable_seed(t)).take(6).map(|t| (t.clone(), 0.5)));
+        rounds[1].extend(popular.into_iter().filter(playable_seed).skip(6).take(6).map(|t| (t, 0.5)));
+    }
+    let mut lists: Vec<(f64, Vec<Track>)> = Vec::new();
+    let mut out: Vec<Track> = Vec::new();
+    for (round, seeds) in rounds.iter().enumerate() {
+        if seeds.is_empty() {
             continue;
         }
-        *n += 1;
-        if mem.style_by_id.insert(c.t.id.clone(), c.t.style.clone()).is_none() {
-            mem.style_order.push_back(c.t.id.clone());
+        let songs: Vec<Track> = seeds.iter().map(|s| s.0.clone()).collect();
+        let own_yt: Vec<(String, f64)> = seeds.iter().filter(|s| s.0.id.starts_with("yt:")).map(|s| (s.0.id.clone(), s.1)).collect();
+        let (a, b) = futures::join!(
+            within(join_all(seeds.iter().filter(|s| use_sc && is_num_id(&s.0.id)).map(|(t, w)| async move { (*w, related(sc, &t.id, 30).await) }))),
+            within(async {
+                let mut ids = own_yt;
+                if use_yt && ids.len() < 3 {
+                    ids.extend(twins_of(app, &songs, 3).await.into_iter().map(|v| (v, 1.0)));
+                }
+                join_all(ids.iter().map(|(id, w)| async move { (*w, Yt::global().related(id, 30).await.unwrap_or_default()) })).await
+            }),
+        );
+        lists.extend(a);
+        lists.extend(b);
+        let pick = |days: u64| {
+            let edits = taste.likes_edits();
+            let c = taste::merge(&lists)
+                .into_iter()
+                .filter(|c| !avoid.contains(&c.track.id) && !taste::versions(&c.track).iter().any(|k| offered.contains(k)))
+                .filter(|c| !taste.is_stale(&c.track, days) && (edits || !taste::is_junk(&c.track)))
+                .collect();
+            let yt_share = (use_sc && use_yt).then_some(super::mixes::new_share(&good));
+            taste::rerank(&taste, c, &Rerank { limit, seed: nonce, yt_share, ..Default::default() })
+        };
+        out = pick(14);
+        if out.len() * 3 < limit * 2 && round == 1 {
+            out = pick(3);
         }
-        if c.fit.unwrap_or(0.0) >= 0.9 {
-            good.push(c.t.id.clone());
-        }
-        mem.recent_ids.add(c.t.id.clone());
-        mem.recent_keys.add(c.key);
-        out.push(c.t);
-        if out.len() >= limit {
+        if out.len() * 3 >= limit * 2 {
             break;
         }
     }
-    let keep = good.len().saturating_sub(60);
-    if mem.good.len() >= 50 {
-        if let Some(k) = mem.good.keys().next().cloned() {
-            mem.good.remove(&k);
-        }
+    if out.is_empty() {
+        return Err("Nothing for My Wave right now. Try again in a moment.".into());
     }
-    mem.good.insert(anchor_id, good.split_off(keep));
-    while mem.style_order.len() > 1000 {
-        if let Some(old) = mem.style_order.pop_front() {
-            mem.style_by_id.remove(&old);
-        }
+    hand_out(&out);
+    // What decided for each song, as counts only: titles don't belong in the log.
+    let mut why = [0usize; 4];
+    for t in &out {
+        why[match taste.score(t).why {
+            Why::Song => 0,
+            Why::Artist(_) => 1,
+            Why::Style(_) => 2,
+            Why::New => 3,
+        }] += 1;
     }
-    drop(mem);
-    Ok(json!(out))
+    log::debug!("My Wave: {} songs, by song {}, artist {}, style {}, nothing known {}", out.len(), why[0], why[1], why[2], why[3]);
+    let basis = if tuned { "Songs picked from your likes and what you play" } else { "Picked from what's trending. Like a few songs to make it yours" };
+    Ok(json!({ "tracks": out, "basis": basis }))
 }
 
 // ------------------------------------------------------------------
@@ -1119,11 +1265,11 @@ async fn radio(sc: &SoundCloud, args: &Value) -> super::Out {
 static WAVES: LazyLock<Mutex<Ttl<Vec<Track>>>> = LazyLock::new(|| Mutex::new(Ttl::new(WAVE_TTL, 20)));
 
 /// Weighted pick without replacement (like riff's pickWeightedSeeds).
-fn pick_weighted(mut pool: Vec<(String, f64)>, count: usize) -> Vec<(String, f64)> {
+fn pick_weighted(mut pool: Vec<(String, f64)>, count: usize, roll: impl Fn() -> f64) -> Vec<(String, f64)> {
     let mut picked = Vec::new();
     while picked.len() < count && !pool.is_empty() {
         let total: f64 = pool.iter().map(|(_, w)| w).sum();
-        let mut r = random() * total;
+        let mut r = roll() * total;
         let mut idx = pool.len() - 1;
         for (i, (_, w)) in pool.iter().enumerate() {
             r -= w;
@@ -1138,7 +1284,7 @@ fn pick_weighted(mut pool: Vec<(String, f64)>, count: usize) -> Vec<(String, f64
 }
 
 /// Merges related lists into one ranked, de-duplicated wave.
-fn rank_wave(lists: &[(f64, Vec<Track>)], skip: &HashSet<String>, limit: usize, jitter: impl Fn() -> f64) -> Vec<Track> {
+pub(crate) fn rank_wave(lists: &[(f64, Vec<Track>)], skip: &HashSet<String>, limit: usize, jitter: impl Fn() -> f64) -> Vec<Track> {
     let mut best: HashMap<String, (f64, Track)> = HashMap::new();
     for (weight, list) in lists {
         let n = list.len().max(1) as f64;
@@ -1198,12 +1344,16 @@ async fn wave(sc: &SoundCloud, args: &Value) -> super::Out {
             return Ok(json!(v));
         }
     }
-    let seeds = pick_weighted(pool, 4);
+    // With a `seed` argument the same lists give the same wave.
+    let seed = seed_arg(args);
+    let n = std::sync::atomic::AtomicU64::new(0);
+    let roll = || taste::noise(&n.fetch_add(1, std::sync::atomic::Ordering::Relaxed).to_string(), seed);
+    let seeds = pick_weighted(pool, 4, &roll);
     let lists: Vec<(f64, Vec<Track>)> = join_all(seeds.iter().map(|(id, w)| async move { (*w, related(sc, id, 30).await) })).await;
     let mut skip = ids_of(&args["heard"]);
     skip.extend(avoid.iter().cloned());
     skip.extend(seeds.iter().map(|(id, _)| id.clone()));
-    let out = rank_wave(&lists, &skip, limit, random);
+    let out = rank_wave(&lists, &skip, limit, &roll);
     if out.is_empty() {
         return Err("Couldn't tune My Wave right now. Try again in a moment.".into());
     }
@@ -1348,7 +1498,7 @@ mod tests {
     #[test]
     fn weighted_pick_takes_distinct() {
         let pool = vec![("1".to_string(), 3.0), ("2".to_string(), 1.0), ("3".to_string(), 1.0)];
-        let mut got: Vec<String> = pick_weighted(pool, 5).into_iter().map(|(id, _)| id).collect();
+        let mut got: Vec<String> = pick_weighted(pool, 5, || 0.3).into_iter().map(|(id, _)| id).collect();
         got.sort();
         assert_eq!(got, vec!["1", "2", "3"]);
     }
@@ -1402,8 +1552,8 @@ mod tests {
         assert!(!a["top"].as_array().unwrap().is_empty() || !a["tracks"].as_array().unwrap().is_empty());
         let by_name = resolve_user_id(&sc, &json!({ "name": seed.artist })).await.expect("by name");
         println!("by name {} -> {by_name}", seed.artist);
-        let r = radio(&sc, &json!({ "seed": seed, "limit": 10 })).await.expect("radio");
-        println!("radio from {} ({}): {} tracks", seed.title, seed.genre, r.as_array().unwrap().len());
+        let r = radio_pool(&sc, &seed.id, &[], false).await;
+        println!("radio from {} ({}): {} tracks", seed.title, seed.genre, r.len());
         let seeds: Vec<Value> = trending.iter().take(6).map(|t| json!({ "id": t.id, "weight": 1 })).collect();
         let w = wave(&sc, &json!({ "seeds": seeds })).await.expect("wave");
         println!("wave {} tracks", w.as_array().unwrap().len());
@@ -1420,8 +1570,7 @@ mod tests {
         let hits = sc.search(&q, 0).await.expect("search");
         for h in hits.iter().take(5) { println!("SC HIT {} | {} | {} | {}s", h.id, h.artist, h.title, h.duration); }
         let seed = &hits[0];
-        let r = radio(&sc, &json!({ "seed": seed, "limit": 20 })).await.expect("radio");
-        for t in r.as_array().unwrap() { println!("SC RADIO {} | {} | {}", t["artist"], t["title"], t["genre"]); }
+        for c in radio_pool(&sc, &seed.id, &[], false).await { println!("SC RADIO {} | {} | {}", c.track.artist, c.track.title, c.track.genre); }
         let yt = crate::features::youtube::Yt::global();
         let yh = yt.search(crate::features::youtube::Src::Music, &q, 0).await.expect("yt search");
         for h in yh.iter().take(3) { println!("YT HIT {} | {} | {}", h.id, h.artist, h.title); }

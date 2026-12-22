@@ -23,7 +23,7 @@ pub fn init() {
     if !filed {
         env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     }
-    log::info!("noxx {} starting ({} {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
+    log::info!("noxx {} starting ({} {})", crate::VERSION, std::env::consts::OS, std::env::consts::ARCH);
 
     let dir = logs_dir();
     let default = std::panic::take_hook();
@@ -38,7 +38,7 @@ pub fn init() {
             let now = chrono::Local::now();
             let report = format!(
                 "noxx {} crash report\ntime: {}\nos: {} {}\nthread: {name}\nat: {place}\n\n{msg}\n\nbacktrace:\n{trace}\n",
-                env!("CARGO_PKG_VERSION"),
+                crate::VERSION,
                 now.format("%Y-%m-%d %H:%M:%S %z"),
                 std::env::consts::OS,
                 std::env::consts::ARCH,

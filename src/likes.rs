@@ -589,8 +589,7 @@ impl AppState {
         for r in &rows {
             self.set_like(r, false, false, cx);
         }
-        // SoundCloud answers later: a refusal puts the like back with one error toast, so no
-        // success toast is shown for it here.
+        // SoundCloud answers later (and only a refusal says something), so no toast here.
         let to_sc = self.account.signed_in && rows.iter().any(crate::app_state::mirrored_to_sc);
         if on_spotify {
             self.toast("Still liked on Spotify: unlike it there to remove it from Spotify", cx);

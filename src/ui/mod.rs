@@ -197,6 +197,7 @@ pub enum Cmd {
     ImportFrom(crate::imports::ImportSource),
     /// "Import into" in the import dialog (None: a new playlist).
     ImportTarget(Option<(String, String)>),
+    OpenOnSoundCloud(String),
     SignOut,
     Search(String),
     ClearRecent,
@@ -276,6 +277,7 @@ pub struct NoxxApp {
     modal: Option<Modal>,
     modal_seq: u64,
     toasts: Vec<Toast>,
+    sign_card: Option<overlay::SignCard>,
     toast_seq: u64,
     list_scroll: UniformListScrollHandle,
     page_scroll: ScrollHandle,
@@ -336,6 +338,7 @@ impl NoxxApp {
                     this.lyrics_hold = None;
                     cx.notify();
                 }
+                AppEvent::SignIn => this.sign_in_changed(cx),
                 AppEvent::OpenSettings => this.go(Route::Settings(this.settings_tab), cx),
             }),
             cx.subscribe_in(&search, window, |this: &mut Self, s, ev: &InputEvent, window, cx| match ev {
@@ -425,6 +428,7 @@ impl NoxxApp {
             modal: None,
             modal_seq: 0,
             toasts: Vec::new(),
+            sign_card: None,
             toast_seq: 0,
             list_scroll: UniformListScrollHandle::new(),
             page_scroll: ScrollHandle::new(),
@@ -719,6 +723,7 @@ impl NoxxApp {
             }
         }
         let route = self.route.clone();
+        self.state.update(cx, |s, cx| s.retry_failed(cx));
         self.state.update(cx, |s, cx| match &route {
             Route::Playlist(id) if id != "likes" => s.ensure_page(&PageKey::Playlist(id.clone()), cx),
             Route::Album(id) => s.ensure_page(&PageKey::Album(id.clone()), cx),
@@ -726,6 +731,11 @@ impl NoxxApp {
             Route::Artist(id) | Route::ArtistCat(id, _) => s.ensure_artist(id, cx),
             Route::Library(LibTab::Likes) | Route::Playlist(_) => s.likes_opened(cx),
             Route::Wrapped => s.load_wrapped(self.wrap.period, self.wrap.back, cx),
+            // Its listening numbers move on while noxx stays open.
+            Route::Home => {
+                s.load_wrapped(WrapPeriod::Week, 0, cx);
+                s.load_wrapped(WrapPeriod::Week, 1, cx);
+            }
             _ => {}
         });
         cx.notify();
@@ -928,6 +938,11 @@ impl NoxxApp {
                 )
             }),
             Cmd::SleepEnd => st.update(cx, |s, cx| s.set_sleep(Some(crate::app_state::Sleep::EndOfTrack), cx)),
+            Cmd::OpenOnSoundCloud(url) => {
+                if let Err(e) = crate::system::dialogs::open_url(&url) {
+                    st.update(cx, |s, cx| s.toast_err(format!("Couldn't open the browser: {e}"), cx));
+                }
+            }
             Cmd::SignOut => st.update(cx, |s, cx| s.sign_out(cx)),
             Cmd::Search(q) => self.run_search(q, window, cx),
             Cmd::ClearRecent => st.update(cx, |s, cx| s.clear_recent_searches(cx)),
@@ -1020,6 +1035,10 @@ impl NoxxApp {
             Item::Sep,
             Item::act("Copy link", Some(I::Link), Cmd::CopyLink(t.clone())),
         ]);
+        // Also the way to like a song there when SoundCloud won't take it from noxx.
+        if let Some(url) = t.url.clone().filter(|u| t.source == Source::SoundCloud && u.starts_with("https://soundcloud.com/")) {
+            items.push(Item::act("Open on SoundCloud", Some(I::ExternalLink), Cmd::OpenOnSoundCloud(url)));
+        }
         items
     }
 
@@ -1747,7 +1766,7 @@ impl Render for NoxxApp {
                 )
             })
             .children(self.search_popup(lay, window, cx))
-            .children(self.toasts_layer())
+            .children(self.toasts_layer(cx))
             .children(self.tv_layer(lay, dt, window, cx))
             .children(self.sound_layer(window, cx))
             .children(self.import_layer(window, cx))

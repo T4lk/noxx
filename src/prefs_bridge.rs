@@ -49,6 +49,10 @@ pub struct GpuiOnly {
     pub motion_speed: f32,
     /// Shape badges hold still.
     pub shapes_still: bool,
+    /// Start when you sign in to Windows.
+    pub start_with_windows: bool,
+    /// That start opens the window (Prefs `start_in_tray` off).
+    pub start_shown: bool,
 }
 
 impl GpuiOnly {
@@ -61,14 +65,15 @@ impl GpuiOnly {
             cover_shape: p.cover_shape,
             motion_speed: p.motion_speed,
             shapes_still: !p.shapes_move,
+            start_with_windows: p.start_with_windows,
+            start_shown: !p.start_in_tray,
         }
     }
 }
 
 pub fn read_gpui_only(dir: &Path) -> GpuiOnly {
     let path = dir.join(GPUI_FILE);
-    let Ok(bytes) = std::fs::read(&path) else { return GpuiOnly::default() };
-    let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    let Some(v) = noxx_core::store::load_json::<Value>(&path) else { return GpuiOnly::default() };
     // The first GPUI builds kept every setting here; those now live in prefs.json.
     if v.get("ui_scale").is_some() {
         let _ = std::fs::copy(&path, dir.join("gpui-prefs.old.json"));
@@ -77,16 +82,7 @@ pub fn read_gpui_only(dir: &Path) -> GpuiOnly {
 }
 
 fn write_gpui_only(dir: &Path, g: &GpuiOnly) {
-    let path = dir.join(GPUI_FILE);
-    match serde_json::to_vec_pretty(g) {
-        Ok(b) => {
-            let tmp = path.with_extension("json.tmp");
-            if let Err(e) = std::fs::write(&tmp, b).and_then(|_| std::fs::rename(&tmp, &path)) {
-                log::warn!("save {GPUI_FILE}: {e}");
-            }
-        }
-        Err(e) => log::warn!("{GPUI_FILE}: {e}"),
-    }
+    noxx_core::store::save_json(&dir.join(GPUI_FILE), g);
 }
 
 // ------------------------------------------------------------------ small conversions
@@ -371,6 +367,15 @@ fn blocked_to(list: &[Blocked], old: &[Value]) -> Vec<Value> {
 
 // ------------------------------------------------------------------ prefs.json <-> Prefs
 
+/// Where Home, Discover and My Wave get their music.
+pub fn sources_of(c: &cp::Prefs) -> MusicSources {
+    match c.music_sources.as_str() {
+        "sc" => MusicSources::SoundCloud,
+        "yt" => MusicSources::YouTube,
+        _ => MusicSources::Both,
+    }
+}
+
 /// The GPUI prefs from the shared files. Values that live in feature files (folders, cache
 /// size) are filled in by [`load`].
 pub fn to_gpui(c: &cp::Prefs, settings: &Settings, only: &GpuiOnly) -> Prefs {
@@ -442,11 +447,7 @@ pub fn to_gpui(c: &cp::Prefs, settings: &Settings, only: &GpuiOnly) -> Prefs {
         rail_wide_width: c.rail_wide_width.clamp(280, 380) as f32,
         right_width: (c.right_width as f32).clamp(crate::theme::RIGHT_MIN_W, crate::theme::RIGHT_MAX_W),
         m3_cover: c.m3_cover,
-        music_sources: match c.music_sources.as_str() {
-            "sc" => MusicSources::SoundCloud,
-            "yt" => MusicSources::YouTube,
-            _ => MusicSources::Both,
-        },
+        music_sources: sources_of(c),
         np_cover: if np.cover == "shaped" { NpCover::Shaped } else { NpCover::Large },
         np_tint: np.tint,
         np_show_next: np.show_next,
@@ -566,6 +567,8 @@ pub fn to_gpui(c: &cp::Prefs, settings: &Settings, only: &GpuiOnly) -> Prefs {
         tray_on_close: settings.tray_on_close,
         media_keys: settings.media_keys,
         multi_instance: settings.multi_instance,
+        start_with_windows: only.start_with_windows,
+        start_in_tray: !only.start_shown,
         updates_auto: c.updates.auto,
         sound,
         sound_presets,
@@ -877,12 +880,20 @@ impl Saver {
         if GpuiOnly::of(p) != GpuiOnly::of(&prev) {
             write_gpui_only(core.data_dir(), &GpuiOnly::of(p));
         }
+        if (p.start_with_windows, p.start_in_tray) != (prev.start_with_windows, prev.start_in_tray) {
+            if let Err(e) = crate::system::autostart::set(p.start_with_windows, p.start_in_tray) {
+                log::warn!("autostart: {e}");
+            }
+        }
         if let Some(e) = engine {
             if p.output_device != prev.output_device {
                 e.set_output_device(p.output_device.clone());
             }
             if p.crossfade != prev.crossfade {
                 e.set_crossfade(p.crossfade);
+            }
+            if p.pause_on_unplug != prev.pause_on_unplug {
+                e.set_pause_on_unplug(p.pause_on_unplug);
             }
         }
         let rt = &core.rt;

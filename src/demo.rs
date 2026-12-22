@@ -534,12 +534,13 @@ impl Backend for DemoBackend {
         ok(self.store.lock().unwrap().account.clone())
     }
 
-    fn sign_in(&self) -> Fut<AccountInfo> {
+    fn sign_in(&self, _browser: bool) -> Fut<AccountInfo> {
         let a = AccountInfo {
             signed_in: true,
             expired: false,
             name: Some("noxx listener".into()),
             avatar: self.make().art(17),
+            ..Default::default()
         };
         self.store.lock().unwrap().account = a.clone();
         ok(a)
@@ -985,9 +986,10 @@ impl Backend for DemoBackend {
         self.store.lock().unwrap().import_cancel.insert(job);
     }
 
-    fn download(&self, tracks: Vec<TrackRow>) -> Fut<()> {
+    fn download(&self, tracks: Vec<TrackRow>) -> Fut<DownloadStart> {
         let tx = self.tx.clone();
         let store = self.store.clone();
+        let queued = tracks.len();
         std::thread::spawn(move || {
             for t in tracks {
                 let total = 6_000_000u64;
@@ -1016,7 +1018,7 @@ impl Backend for DemoBackend {
                 }
             }
         });
-        ok(())
+        ok(DownloadStart { queued, ..Default::default() })
     }
 
     fn follow(&self, artist_id: String, on: bool) -> Fut<bool> {

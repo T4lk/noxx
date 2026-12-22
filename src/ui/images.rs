@@ -243,7 +243,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("noxx-img-{}", std::process::id()));
         // SAFETY: set before any other thread reads the environment in this test.
         unsafe { std::env::set_var("NOXX_DATA_DIR", &dir) };
-        let core = noxx_core::Core::start(noxx_core::Paths::detect().unwrap()).unwrap();
+        let core = noxx_core::Core::start(noxx_core::Paths::detect().unwrap(), crate::VERSION).unwrap();
         let rt = core.rt.clone();
         let tracks = rt.block_on(core.soundcloud().trending()).unwrap();
         let http = reqwest::Client::new();

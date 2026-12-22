@@ -120,13 +120,43 @@ impl SoundCloudApi {
             .map_err(err)
     }
 
+    /// Whether [`login_window`](Self::login_window) can work here (Windows with Edge, Chrome
+    /// or Brave).
+    pub fn has_login_window(&self) -> bool {
+        crate::signin_window::available()
+    }
+
+    /// Signs in through a browser window of noxx's own (see [`crate::signin_window`]).
+    pub async fn login_window(&self) -> Result<Status> {
+        self.login_with(crate::signin_window::run).await
+    }
+
+    /// The sign-in window is open: brings it to the front and returns true.
+    pub fn show_login_window(&self) -> bool {
+        crate::signin_window::to_front()
+    }
+
+    /// Asks the open sign-in window to close, then takes over the login ("Finish").
+    pub fn finish_login_window(&self) {
+        crate::signin_window::finish()
+    }
+
+    /// Ends the sign-in that is going on, without a login.
+    pub fn cancel_login(&self) {
+        crate::browser_login::begin();
+    }
+
     /// "Sign in with your browser": loopback page + bookmarklet (10 minutes at most).
     pub async fn login_browser(&self) -> Result<Status> {
+        self.login_with(crate::browser_login::run).await
+    }
+
+    async fn login_with(&self, how: fn(Arc<Core>) -> std::result::Result<String, String>) -> Result<Status> {
         let c = self.0.clone();
         self.0
             .run(async move {
                 let a = c.clone();
-                tokio::task::spawn_blocking(move || crate::browser_login::run(a)).await.map_err(|e| e.to_string())??;
+                tokio::task::spawn_blocking(move || how(a)).await.map_err(|e| e.to_string())??;
                 c.after_login();
                 Ok::<_, String>(c.sc.status())
             })
@@ -134,10 +164,9 @@ impl SoundCloudApi {
             .map_err(err)
     }
 
-    /// NOT AVAILABLE YET: the in-app SoundCloud sign-in window (and its silent token renewal)
-    /// needs a webview. Use `login_browser` or `use_token`.
-    pub async fn login_webview(&self, _force: bool) -> Result<Status> {
-        Err(anyhow!("In-app SoundCloud sign-in is not available yet in this version. Use \"Sign in with your browser\" or paste a token."))
+    /// Hearts that haven't reached SoundCloud.
+    pub fn likes_waiting(&self) -> crate::LikesWaiting {
+        self.0.likes_waiting()
     }
 
     pub fn logout(&self) {
@@ -218,45 +247,31 @@ impl LibraryApi {
         self.0.lib.lock().unwrap().is_favorite(id)
     }
 
-    /// Local heart: noxx always does what was asked. SoundCloud tracks are also liked /
-    /// unliked on SoundCloud in the background while the login works (an expired one is
-    /// left alone); an unlike only goes there for songs liked there. When SoundCloud refuses,
-    /// the heart stays as set here, then `LibraryChanged` and `ScLikeError` say so.
-    /// Returns the new state.
+    /// Local heart: noxx always does what was asked. While a SoundCloud account is connected,
+    /// SoundCloud tracks are also liked / unliked there in the background: what can't be sent
+    /// now (no network, login being renewed) waits in the outbox. An unlike only goes there for
+    /// songs liked there. Returns the new state.
     pub fn toggle_favorite(&self, track: Track) -> bool {
         let core = &self.0;
         let id = track.id.clone();
         let from_sc = track.source.is_empty() || track.source == "soundcloud";
-        let (on, on_sc) = {
+        let (on, there) = {
             let mut lib = core.lib.lock().unwrap();
-            let on_sc = lib.is_synced_like(&id);
-            (lib.toggle_favorite(track), on_sc)
+            let there = lib.is_synced_like(&id);
+            (lib.toggle_favorite(track), there)
         };
-        core.events.emit(CoreEvent::LibraryChanged(None));
-        let login_works = core.sc.token().is_some() && core.sc.user_id().is_ok();
-        if from_sc && login_works && (on || on_sc) && id.bytes().all(|b| b.is_ascii_digit()) {
-            let c = core.clone();
-            core.rt.spawn(async move {
-                match c.sc.set_like(&id, on).await {
-                    Ok(()) => {
-                        c.lib.lock().unwrap().mark_synced_like(&id, on);
-                        c.events.emit(CoreEvent::LibraryChanged(None));
-                    }
-                    // A refused like stays a noxx-only like (not marked synced, so the
-                    // Likes page shows it as noxx's); SoundCloud just doesn't have it.
-                    Err(e) if on => {
-                        c.events.emit(CoreEvent::LibraryChanged(None));
-                        c.events.emit(CoreEvent::ScLikeError(format!("Liked in noxx only. {e}")));
-                    }
-                    // A refused unlike stays unliked here; SoundCloud still has it, so a
-                    // later likes sync may bring it back.
-                    Err(e) => {
-                        c.events.emit(CoreEvent::LibraryChanged(None));
-                        c.events.emit(CoreEvent::ScLikeError(format!("Unliked in noxx only. {e}")));
-                    }
+        let account = core.sc.login.session().map(|s| s.user_id);
+        if let Some(user) = account.filter(|_| from_sc && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())) {
+            if core.outbox.want(&user, &id, on, there) {
+                if there != on {
+                    core.lib.lock().unwrap().mark_synced_like(&id, on);
                 }
-            });
+            } else {
+                let c = core.clone();
+                core.rt.spawn(async move { c.send_likes().await });
+            }
         }
+        core.events.emit(CoreEvent::LibraryChanged(None));
         on
     }
 
@@ -930,13 +945,14 @@ impl UpdaterApi {
         crate::features::updater::self_updatable()
     }
     pub async fn check(&self) -> Result<UpdateInfo> {
-        self.0.run(async { crate::features::updater::check(crate::logging::VERSION).await }).await.map_err(err)
+        let v = self.0.version.clone();
+        self.0.run(async move { crate::features::updater::check(&v).await }).await.map_err(err)
     }
     /// Downloads and verifies the update (progress as `UpdateProgress`); returns the installer /
     /// AppImage path and the new version. Installing it is up to the app.
     pub async fn download(&self) -> Result<(PathBuf, String)> {
         let c = self.0.clone();
-        self.0.run(async move { crate::features::updater::download(&c, crate::logging::VERSION).await }).await.map_err(err)
+        self.0.run(async move { crate::features::updater::download(&c, &c.version).await }).await.map_err(err)
     }
 }
 
@@ -944,7 +960,7 @@ pub struct AboutApi(Arc<Core>);
 
 impl AboutApi {
     pub fn info(&self) -> crate::logging::AppInfo {
-        crate::logging::info(&self.0.data_dir)
+        crate::logging::info(&self.0.data_dir, &self.0.version)
     }
     pub fn log(&self, level: &str, message: &str) {
         crate::logging::line(&self.0.data_dir, level, message);

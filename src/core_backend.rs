@@ -132,9 +132,10 @@ impl Conv {
     pub(crate) fn rows(&self, list: &[Track]) -> Vec<TrackRow> {
         let lib = self.core.library();
         let mut map = self.tracks.lock().unwrap();
-        // Bounded: rows not in the map fall back to `track_from_row`.
+        // Bounded: rows not in the map fall back to `track_from_row`. A row doesn't hold the
+        // path of a local file, so those stay.
         if map.len() > 20_000 {
-            map.clear();
+            map.retain(|_, t| !t.path.is_empty());
         }
         list.iter()
             .map(|t| {
@@ -192,12 +193,15 @@ fn year(v: &Value) -> Option<u16> {
         .or_else(|| s(v, "year").get(..4).and_then(|y| y.parse().ok()))
 }
 
-fn account_of(st: &noxx_core::ScStatus) -> AccountInfo {
+fn account_of(st: &noxx_core::ScStatus, likes: noxx_core::LikesWaiting) -> AccountInfo {
     AccountInfo {
         signed_in: st.logged_in,
         expired: st.expired,
         name: opt(&st.username),
         avatar: opt(&st.avatar),
+        ends_at: st.ends_at,
+        likes_waiting: likes.count,
+        likes_blocked: likes.blocked,
     }
 }
 
@@ -243,7 +247,7 @@ fn dsp_of(p: &SoundPrefs) -> DspSettings {
 impl CoreBackend {
     pub fn start() -> anyhow::Result<CoreBackend> {
         let paths = Paths::detect().context("data folder")?;
-        let core = Core::start(paths)?;
+        let core = Core::start(paths, crate::VERSION)?;
         let (tx, rx) = flume::unbounded();
         let engine = match Engine::start(EngineConfig::default()) {
             Ok((e, events)) => Some((Arc::new(e), events)),
@@ -277,6 +281,12 @@ impl CoreBackend {
         }
     }
 
+    /// The "Music from" setting. Not `load_prefs`: that also sets the engine up (it opened the
+    /// chosen output device again, a gap in the music) and waits for the feature files.
+    fn sources(&self) -> MusicSources {
+        self.core.prefs().with(crate::prefs_bridge::sources_of)
+    }
+
     /// Runs `f` on the core runtime.
     fn task<T: Send + 'static>(
         &self,
@@ -302,7 +312,11 @@ impl CoreBackend {
                     Err(RecvError::Closed) => break,
                 };
                 let out = match ev {
-                    CoreEvent::ScStatus(st) => BackendEvent::Account(account_of(&st)),
+                    CoreEvent::ScStatus(st) => BackendEvent::Account(account_of(&st, conv.core.soundcloud().likes_waiting())),
+                    CoreEvent::SignInWindow(step) => BackendEvent::SignIn(match step {
+                        noxx_core::signin_window::Step::Open { again } => crate::app_state::SignInStep::Open { again },
+                        noxx_core::signin_window::Step::Finishing => crate::app_state::SignInStep::Finishing,
+                    }),
                     CoreEvent::LibraryChanged(_) | CoreEvent::LocalFilesChanged { .. } => {
                         BackendEvent::LibraryChanged
                     }
@@ -355,6 +369,7 @@ impl Backend for CoreBackend {
 
     // ---- settings and account
 
+    /// Once, at start: it also hands the sound settings to the engine.
     fn load_prefs(&self) -> Prefs {
         let p = crate::prefs_bridge::load(&self.core);
         if let Some(e) = &self.engine {
@@ -363,6 +378,7 @@ impl Backend for CoreBackend {
             }
             e.set_crossfade(p.crossfade);
         }
+        self.player.set_pause_on_unplug(p.pause_on_unplug);
         self.saver.started(&p);
         p
     }
@@ -445,31 +461,50 @@ impl Backend for CoreBackend {
     }
 
     fn account(&self) -> Fut<AccountInfo> {
-        let st = self.core.soundcloud().status();
-        Box::pin(async move { Ok(account_of(&st)) })
+        let sc = self.core.soundcloud();
+        let a = account_of(&sc.status(), sc.likes_waiting());
+        Box::pin(async move { Ok(a) })
     }
 
-    fn sign_in(&self) -> Fut<AccountInfo> {
+    fn sign_in(&self, browser: bool) -> Fut<AccountInfo> {
         let c = self.core.clone();
-        self.task(async move { Ok(account_of(&c.soundcloud().login_browser().await?)) })
+        self.task(async move {
+            let sc = c.soundcloud();
+            let st = if browser { sc.login_browser().await? } else { sc.login_window().await? };
+            Ok(account_of(&st, sc.likes_waiting()))
+        })
+    }
+
+    fn has_sign_in_window(&self) -> bool {
+        self.core.soundcloud().has_login_window()
+    }
+
+    fn show_sign_in_window(&self) -> bool {
+        self.core.soundcloud().show_login_window()
+    }
+
+    fn finish_sign_in(&self) {
+        self.core.soundcloud().finish_login_window();
+    }
+
+    fn cancel_sign_in(&self) {
+        self.core.soundcloud().cancel_login();
     }
 
     fn sign_out(&self) -> Fut<AccountInfo> {
-        let sc = self.core.soundcloud();
-        sc.logout();
-        let st = sc.status();
-        Box::pin(async move { Ok(account_of(&st)) })
+        self.core.soundcloud().logout();
+        self.account()
     }
 
     // ---- browsing
 
     fn home(&self) -> Fut<HomeFeed> {
-        let (c, conv, src) = (self.core.clone(), self.conv(), self.load_prefs().music_sources);
+        let (c, conv, src) = (self.core.clone(), self.conv(), self.sources());
         self.task(async move { browse::home(&c, &conv, src).await })
     }
 
     fn refresh_mixes(&self) -> Fut<HomeFeed> {
-        let (c, conv, src) = (self.core.clone(), self.conv(), self.load_prefs().music_sources);
+        let (c, conv, src) = (self.core.clone(), self.conv(), self.sources());
         self.task(async move {
             c.mixes().refresh(true).await?;
             browse::home(&c, &conv, src).await
@@ -482,7 +517,7 @@ impl Backend for CoreBackend {
     }
 
     fn discover(&self) -> Fut<DiscoverFeed> {
-        let (c, conv, src) = (self.core.clone(), self.conv(), self.load_prefs().music_sources);
+        let (c, conv, src) = (self.core.clone(), self.conv(), self.sources());
         self.task(async move { browse::discover(&c, &conv, src).await })
     }
 
@@ -517,7 +552,7 @@ impl Backend for CoreBackend {
     }
 
     fn lyrics(&self, track: TrackRow) -> Fut<Lyrics> {
-        let (c, online) = (self.core.clone(), self.load_prefs().lyrics_online);
+        let (c, online) = (self.core.clone(), self.core.prefs().with(|p| p.lyrics.online));
         self.task(async move { browse::lyrics(&c, track, online).await })
     }
 
@@ -536,12 +571,12 @@ impl Backend for CoreBackend {
     }
 
     fn wave(&self, refresh: bool) -> Fut<Vec<TrackRow>> {
-        let (c, conv, src) = (self.core.clone(), self.conv(), self.load_prefs().music_sources);
+        let (c, conv, src) = (self.core.clone(), self.conv(), self.sources());
         self.task(async move { Ok(conv.rows(&browse::wave(&c, refresh, src, &[]).await?.0)) })
     }
 
     fn wave_more(&self, avoid: Vec<String>) -> Fut<Vec<TrackRow>> {
-        let (c, conv, src) = (self.core.clone(), self.conv(), self.load_prefs().music_sources);
+        let (c, conv, src) = (self.core.clone(), self.conv(), self.sources());
         self.task(async move {
             let avoid: Vec<String> = avoid.iter().map(|k| core_id(k)).collect();
             Ok(conv.rows(&browse::wave(&c, true, src, &avoid).await?.0))
@@ -606,12 +641,12 @@ impl Backend for CoreBackend {
         });
     }
 
-    fn download(&self, tracks: Vec<TrackRow>) -> Fut<()> {
+    fn download(&self, tracks: Vec<TrackRow>) -> Fut<crate::model::DownloadStart> {
         let c = self.core.clone();
         let list: Vec<Track> = tracks.iter().map(|r| self.conv().track(r)).collect();
         self.task(async move {
-            c.downloads().start(&list, None).await?;
-            Ok(())
+            let r = c.downloads().start(&list, None).await?;
+            Ok(crate::model::DownloadStart { queued: r.queued, already: r.already, skipped: r.skipped })
         })
     }
 

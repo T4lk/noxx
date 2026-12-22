@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -50,6 +50,19 @@ pub fn make_bare(hwnd: isize) {
 #[cfg(not(windows))]
 pub fn make_bare(_hwnd: isize) {}
 
+/// Set when a window that was maximized last time starts hidden in the tray: its first
+/// show maximizes it (GPUI only applies a maximized start to a window it shows itself).
+static MAXIMIZE_ON_SHOW: AtomicBool = AtomicBool::new(false);
+
+pub fn maximize_on_first_show() {
+    MAXIMIZE_ON_SHOW.store(true, Ordering::SeqCst);
+}
+
+/// True until that first show: the window's bounds are not the ones to remember yet.
+pub fn first_show_pending() -> bool {
+    MAXIMIZE_ON_SHOW.load(Ordering::SeqCst)
+}
+
 /// Runs `f` on the UI thread ~1 ms later, outside the current update.
 pub fn defer(cx: &gpui_kit::App, f: impl FnOnce() + 'static) {
     cx.spawn(async move |cx| {
@@ -78,7 +91,7 @@ pub fn hide(window: &gpui_kit::Window, cx: &gpui_kit::App) {
 #[cfg(windows)]
 mod win32 {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        IsIconic, IsWindowVisible, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+        IsIconic, IsWindowVisible, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SetForegroundWindow, ShowWindow,
     };
 
     use super::super::win::hwnd;
@@ -88,6 +101,9 @@ mod win32 {
     }
     pub fn show_and_focus(h: isize) {
         unsafe {
+            if super::MAXIMIZE_ON_SHOW.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                ShowWindow(hwnd(h), SW_SHOWMAXIMIZED);
+            }
             ShowWindow(hwnd(h), SW_SHOW);
             if IsIconic(hwnd(h)) != 0 {
                 ShowWindow(hwnd(h), SW_RESTORE);

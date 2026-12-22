@@ -28,6 +28,9 @@ use std::sync::Arc;
 #[allow(dead_code)]
 mod system;
 
+/// The version of noxx: this crate's, wherever noxx says which version it is.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Window size until the backend restores the saved one.
 const DEFAULT_W: f32 = 1280.0;
 const DEFAULT_H: f32 = 820.0;
@@ -98,6 +101,11 @@ pub fn run() {
     let instance: Option<system::single_instance::InstanceGuard> = None;
     #[cfg(not(target_os = "android"))]
     let argv: Vec<String> = std::env::args().collect();
+    // `--tray` (Start with Windows, in the tray): no window opens.
+    #[cfg(not(target_os = "android"))]
+    let wants_tray = system::autostart::wants_tray(&argv) && system::is_real();
+    #[cfg(target_os = "android")]
+    let wants_tray = false;
     #[cfg(not(target_os = "android"))]
     let single = !system::paths::early_multi_instance();
     #[cfg(not(target_os = "android"))]
@@ -174,12 +182,24 @@ pub fn run() {
             .filter(|g| g.sane());
         let (window_bounds, display_id) = system::window::initial_bounds(saved, cx)
             .unwrap_or_else(|| (WindowBounds::Windowed(Bounds::centered(None, size(px(DEFAULT_W), px(DEFAULT_H)), cx)), None));
+        // Only with a tray icon to bring the window back from (it may still be on its way). A
+        // real hidden window is Windows-only; elsewhere it opens and minimizes.
+        let start_hidden = wants_tray && sys.expects_tray();
+        let hidden_window = start_hidden && cfg!(windows);
         // NOXX_COMPACT=1: a phone-sized window, to work on the compact layout from a desktop.
         let phone = std::env::var("NOXX_COMPACT").is_ok_and(|v| v == "1");
         let (window_bounds, display_id) = if phone {
             (WindowBounds::Windowed(Bounds::centered(None, size(px(430.0), px(930.0)), cx)), None)
         } else {
             (window_bounds, display_id)
+        };
+        let window_bounds = match window_bounds {
+            // GPUI maximizes only a window it shows itself: the first show does it.
+            WindowBounds::Maximized(b) if hidden_window => {
+                system::window::maximize_on_first_show();
+                WindowBounds::Windowed(b)
+            }
+            b => b,
         };
         #[cfg(target_os = "android")]
         let options = {
@@ -200,6 +220,8 @@ pub fn run() {
             // NOXX_APP_ID: another window class for test runs (screenshots on an offscreen
             // output), so compositor rules for them never catch the user's own noxx.
             app_id: Some(std::env::var("NOXX_APP_ID").unwrap_or_else(|_| "noxx".into()).into()),
+            show: !hidden_window,
+            focus: !hidden_window,
             ..Default::default()
         };
         // Opening a window is async since gpui-pre 0.3.16 (on Android it waits for the surface):
@@ -211,6 +233,9 @@ pub fn run() {
                 cx.new(|cx| {
                     if let Some(saver) = saver {
                         cx.observe_window_bounds(window, move |_, window, _| {
+                            if system::window::first_show_pending() {
+                                return;
+                            }
                             saver.save_soon(system::window::WindowGeometry::of_window(window));
                         })
                         .detach();
@@ -227,6 +252,12 @@ pub fn run() {
             cx.update(|cx| {
                 let _ = any_window.update(cx, |_, window, cx| {
                     sys.attach_window(system::window::hwnd_of(window));
+                    if start_hidden {
+                        if !hidden_window {
+                            system::window::hide(window, cx);
+                        }
+                        sys.set_window_visible(false);
+                    }
                     // Close to the tray when there is one and the setting is on.
                     let (sys, state) = (sys.clone(), state.clone());
                     window.on_window_should_close(cx, move |window, cx| {
@@ -260,9 +291,14 @@ pub fn run() {
                 if let (Some(core), Some(track_of)) = (&core, track_of) {
                     prefs_bridge::wire(state.clone(), core.clone(), track_of, cx);
                 }
+                {
+                    // Start with Windows keeps pointing at this noxx when it was moved.
+                    let p = &state.read(cx).prefs;
+                    system::autostart::repair(p.start_with_windows, p.start_in_tray);
+                }
                 cx.on_app_quit(move |cx| {
                     ui::mini::close(cx);
-                    if let Some(saver) = &saver {
+                    if let Some(saver) = saver.as_ref().filter(|_| !system::window::first_show_pending()) {
                         let _ = any_window.update(cx, |_, window, _| saver.save_now(&system::window::WindowGeometry::of_window(window)));
                     }
                     sys.shutdown();
@@ -281,7 +317,9 @@ pub fn run() {
                     }
                 })
                 .detach();
-                cx.activate(true);
+                if !start_hidden {
+                    cx.activate(true);
+                }
             });
         })
         .detach();

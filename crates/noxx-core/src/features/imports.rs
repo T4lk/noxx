@@ -214,7 +214,8 @@ fn queries(prefer: &str, it: &Item) -> Vec<(Plat, String)> {
     let full = format!("{} {}", it.artist, it.title).split_whitespace().collect::<Vec<_>>().join(" ");
     let lead = matcher::lead_artist(&it.artist);
     let clean = matcher::clean_query(&it.title);
-    let relaxed = format!("{lead} {clean}").trim().to_string();
+    // Keeps a named version ("(Slowed)", "- Someone Remix"): that is the song to look for.
+    let relaxed = matcher::query(&it.title, &it.artist);
     let mut tries: Vec<(Plat, String)> = Vec::new();
     let mut push = |p: Plat, q: String| {
         if !q.trim().is_empty() && !tries.iter().any(|(tp, tq)| *tp == p && tq.eq_ignore_ascii_case(&q)) {
@@ -235,12 +236,12 @@ fn queries(prefer: &str, it: &Item) -> Vec<(Plat, String)> {
 }
 
 /// The same song on YouTube Music / YouTube, for SoundCloud tracks that won't stream
-/// (playback fallback and downloads).
-pub async fn youtube_alt(sc: &SoundCloud, title: &str, artist: &str, duration: u64) -> Option<Track> {
+/// (playback fallback and downloads). An error is a search that failed, not a missing song.
+pub async fn youtube_alt(sc: &SoundCloud, title: &str, artist: &str, duration: u64) -> Result<Option<Track>, String> {
     if title.trim().is_empty() {
-        return None;
+        return Ok(None);
     }
-    match_one(sc, "alt", &Item::new(title.to_string(), artist.to_string(), duration)).await.ok().flatten()
+    match_one(sc, "alt", &Item::new(title.to_string(), artist.to_string(), duration)).await
 }
 
 /// How looking up one song ended.
@@ -264,7 +265,8 @@ impl Looked {
     }
 }
 
-/// Ok(None) = searched fine but nothing close enough. Err = a search failed and nothing matched.
+/// Ok(None) = searched fine but nothing close enough. Err = nothing found, and a search failed:
+/// the song may well be there.
 async fn match_one(sc: &SoundCloud, prefer: &str, it: &Item) -> Result<Option<Track>, String> {
     look_up(sc, prefer, it).await.result()
 }

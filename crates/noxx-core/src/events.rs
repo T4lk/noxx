@@ -51,6 +51,8 @@ pub enum MediaKey {
 
 #[derive(Debug, Clone)]
 pub enum CoreEvent {
+    /// The sign-in window opened, or closed and its login is being taken over.
+    SignInWindow(crate::signin_window::Step),
     /// `sc-status`: sign-in state changed (login, logout, renewal, token rejected).
     ScStatus(Status),
     /// `library-changed`: likes synced (with counts) or favorites / playlists changed.

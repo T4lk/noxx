@@ -99,6 +99,31 @@ pub(crate) struct Store {
 }
 
 impl Store {
+    fn open(path: PathBuf, seed: impl FnOnce() -> Vec<String>) -> Store {
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                // A damaged stretch costs its own lines, not the whole log.
+                let store = Store { log: Mutex::new(Log::parse(&String::from_utf8_lossy(&bytes))), path };
+                if bytes.last().is_some_and(|b| *b != b'\n') {
+                    // A line cut off by a crash: the next one starts on its own.
+                    store.append(&[]);
+                }
+                store
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let lines = seed();
+                let store = Store { log: Mutex::new(Log::parse(&lines.join("\n"))), path };
+                // Created even when empty: the seed runs once.
+                store.append(&lines);
+                store
+            }
+            Err(e) => {
+                log::warn!("wrapped: read {}: {e}", path.display());
+                Store { log: Mutex::default(), path }
+            }
+        }
+    }
+
     fn append(&self, lines: &[String]) {
         let res = std::fs::OpenOptions::new().create(true).append(true).open(&self.path).and_then(|mut f| {
             let mut buf = lines.join("\n");
@@ -112,20 +137,7 @@ impl Store {
 }
 
 pub(crate) fn store(app: &AppHandle) -> &Store {
-    app.slots.wrapped.get_or_init(|| {
-        let path = app.data_dir.join(FILE);
-        let store = match std::fs::read_to_string(&path) {
-            Ok(text) => Store { log: Mutex::new(Log::parse(&text)), path },
-            Err(_) => {
-                let lines = Log::seed_lines(&super::history::entries(app));
-                let store = Store { log: Mutex::new(Log::parse(&lines.join("\n"))), path };
-                // Created even when empty: the seed runs once.
-                store.append(&lines);
-                store
-            }
-        };
-        store
-    })
+    app.slots.wrapped.get_or_init(|| Store::open(app.data_dir.join(FILE), || Log::seed_lines(&super::history::entries(app))))
 }
 
 pub fn setup(app: &AppHandle) {
@@ -733,6 +745,18 @@ pub fn personality(w: &Wrapped, total_ms: u64) -> Personality {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_damaged_log_keeps_its_other_lines() {
+        let path = std::env::temp_dir().join(format!("noxx-wrapped-{}.jsonl", std::process::id()));
+        std::fs::write(&path, b"{\"p\":\"1\",\"at\":5}\n\xff\xfe\x00\n{\"p\":\"2\",\"at\":6}\n{\"p\":\"3\",").unwrap();
+        let open = || Store::open(path.clone(), || panic!("seeds only a missing file"));
+        let s = open();
+        assert_eq!(s.log.lock().unwrap().events.len(), 2);
+        s.append(&[json!({ "p": "4", "at": 7 }).to_string()]);
+        assert_eq!(open().log.lock().unwrap().events.len(), 3);
+        let _ = std::fs::remove_file(&path);
+    }
 
     fn track(id: &str, artist: &str, genre: &str, secs: u64) -> Track {
         serde_json::from_value(json!({

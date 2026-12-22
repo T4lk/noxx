@@ -124,6 +124,10 @@ pub fn clean_query(title: &str) -> String {
     t.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Different recordings of the same length: without the word in its title a result can't be
+/// told from the original.
+const SAME_LENGTH: [&str; 6] = ["cover", "karaoke", "instrumental", "acoustic", "backingtrack", "minusone"];
+
 /// Uploads that are a different rendition of the song. A result carrying one of these words
 /// is never picked unless the wanted title has the same word ("Song (Live)" may match a live
 /// upload, "Song" never matches "Song (Nightcore)").
@@ -135,8 +139,13 @@ fn variants(s: &str) -> HashSet<String> {
     VARIANT
         .find_iter(&s.to_lowercase())
         .map(|m| {
-            let v = m.as_str().replace([' ', '-'], "");
-            if v == "covered" { "cover".into() } else { v }
+            // One spelling each: "speed up" / "sped-up", "rmx" / "remix".
+            match m.as_str().replace([' ', '-'], "").as_str() {
+                "covered" => "cover".into(),
+                "speedup" => "spedup".into(),
+                "rmx" => "remix".into(),
+                v => v.into(),
+            }
         })
         .collect()
 }
@@ -150,6 +159,12 @@ static TOPIC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\s*-\s*topic$|
 /// "with" is part of titles like "Stay With Me", so it only counts in brackets).
 static FEAT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)[\(\[]\s*(?:feat|ft|featuring|with)\b\.?\s*([^\)\]]+)[\)\]]|\b(?:feat|ft|featuring)\b\.?\s*([^\)\]\-–—]+)").unwrap()
+});
+/// Tags that name the usual release of a song, in brackets or behind a dash: "- Radio Edit",
+/// "(Original Mix)", "- 2011 Remaster". The length tells such versions apart.
+static EDITION: LazyLock<Regex> = LazyLock::new(|| {
+    const TAG: &str = r"(?:radio (?:edit|version|mix)|(?:original|single|album|main|full|mono|stereo) (?:mix|edit|version)|original|edit|mono|stereo|bonus track|deluxe(?: edition| version)?|(?:\d{4} )?(?:digital(?:ly)? )?remaster(?:ed)?(?: \d{4})?(?: version)?)";
+    Regex::new(&format!(r"(?i)[\(\[]\s*{TAG}\s*[\)\]]|\s[-–—]\s+{TAG}\s*$")).unwrap()
 });
 static SPLIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\s*(?:,|&|\+|/|;|\bx\b|\band\b|\bfeat\b\.?|\bft\b\.?|\bfeaturing\b|\bwith\b|\bvs\b\.?)\s*").unwrap());
 
@@ -179,27 +194,83 @@ fn normalize_keep(s: &str) -> String {
     fold(&s.to_lowercase())
 }
 
-/// A result title without noise, its "Artist - " prefix and its "feat." part:
-/// (clean title, artists named in the title).
-fn split_title(title: &str) -> (String, Vec<String>) {
+/// One way to read a title and artist field: whose song, and its name.
+struct Reading {
+    /// The first one is the lead.
+    artists: Vec<String>,
+    /// The name with what stands in brackets, and without (normalized).
+    full: String,
+    bare: String,
+}
+
+impl Reading {
+    /// How much of the wanted name (`self`) and a result's have in common, see [`title_similarity`].
+    fn title_sim(&self, r: &Reading) -> f64 {
+        let best = |full: &str, bare: &str| {
+            [(&self.full, full), (&self.bare, bare), (&self.full, bare), (&self.bare, full)].iter().map(|(a, b)| title_similarity(a, b)).fold(0.0, f64::max)
+        };
+        let sim = best(&r.full, &r.bare);
+        if sim >= 1.0 {
+            return sim;
+        }
+        // "Artist Song" uploads without a dash: the artist's words in the title don't count.
+        let own: HashSet<&str> = self.full.split(' ').collect();
+        let by: HashSet<&str> = self.artists.iter().flat_map(|a| a.split(' ')).collect();
+        let strip = |s: &str| s.split(' ').filter(|w| own.contains(w) || !by.contains(w)).collect::<Vec<_>>().join(" ");
+        sim.max(best(&strip(&r.full), &strip(&r.bare)))
+    }
+}
+
+/// A title without noise, release descriptors and "feat." parts (the artists named there go to
+/// `named`). A named version ("- Someone Remix", "- Live at Wembley") stays: it tells two
+/// versions apart.
+fn clean_title(title: &str, named: &mut Vec<String>) -> String {
     let t = NOISE.replace_all(title, " ").to_string();
-    let t = strip_descriptor(t.trim()).to_string();
-    let mut named = Vec::new();
-    for c in FEAT.captures_iter(&t) {
+    let t = EDITION.replace_all(t.trim(), " ").to_string();
+    let t = t.trim();
+    let plain = strip_descriptor(t);
+    let t = if VARIANT.is_match(&t[plain.len()..].to_lowercase()) { t } else { plain };
+    for c in FEAT.captures_iter(t) {
         if let Some(m) = c.get(1).or(c.get(2)) {
             named.extend(artists(m.as_str()));
         }
     }
-    let t = FEAT.replace_all(&t, " ").to_string();
-    // "Artist - Title" (YouTube uploads). Only the first " - " splits.
-    let (head, rest) = match t.split_once(" - ").or_else(|| t.split_once(" – ")).or_else(|| t.split_once(" — ")) {
-        Some((a, b)) if !b.trim().is_empty() && !a.trim().is_empty() => (Some(a.to_string()), b.to_string()),
-        _ => (None, t.clone()),
+    FEAT.replace_all(t, " ").to_string()
+}
+
+/// How `title` by `artist` can be read: as it stands, and as "Artist - Title" (YouTube videos,
+/// re-uploads on SoundCloud). Which one is right shows when a result matches it.
+fn readings(title: &str, artist: &str) -> Vec<Reading> {
+    let mut named = Vec::new();
+    let clean = clean_title(title, &mut named);
+    let name = |t: &str| {
+        // The variant ("slowed", "remix") is compared on its own.
+        let plain = VARIANT.replace_all(&t.to_lowercase(), " ").to_string();
+        let full = normalize_keep(&plain);
+        if full.is_empty() { (normalize_keep(t), normalize_keep(t)) } else { (full, normalize(&plain)) }
     };
-    if let Some(h) = head {
-        named.extend(artists(&h));
+    let by = artists(artist);
+    let (full, bare) = name(&clean);
+    let mut out = vec![Reading { artists: by.iter().chain(&named).cloned().collect(), full, bare }];
+    // Only the first dash splits.
+    let split = [" - ", " – ", " — "].iter().find_map(|d| clean.split_once(d));
+    if let Some((head, rest)) = split.filter(|(h, r)| !h.trim().is_empty() && !r.trim().is_empty()) {
+        let head = artists(head);
+        // "Artist - Title" by that artist: the artist field has the lead right.
+        let own = head.iter().any(|h| artist_hit(h, &by));
+        let (full, bare) = name(rest);
+        let list = if own { by.iter().chain(&head).chain(&named).cloned().collect() } else { head.iter().chain(&by).chain(&named).cloned().collect() };
+        out.push(Reading { artists: list, full, bare });
     }
-    (normalize(&rest), named)
+    out
+}
+
+/// A search for the song itself: lead artist and title without noise, edition tags and
+/// "feat." parts (search engines trip over those).
+pub fn query(title: &str, artist: &str) -> String {
+    let title = clean_title(title, &mut Vec::new()).replace(" - ", " ");
+    let lead = lead_artist(artist);
+    format!("{lead} {title}").split_whitespace().filter(|w| !matches!(*w, "()" | "[]")).collect::<Vec<_>>().join(" ")
 }
 
 /// Does one of `want` (normalized artist names) appear among `have`? Token-subset match, so
@@ -207,7 +278,8 @@ fn split_title(title: &str) -> (String, Vec<String>) {
 fn artist_hit(want: &str, have: &[String]) -> bool {
     let w: Vec<&str> = want.split(' ').filter(|t| !t.is_empty() && *t != "the").collect();
     if w.is_empty() {
-        return false;
+        // The band "The The".
+        return !want.is_empty() && have.iter().any(|h| h == want);
     }
     have.iter().any(|h| {
         let ht: HashSet<&str> = h.split(' ').filter(|t| *t != "the").collect();
@@ -285,45 +357,54 @@ pub fn score(title: &str, artist: &str, duration: u64, r: &Track) -> Option<Scor
 
 /// [`score`], saying why a candidate was refused.
 pub fn judge(title: &str, artist: &str, duration: u64, r: &Track) -> Result<Score, Reject> {
-    let want_title = NOISE.replace_all(title, " ").to_string();
     let want_v = variants(&format!("{title} {artist}"));
-    if let Some(v) = variants(&format!("{} {}", r.title, r.artist)).into_iter().find(|v| !want_v.contains(v)) {
-        return Err(Reject::Variant(v));
+    let got_v = variants(&format!("{} {}", r.title, r.artist));
+    if let Some(v) = got_v.iter().find(|v| !want_v.contains(*v)) {
+        return Err(Reject::Variant(v.clone()));
     }
-    let want_artists = artists(artist);
-    let (r_title, mut r_named) = split_title(&r.title);
-    let mut have = artists(&r.artist);
-    have.append(&mut r_named);
-    // An artist has to be there: a song under someone else's name is a cover or a re-upload.
-    let lead_ok = want_artists.first().is_some_and(|a| artist_hit(a, &have));
-    let any_ok = lead_ok || want_artists.iter().any(|a| artist_hit(a, &have));
-    // The artist written in another script than the result's ("米津玄師" / "Kenshi Yonezu"):
-    // allowed only for the very same title at the very same length (checked below).
-    let other_script = !any_ok && !want_artists.is_empty() && scripts_differ(artist, &TOPIC.replace(r.artist.trim(), ""));
-    if !want_artists.is_empty() && !any_ok && !other_script {
-        return Err(Reject::Artist);
+    // The wanted version isn't named in the result.
+    let unnamed: Vec<&String> = want_v.difference(&got_v).collect();
+    if unnamed.iter().any(|v| SAME_LENGTH.contains(&v.as_str())) {
+        return Err(Reject::Title);
     }
-    let wt = normalize(&want_title);
-    let mut title_sim = title_similarity(&wt, &r_title);
-    if title_sim < 1.0 {
-        // "Artist Song" uploads without a dash: the artist's words in the title don't count.
-        let wt_words: HashSet<&str> = wt.split(' ').collect();
-        let artist_words: HashSet<String> = want_artists.iter().flat_map(|a| a.split(' ').map(str::to_string)).collect();
-        let stripped: Vec<&str> = r_title.split(' ').filter(|w| wt_words.contains(w) || !artist_words.contains(*w)).collect();
-        if !stripped.is_empty() {
-            title_sim = title_sim.max(title_similarity(&wt, &stripped.join(" ")));
+    // The best pair of readings. An artist has to be there: a song under someone else's name
+    // is a cover or a re-upload.
+    let (want, got) = (readings(title, artist), readings(&r.title, &r.artist));
+    let mut best: Option<(f64, bool, bool)> = None;
+    for w in &want {
+        for g in &got {
+            let lead_ok = w.artists.first().is_some_and(|a| artist_hit(a, &g.artists));
+            if !w.artists.is_empty() && !lead_ok && !w.artists.iter().any(|a| artist_hit(a, &g.artists)) {
+                continue;
+            }
+            let found = (w.title_sim(g), lead_ok, w.full == g.full);
+            if best.is_none_or(|b| found > b) {
+                best = Some(found);
+            }
         }
     }
+    // The artist written in another script than the result's ("米津玄師" / "Kenshi Yonezu"):
+    // allowed only for the very same title at the very same length (checked below).
+    let other_script = best.is_none() && scripts_differ(artist, &TOPIC.replace(r.artist.trim(), ""));
+    if other_script {
+        best = Some((same_title(&want, &got), false, false));
+    }
+    let (title_sim, lead_ok, same_name) = best.ok_or(Reject::Artist)?;
     if title_sim < 0.6 {
         return Err(Reject::Title);
     }
     let known = duration > 0 && r.duration > 0;
     let diff = if known { duration.abs_diff(r.duration) } else { 0 };
+    let off = Reject::Length(r.duration as i64 - duration as i64);
     let src = r.source.as_str();
     // YouTube Music "song" results are the label's audio; prefer them over videos and uploads.
     let official = matches!(src, "ytm" | "ytmusic") || TOPIC.is_match(r.artist.trim());
     if other_script && !(title_sim >= 0.99 && known && diff <= 2) {
-        return Err(if title_sim >= 0.99 && known { Reject::Length(r.duration as i64 - duration as i64) } else { Reject::Artist });
+        return Err(if title_sim >= 0.99 && known { off } else { Reject::Artist });
+    }
+    // A slowed / remixed / live take under the plain title: only the length can tell.
+    if !unnamed.is_empty() && (!known || diff > 2) {
+        return Err(if known { off } else { Reject::Title });
     }
     // Another length is another recording (a radio edit, a live take, an extended mix). A
     // music video may run a little longer than the song (an intro, an outro).
@@ -335,10 +416,10 @@ pub fn judge(title: &str, artist: &str, duration: u64, r: &Track) -> Result<Scor
         _ => false,
     };
     if !dur_ok {
-        return Err(if known { Reject::Length(r.duration as i64 - duration as i64) } else { Reject::Artist });
+        return Err(if known { off } else { Reject::Artist });
     }
     let score = title_sim * 1.0
-        + if lead_ok { 0.6 } else if any_ok { 0.3 } else { 0.1 }
+        + if lead_ok { 0.6 } else if !other_script { 0.3 } else { 0.1 }
         + match diff {
             _ if !known => 0.0,
             0..=2 => 0.6,
@@ -346,8 +427,17 @@ pub fn judge(title: &str, artist: &str, duration: u64, r: &Track) -> Result<Scor
             6..=12 => 0.1,
             _ => 0.0,
         }
-        + if official { 0.15 } else { 0.0 };
-    Ok(Score { score, exact: title_sim >= 0.99 && lead_ok && known && diff <= 2 })
+        + if official { 0.15 } else { 0.0 }
+        + if same_name { 0.1 } else { 0.0 }
+        - if unnamed.is_empty() { 0.0 } else { 0.5 };
+    // Of two remixes only the one with the same name is sure.
+    let sure = unnamed.is_empty() && (want_v.is_empty() || same_name);
+    Ok(Score { score, exact: title_sim >= 0.99 && lead_ok && known && diff <= 2 && sure })
+}
+
+/// The best title match of any two readings, whoever the artists are.
+fn same_title(want: &[Reading], got: &[Reading]) -> f64 {
+    want.iter().flat_map(|w| got.iter().map(|g| w.title_sim(g))).fold(0.0, f64::max)
 }
 
 /// Best candidate, or None when nothing is close enough.
@@ -380,7 +470,7 @@ pub fn near_miss(title: &str, artist: &str, duration: u64, results: &[Track]) ->
         .filter(|(r, e)| match e {
             // A refusal by title is only near when the title is about the same.
             Reject::Title => false,
-            Reject::Artist => title_similarity(&normalize(title), &split_title(&r.title).0) >= 0.99,
+            Reject::Artist => same_title(&readings(title, artist), &readings(&r.title, &r.artist)) >= 0.99,
             _ => true,
         })
         .max_by_key(|(_, e)| e.rank())
@@ -473,6 +563,79 @@ mod tests {
         assert!(pick("Song Name - Live", "Band", 241, std::slice::from_ref(&live)).is_some());
         // Too far in length is another recording.
         assert!(pick("Song Name", "Band", 180, &[t("Song Name", "Band", 240)]).is_none());
+    }
+
+    /// Songs that could not match even their own upload.
+    #[test]
+    fn a_song_matches_itself() {
+        for (title, artist) in [
+            ("カワキヲアメク", "美波"),
+            ("恋愛サーキュレーション", "千石撫子(CV:花澤香菜)"),
+            ("좋은 날", "아이유"),
+            ("I Wish - Radio Edit", "Infernal"),
+            ("Headlock - 1shot Jersey Club", "Some DJ"),
+            ("Flying High - Frenchcore RMX", "Some DJ"),
+            ("Song Name - Slowed", "Someone"),
+            ("Video Games", "Lana Del Rey"),
+            ("Video Killed the Radio Star", "The Buggles"),
+            ("[untitled]", "Someone"),
+            ("Dancing With Myself", "Billy Idol"),
+            ("Die With A Smile", "Lady Gaga, Bruno Mars"),
+            ("This Is the Day", "The The"),
+            ("Live", "Someone"),
+        ] {
+            let s = score(title, artist, 200, &t(title, artist, 200));
+            assert!(s.is_some_and(|s| s.exact), "{title}: {s:?}");
+        }
+    }
+
+    #[test]
+    fn edition_tags_and_spellings_do_not_matter() {
+        for (want, got) in [
+            ("I Wish - Radio Edit", "I Wish"),
+            ("I Wish", "Infernal - I Wish (Original Mix)"),
+            ("I Wish - 2011 Remaster", "I Wish (Remastered 2011)"),
+            ("I Wish (speed up)", "I Wish - Sped Up"),
+            ("I Wish - Someone RMX", "I Wish (Someone Remix)"),
+            ("I Wish (with Someone)", "I Wish"),
+        ] {
+            assert!(score(want, "Infernal", 200, &t(got, "Infernal", 201)).is_some(), "{want} / {got}");
+        }
+        // The edit is as long as an edit.
+        assert!(score("I Wish - Radio Edit", "Infernal", 200, &t("I Wish (Extended Mix)", "Infernal", 200)).is_none());
+        assert!(score("I Wish - Radio Edit", "Infernal", 200, &t("I Wish", "Infernal", 340)).is_none());
+    }
+
+    /// A SoundCloud upload named "Artist - Title" by a label or a fan channel, against the
+    /// artist's own upload.
+    #[test]
+    fn reuploads_match_the_artist() {
+        let own = src(t("Bangarang (feat. Sirah)", "Skrillex", 215), "ytm");
+        assert!(score("Skrillex - Bangarang", "Some Label", 215, &own).is_some_and(|s| s.exact));
+        assert!(score("Someone Else - Bangarang", "Some Label", 215, &own).is_none());
+        assert!(score("Skrillex - Kyoto", "Some Label", 215, &own).is_none());
+    }
+
+    #[test]
+    fn a_version_under_the_plain_title_needs_the_right_length() {
+        let plain = |d| t("Song Name", "Band", d);
+        let s = score("Song Name (Slowed)", "Band", 240, &plain(241)).unwrap();
+        assert!(!s.exact);
+        assert!(score("Song Name (Slowed)", "Band", 240, &plain(244)).is_none());
+        assert!(score("Song Name (Slowed)", "Band", 0, &plain(240)).is_none());
+        assert!(score("Song Name (Instrumental)", "Band", 240, &plain(240)).is_none());
+        // Named beats unnamed; the right remix beats another one.
+        let named = t("Song Name - Slowed", "Band", 242);
+        assert!(score("Song Name (Slowed)", "Band", 240, &named).unwrap().score > s.score);
+        let list = vec![t("Song Name (Other Remix)", "Band", 240), t("Song Name (Good Remix)", "Band", 240)];
+        assert_eq!(pick("Song Name - Good Remix", "Band", 240, &list).unwrap().title, "Song Name (Good Remix)");
+    }
+
+    #[test]
+    fn queries_leave_the_extras_out() {
+        assert_eq!(query("I Wish - Radio Edit", "Infernal, Someone"), "Infernal I Wish");
+        assert_eq!(query("Get Lucky (feat. Pharrell Williams) [Official Video]", "Daft Punk"), "Daft Punk Get Lucky");
+        assert_eq!(query("カワキヲアメク", "美波"), "美波 カワキヲアメク");
     }
 
     #[test]

@@ -109,7 +109,12 @@ impl NoxxApp {
     /// it, right-aligned.
     pub(super) fn account_tapped(&mut self, b: Bounds<Pixels>, gap: f32, window: &mut Window, cx: &mut Context<Self>) {
         let a = &self.state.read(cx).account;
-        if !a.signed_in || a.expired {
+        // "Reconnect" is one click: straight to the sign-in.
+        if a.signed_in && a.expired {
+            self.state.update(cx, |s, cx| s.sign_in(false, cx));
+            return;
+        }
+        if !a.signed_in {
             self.open_modal(super::ModalKind::SignIn, window, cx);
             return;
         }
@@ -328,7 +333,7 @@ impl NoxxApp {
                 _ => div()
                     .size(px(30.0))
                     .rounded_full()
-                    .bg(if acct.expired { c(DANGER) } else { c(ACCENT) })
+                    .bg(c(ACCENT))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -339,7 +344,7 @@ impl NoxxApp {
                 div()
                     .text_size(tx(13.5))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(if acct.expired { c(DANGER) } else { c(TEXT) })
+                    .text_color(c(TEXT))
                     .child(l)
             }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

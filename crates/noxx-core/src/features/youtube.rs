@@ -108,6 +108,11 @@ impl Stream {
         let mime = mime.filter(|m| !m.is_empty()).or_else(|| innertube::url_param(&url, "mime")).unwrap_or_default();
         Stream { url, expire, clen, mime, itag, method, at: Instant::now() }
     }
+    /// It stopped working because its time is up (a long pause, sleep), not because YouTube
+    /// refuses it.
+    fn expired(&self) -> bool {
+        self.expire > 0 && self.expire <= now_secs() + 30
+    }
     /// Good for at least five more minutes.
     fn fresh(&self) -> bool {
         if self.expire > 0 {
@@ -229,12 +234,12 @@ impl Yt {
                 req = req.header("User-Agent", innertube::BROWSER_UA).header("Referer", format!("https://{host}/"));
             }
         }
-        let res = req.send().await.map_err(|e| format!("{host}: {e}"))?;
+        let res = req.send().await.map_err(|e| format!("{host}: {}", e.without_url()))?;
         let status = res.status();
         if !status.is_success() {
             return Err(format!("{host} {endpoint}: HTTP {}", status.as_u16()));
         }
-        res.json::<Value>().await.map_err(|e| format!("{host} {endpoint}: {e}"))
+        res.json::<Value>().await.map_err(|e| format!("{host} {endpoint}: {}", e.without_url()))
     }
 
     // ------------------------------------------------------------ search
@@ -936,8 +941,17 @@ impl Yt {
         if let Some(s) = lock(&self.streams).get(vid).filter(|s| s.url != dead.url && s.fresh()).cloned() {
             return Ok(s);
         }
-        if dead.method == "innertube" {
+        if dead.method == "innertube" && !dead.expired() {
             lock(&self.no_direct).insert(vid.to_string());
+        }
+        // A new direct link is quick, and works where yt-dlp isn't installed.
+        if dead.expired() && !lock(&self.no_direct).contains(vid) {
+            if let Ok((s, _)) = self.player(vid).await {
+                if dead.itag.is_none() || s.itag == dead.itag {
+                    self.store(vid, s.clone());
+                    return Ok(s);
+                }
+            }
         }
         let s = match self.ytdlp_stream(vid, dead.itag).await {
             Ok(s) => s,
@@ -969,10 +983,10 @@ impl Yt {
 
     /// Saves the audio (same itag the player uses) to `path` in ranged chunks. For the downloads feature.
     pub async fn download(&self, vid: &str, path: &std::path::Path) -> Result<Value, String> {
-        use std::io::Write;
+        use std::io::{Seek, Write};
         let started = Instant::now();
         let mut s = self.stream(vid, false).await?;
-        let total = match s.clen {
+        let mut total = match s.clen {
             Some(n) => n,
             None => self.probe_len(&s.url).await.ok_or("stream unavailable")?,
         };
@@ -996,6 +1010,12 @@ impl Yt {
                 },
                 Ok(r) if r.status().is_client_error() => {
                     s = self.replace_dead(vid, &s).await?;
+                    if s.clen.is_some_and(|n| n != total) {
+                        // Another file: its bytes don't belong behind the ones we have.
+                        file.set_len(0).and_then(|_| file.rewind()).map_err(|e| e.to_string())?;
+                        total = s.clen.unwrap_or(total);
+                        pos = 0;
+                    }
                     false
                 }
                 _ => false,
@@ -1176,6 +1196,9 @@ mod tests {
         assert_eq!((s.itag, s.clen, s.mime.as_str()), (Some(140), Some(99), "audio/mp4"));
         let old = Stream::from_url(format!("https://x.googlevideo.com/videoplayback?expire={}", now_secs() + 60), "innertube", None, None, None);
         assert!(!old.fresh());
+        // Its time is up, or it was refused while it should still work.
+        assert!(!s.expired() && !old.expired());
+        assert!(Stream::from_url(format!("https://x.googlevideo.com/videoplayback?expire={}", now_secs() - 5), "innertube", None, None, None).expired());
         assert_eq!(vid_of(&json!({ "id": "yt:dQw4w9WgXcQ" })).unwrap(), "dQw4w9WgXcQ");
         assert!(vid_of(&json!({ "id": "12345" })).is_err());
     }

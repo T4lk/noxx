@@ -41,11 +41,11 @@ async fn get(http: &reqwest::Client, url: &str, headers: &[(String, String)]) ->
         match req.send().await {
             Ok(r) if r.status().is_success() => match r.bytes().await {
                 Ok(b) => return Ok(b.to_vec()),
-                Err(e) => last = format!("segment interrupted: {e}"),
+                Err(e) => last = format!("segment interrupted: {}", e.without_url()),
             },
             Ok(r) if r.status().is_client_error() => return Err(format!("the stream answered {} (link expired?)", r.status().as_u16())),
             Ok(r) => last = format!("the stream answered {}", r.status().as_u16()),
-            Err(e) => last = format!("segment failed: {e}"),
+            Err(e) => last = format!("segment failed: {}", e.without_url()),
         }
     }
     Err(last)

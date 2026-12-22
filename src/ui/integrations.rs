@@ -6,7 +6,7 @@ use super::settings::{Act, Ctl, Ctls};
 use super::widgets::{Kind, avatar};
 use super::{Cmd, ModalKind, NoxxApp};
 use crate::imports::{ImportPhase, ImportSource};
-use crate::integrations::{DiscordConfig, DiscordField, SpotifyState, ago};
+use crate::integrations::{DiscordConfig, DiscordField, SpotifyState, ago, day_time, waiting_text};
 #[allow(unused_imports)]
 use crate::theme::{px, rx, tx};
 use gpui_kit::assets::IconName;
@@ -32,7 +32,7 @@ impl NoxxApp {
     fn soundcloud_ctl(&mut self, compact: bool, cx: &mut Context<Self>) -> Ctl {
         let h = btn_h(compact);
         let st = self.state.read(cx);
-        let acct = st.account.clone();
+        let (acct, window) = (st.account.clone(), st.has_sign_in_window());
         let (syncing, last) = (st.integrations.sc_syncing, st.integrations.sc_last_sync);
         let sign_in = |this: &mut Self, label: &str, kind: Kind, cx: &mut Context<Self>| {
             this.button(format!("sc-in-{label}"), Some(IconName::LogIn), Some(label.to_string().into()), kind, h, cx)
@@ -51,7 +51,7 @@ impl NoxxApp {
             let o = out(self, cx);
             let who = acct.name.clone().unwrap_or_else(|| "SoundCloud".into());
             Ctl::right(Self::buttons(vec![b, o], compact))
-                .desc(format!("{who} · Session expired. Reconnect to load private playlists and likes."))
+                .desc(format!("{who} · SoundCloud ended this sign-in. Reconnect to sync your likes and playlists; everything else keeps working."))
                 .warn(true)
                 .lead(avatar(acct.avatar.as_deref(), 40.0))
         } else {
@@ -61,11 +61,21 @@ impl NoxxApp {
             let again = sign_in(self, "Reconnect", Kind::OnRaised, cx);
             let o = out(self, cx);
             let who = acct.name.clone().unwrap_or_default();
-            let desc = match last {
+            let ends = acct.ends_at.map(|t| {
+                let tip = if window { " Reconnect with the sign-in window for one that does." } else { "" };
+                format!("{who} · Connected until {} only: SoundCloud didn't give noxx a login that lasts.{tip}", day_time(t))
+            });
+            let warn = ends.is_some();
+            let mut desc = match last {
+                _ if warn => ends.unwrap_or_default(),
                 Some(t) => format!("{who} · Connected. Likes sync on launch and every 30 minutes · last synced {}", ago(t)),
                 None => format!("{who} · Connected. Likes sync on launch and every 30 minutes."),
             };
-            Ctl::right(Self::buttons(vec![sync, again, o], compact)).desc(desc).lead(avatar(acct.avatar.as_deref(), 40.0))
+            let waiting = waiting_text(acct.likes_waiting, acct.likes_blocked);
+            if !waiting.is_empty() {
+                desc = format!("{} · {waiting}.", desc.trim_end_matches('.'));
+            }
+            Ctl::right(Self::buttons(vec![sync, again, o], compact)).desc(desc).warn(warn).lead(avatar(acct.avatar.as_deref(), 40.0))
         }
     }
 

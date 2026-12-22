@@ -7,7 +7,7 @@ use super::actions::combo_label;
 use super::expressive::{CLOVER_4, COOKIE_9, COOKIE_12, FLOWER, SOFT_BURST, SUNNY, shape_badge};
 use super::widgets::{Kind, cover, pop_shadow, tiny};
 use super::{Cmd, NoxxApp};
-use crate::app_state::ToastKind;
+use crate::app_state::{SignInStep, ToastKind};
 use crate::assets::icon;
 use crate::model::{Shortcut, TrackRow};
 use crate::motion;
@@ -18,6 +18,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use std::time::Duration;
 
 const ITEM_H: f32 = 38.0;
 /// Menu rows on a touch screen (the compact bottom sheet).
@@ -166,6 +167,16 @@ fn in_app_sign_in() -> bool {
 pub struct Modal {
     pub kind: ModalKind,
     pub epoch: u64,
+}
+
+/// The card that shows [`SignInStep`].
+#[derive(Clone)]
+pub struct SignCard {
+    id: u64,
+    step: SignInStep,
+    /// Counts the steps shown, each fades in.
+    change: u64,
+    leaving: bool,
 }
 
 pub struct Toast {
@@ -694,7 +705,7 @@ impl NoxxApp {
                 let name = if text.is_empty() { "My playlist".to_string() } else { text };
                 self.state.update(cx, |s, cx| s.create_playlist(name, t, cx));
             }
-            ModalKind::SignIn => self.state.update(cx, |s, cx| s.sign_in(cx)),
+            ModalKind::SignIn => self.state.update(cx, |s, cx| s.sign_in(false, cx)),
             ModalKind::RenamePlaylist(id, _) => {
                 if !text.is_empty() {
                     self.state.update(cx, |s, cx| s.rename_playlist(&id, text, cx));
@@ -754,16 +765,25 @@ impl NoxxApp {
                 "Connect SoundCloud",
                 Some(if in_app_sign_in() {
                     "Sign in to sync your likes and playlists. Your likes sync on launch and every 30 minutes. \
-                     SoundCloud's sign-in page opens inside noxx. Sign in with your email there, or tap \
-                     Continue with Google to finish in Chrome, where your Google account is already signed in."
+                     SoundCloud's sign-in page opens inside noxx: sign in with your email there. Continue with \
+                     Google finishes in Chrome, but only connects for a day."
+                        .to_string()
+                } else if self.state.read(cx).has_sign_in_window() {
+                    "Brings in your likes and playlists. A window opens with SoundCloud's own sign-in page and closes by itself \
+                     once you're signed in. noxx never sees your password. “Use my browser” only connects for a day."
                         .to_string()
                 } else {
-                    "Sign in to sync your likes and playlists. Your likes sync on launch and every 30 minutes."
-                        .to_string()
+                    "Brings in your likes and playlists. Your browser opens and shows the steps. This connects noxx for about a day.".to_string()
                 }),
-                Some("Open sign-in"),
+                Some(if in_app_sign_in() {
+                    "Open sign-in"
+                } else if self.state.read(cx).has_sign_in_window() {
+                    "Open sign-in window"
+                } else {
+                    "Open browser"
+                }),
                 false,
-                420.0,
+                480.0,
             ),
             ModalKind::Shortcuts => ("Keyboard shortcuts", None, None, false, 560.0),
             ModalKind::RenamePlaylist(..) => ("Rename playlist", None, Some("Rename"), true, 420.0),
@@ -806,6 +826,8 @@ impl NoxxApp {
             ),
         };
         let shortcuts = matches!(m.kind, ModalKind::Shortcuts);
+        // Connecting SoundCloud: the sign-in window, or the user's own browser.
+        let both_ways = matches!(m.kind, ModalKind::SignIn) && self.state.read(cx).has_sign_in_window();
         let danger = matches!(m.kind, ModalKind::DeletePlaylist(..) | ModalKind::SpotifySignOut);
         let (glyph, a, b) = match &m.kind {
             ModalKind::CreatePlaylist(_) => (IconName::ListPlus, COOKIE_9, FLOWER),
@@ -855,7 +877,13 @@ impl NoxxApp {
                 cx,
             )
             .on_click(cx.listener(|this, _, w, cx| this.close_modal(w, cx)));
-        let mut buttons = div().mt(px(12.0)).flex().justify_end().gap(px(10.0)).child(cancel);
+        let own_browser = both_ways.then(|| {
+            self.button("modal-own-browser", None, Some("Use my browser".into()), Kind::OnRaised, 40.0, cx).on_click(cx.listener(|this, _, w, cx| {
+                this.close_modal(w, cx);
+                this.state.update(cx, |s, cx| s.sign_in(true, cx));
+            }))
+        });
+        let mut buttons = div().mt(px(12.0)).flex().justify_end().gap(px(10.0)).child(cancel).children(own_browser);
         if let Some(ok) = ok {
             buttons = buttons.child(
                 self.button("modal-ok", None, Some(ok.to_string().into()), if danger { Kind::Danger } else { Kind::Accent }, 40.0, cx)
@@ -976,7 +1004,107 @@ impl NoxxApp {
 
     // ------------------------------------------------------------ toasts
 
-    pub(super) fn toasts_layer(&self) -> Option<AnyElement> {
+    /// `AppState::sign_in_step` changed: the card comes, changes or goes.
+    pub(super) fn sign_in_changed(&mut self, cx: &mut Context<Self>) {
+        let step = self.state.read(cx).sign_in_step.clone();
+        match (step, &mut self.sign_card) {
+            (Some(step), Some(card)) if !card.leaving => {
+                card.step = step;
+                card.change += 1;
+            }
+            (Some(step), card) => {
+                let id = card.as_ref().map_or(0, |c| c.id) + 1;
+                *card = Some(SignCard { id, step, change: 0, leaving: false });
+            }
+            (None, Some(card)) if !card.leaving => {
+                card.leaving = true;
+                let id = card.id;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(motion::FADE_MS + 20)).await;
+                    let _ = this.update(cx, |this, cx| {
+                        // Kept until then only to fade out; a new one has another id.
+                        if this.sign_card.as_ref().is_some_and(|c| c.id == id && c.leaving) {
+                            this.sign_card = None;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+            (None, _) => {}
+        }
+        cx.notify();
+    }
+
+    /// Connecting SoundCloud, until it is done: what to do in the sign-in window, and the
+    /// buttons for when it doesn't close by itself.
+    fn sign_in_card(&mut self, from: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let SignCard { id, step, change, leaving } = self.sign_card.clone()?;
+        let (glyph, title, desc) = match &step {
+            SignInStep::Open { again: false } => (IconName::LogIn, "Signing in to SoundCloud".to_string(), "Its window closes once you're signed in. Signed in and still open? Press Finish."),
+            SignInStep::Open { again: true } => (IconName::LogIn, "Not signed in yet".to_string(), "SoundCloud's window is open again. Sign in there, then press Finish."),
+            SignInStep::Finishing => (IconName::RefreshCw, "Finishing…".to_string(), "Connecting noxx to your SoundCloud account."),
+            SignInStep::Done(text) => (IconName::Check, text.clone(), "Your likes and playlists are on their way."),
+        };
+        let done = matches!(step, SignInStep::Done(_));
+        let mut buttons = div().flex().flex_none().items_center().gap(px(6.0));
+        if matches!(step, SignInStep::Open { .. }) {
+            buttons = buttons
+                .child(
+                    self.button("sign-show", None, Some("Show window".into()), Kind::OnRaised, 32.0, cx)
+                        .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.sign_in(false, cx)))),
+                )
+                .child(
+                    self.button("sign-finish", None, Some("Finish".into()), Kind::Accent, 32.0, cx)
+                        .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, _| s.finish_sign_in()))),
+                )
+                .child(
+                    self.button("sign-cancel", Some(IconName::X), None, Kind::OnRaised, 32.0, cx)
+                        .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.cancel_sign_in(cx)))),
+                );
+        }
+        let inside = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .size(px(36.0))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(c(ACCENT))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon(glyph, 18.0, c(ON_ACCENT))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(200.0))
+                    .child(div().text_size(tx(14.0)).font_weight(FontWeight::MEDIUM).text_color(c(TEXT)).child(title))
+                    .child(div().text_size(tx(12.5)).text_color(c(crate::theme::MUTE)).child(desc)),
+            )
+            .child(buttons)
+            .with_animation(("sign-step", change), motion::anim(motion::FADE_MS), |d, t| d.opacity(t));
+        let card = div()
+            .w(px(560.0))
+            .max_w_full()
+            .p(px(12.0))
+            .rounded(rx(24.0))
+            .bg(if done { blend(HIGHEST, ACCENT, 0.18) } else { c(HIGHEST) })
+            .shadow(pop_shadow())
+            .occlude()
+            .child(inside);
+        Some(if leaving {
+            card.with_animation(("sign-out", id), motion::anim(motion::FADE_MS), |d, t| d.relative().opacity(1.0 - t).top(px(14.0 * t))).into_any_element()
+        } else {
+            card.with_animation(("sign-in", id), motion::anim(motion::FADE_MS), move |d, t| d.relative().opacity(t).top(px(from * (1.0 - t)))).into_any_element()
+        })
+    }
+
+    pub(super) fn toasts_layer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         // Compact draws a tab bar (it records its bounds each frame): sit above it and
         // the mini player. Cleared here so a window grown out of compact forgets it.
         let compact = self.cells.get(super::mobile::NAV_CELL).is_some_and(|cell| {
@@ -984,7 +1112,7 @@ impl NoxxApp {
             cell.set(Bounds::default());
             on
         });
-        if self.toasts.is_empty() {
+        if self.toasts.is_empty() && self.sign_card.is_none() {
             return None;
         }
         // Now Playing has no mini player and its controls fill the bottom: toasts drop in
@@ -999,6 +1127,7 @@ impl NoxxApp {
         // Toasts slide in from the edge they sit at.
         let from = if top { -28.0 } else { 28.0 };
         let mut col = div().flex().flex_col().items_center().gap(px(8.0)).when(compact, |d| d.px(px(MODAL_MARGIN)));
+        col = col.children(self.sign_in_card(from, cx));
         for t in &self.toasts {
             let err = t.kind == ToastKind::Error;
             let body = div()

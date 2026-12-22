@@ -106,6 +106,9 @@ pub enum EngineEvent {
     Error(TrackId, String),
     /// The output device changed (unplugged → default, default switched, or `set_output_device`).
     DeviceChanged,
+    /// The output device went away while playing (headphones unplugged) and playback is paused
+    /// ([`Engine::set_pause_on_unplug`]).
+    Unplugged,
 }
 
 #[derive(Clone, Debug)]
@@ -147,6 +150,7 @@ enum Cmd {
     Dsp(Box<DspSettings>),
     Crossfade(f32),
     Device(Option<String>),
+    PauseOnUnplug(bool),
     DurationHint(TrackId, f64),
 }
 
@@ -298,6 +302,10 @@ impl Engine {
     pub fn set_output_device(&self, name: Option<String>) {
         self.send(Cmd::Device(name));
     }
+    /// Pause when the output device goes away instead of playing on through another one.
+    pub fn set_pause_on_unplug(&self, on: bool) {
+        self.send(Cmd::PauseOnUnplug(on));
+    }
     pub fn output_devices() -> Vec<String> {
         output::device_names()
     }
@@ -357,6 +365,7 @@ struct Control {
     output: Option<output::Output>,
     device_failed: Arc<AtomicBool>,
     device_pref: Option<String>,
+    pause_on_unplug: bool,
     last_device_check: Instant,
     next_uid: u64,
     pending: Option<Pending>,
@@ -394,6 +403,7 @@ impl Control {
             output: None,
             device_failed: Arc::new(AtomicBool::new(false)),
             device_pref: cfg.device,
+            pause_on_unplug: false,
             last_device_check: Instant::now(),
             next_uid: 1,
             pending: None,
@@ -462,9 +472,16 @@ impl Control {
         let tx = self.tx.clone();
         let sh = shared.clone();
         let spawned = std::thread::Builder::new().name(format!("noxx-decode-{uid}")).spawn(move || {
-            decode::run(input, start_at, stream_start, crx, sh, move |msg| {
-                let _ = tx.send(Msg::Dec { uid, msg });
-            })
+            let dead = tx.clone();
+            // A decoder that panics on a broken file must not leave the player buffering forever.
+            let run = std::panic::AssertUnwindSafe(|| {
+                decode::run(input, start_at, stream_start, crx, sh, move |msg| {
+                    let _ = tx.send(Msg::Dec { uid, msg });
+                })
+            });
+            if std::panic::catch_unwind(run).is_err() {
+                let _ = dead.send(Msg::Dec { uid, msg: DecMsg::Error("the file is damaged".into()) });
+            }
         });
         if let Err(e) = spawned {
             self.emit(EngineEvent::Error(id, format!("could not start the decoder: {e}")));
@@ -488,6 +505,25 @@ impl Control {
     fn cancel_pending_next(&mut self) {
         if let Some((uid, _)) = self.pending_next.take() {
             self.drop_voice(uid);
+        }
+    }
+
+    /// The last song ended before the next one was ready: go on with it now that it is there.
+    fn carry_on(&mut self) {
+        let mut r = self.renderer.lock();
+        if !r.ran_out {
+            return;
+        }
+        if let Some((uid, id)) = self.pending_next.take() {
+            r.ran_out = false;
+            r.play();
+            drop(r);
+            self.pending = Some(Pending { uid, id, autoplay: true, seek_after: None });
+            self.status.set_pos(0.0);
+            self.status.set_dur(self.hints.get(&id).copied());
+        } else if let Some(v) = r.next.take() {
+            r.replace_current(Some(v));
+            r.play();
         }
     }
 
@@ -634,6 +670,7 @@ impl Control {
                 self.device_pref = name;
                 self.reopen(true);
             }
+            Cmd::PauseOnUnplug(on) => self.pause_on_unplug = on,
             Cmd::DurationHint(id, d) => {
                 self.hints.insert(id, d);
                 let announce = {
@@ -772,6 +809,7 @@ impl Control {
     }
 
     fn tick(&mut self) {
+        self.carry_on();
         let (cur, wants_play, underrun) = {
             let mut r = self.renderer.lock();
             std::mem::swap(&mut r.events, &mut self.spare_events);
@@ -827,7 +865,7 @@ impl Control {
         // device loss / default device switch
         if self.device_failed.load(Ordering::Relaxed) {
             log::info!("audio device lost, reopening");
-            self.reopen(true);
+            self.switch_device();
         } else if self.last_device_check.elapsed() > Duration::from_secs(2) {
             self.last_device_check = Instant::now();
             match &self.output {
@@ -837,16 +875,57 @@ impl Control {
                         self.emit(EngineEvent::DeviceChanged);
                     }
                 }
-                Some(o) if self.device_pref.is_none() => {
-                    if let Some(def) = output::default_device_name() {
-                        if def != o.name {
-                            log::info!("default audio device changed to {def}");
-                            self.reopen(true);
-                        }
+                Some(o) => {
+                    let to = match &self.device_pref {
+                        // The chosen device is back (it was unplugged or off).
+                        Some(want) if *want != o.name => output::device_names().into_iter().find(|n| n == want),
+                        Some(_) => None,
+                        None => output::default_device_name().filter(|def| *def != o.name),
+                    };
+                    if let Some(to) = to {
+                        log::info!("audio output moves to {to}");
+                        self.switch_device();
                     }
                 }
-                _ => {}
             }
+        }
+    }
+
+    /// Open the output again after the device failed or another one took over. Playback holds
+    /// while the devices change, so unplugged headphones don't blast out of the speakers.
+    fn switch_device(&mut self) {
+        let old = self.output.as_ref().map(|o| o.name.clone());
+        let held = self.hold();
+        self.reopen(true);
+        let now = self.output.as_ref().map(|o| o.name.clone());
+        // Still listed: it was only set up anew, or the user picked another default device.
+        let gone = old != now && old.is_some_and(|old| !output::device_names().contains(&old));
+        self.release(held, gone);
+    }
+
+    /// Stops the sound for a device change; true when something was playing.
+    fn hold(&mut self) -> bool {
+        let mut r = self.renderer.lock();
+        let playing = r.current.is_some() && r.wants_play();
+        if playing {
+            r.halt();
+        }
+        playing || self.pending.as_ref().is_some_and(|p| p.autoplay)
+    }
+
+    /// After a device change: play on, or stay paused when the old device is `gone`.
+    fn release(&mut self, held: bool, gone: bool) {
+        if !held {
+            return;
+        }
+        if gone && self.pause_on_unplug {
+            if let Some(p) = self.pending.as_mut() {
+                p.autoplay = false;
+            }
+            self.renderer.lock().halt();
+            self.emit(EngineEvent::Unplugged);
+        } else {
+            self.renderer.lock().play();
         }
     }
 }
@@ -1063,6 +1142,129 @@ mod tests {
                 check(&mut rig, "load + seek", 6);
             }
         }
+    }
+
+    /// Let the current song play to its end.
+    fn play_out(rig: &mut Rig) {
+        let (mut l, mut r) = (vec![0.0; 480], vec![0.0; 480]);
+        for _ in 0..20_000 {
+            let done = {
+                let mut rr = rig.c.renderer.lock();
+                rr.render(&mut l, &mut r);
+                rr.current.is_none()
+            };
+            if done {
+                return;
+            }
+            rig.pump(0);
+        }
+        panic!("never ended");
+    }
+
+    /// The next song was still opening when the current one ended: the music stopped for good.
+    #[test]
+    fn late_preload_plays_after_the_end() {
+        // Preloaded in time, but still opening at the end; and handed over only after the end.
+        for handed_over_late in [false, true] {
+            let mut rig = Rig::new();
+            load(&mut rig, 1, 0.3);
+            rig.settle(false);
+            if !handed_over_late {
+                rig.c.command(Cmd::Preload { id: 2, input: wav(3.0, 44100) });
+            }
+            // Only rendering: the decoder's `Ready` for the next song waits in the channel.
+            let (mut l, mut r) = (vec![0.0; 480], vec![0.0; 480]);
+            for _ in 0..200 {
+                rig.c.renderer.lock().render(&mut l, &mut r);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(rig.c.renderer.lock().current.is_none(), "ended");
+            rig.c.tick();
+            if handed_over_late {
+                rig.cmd(Cmd::Preload { id: 2, input: wav(3.0, 44100) });
+            }
+            assert_eq!(rig.c.state, PlayState::Buffering);
+            rig.settle(false);
+            rig.render(0.2);
+            assert_eq!(rig.c.renderer.lock().current.as_ref().unwrap().id, 2);
+            assert_eq!(rig.c.state, PlayState::Playing);
+            let evs: Vec<_> = rig._ev.try_iter().collect();
+            let at = |e: &EngineEvent| evs.iter().position(|x| x == e).unwrap_or_else(|| panic!("{e:?} in {evs:?}"));
+            assert!(at(&EngineEvent::Ended(1)) < at(&EngineEvent::TrackStarted(2)));
+        }
+    }
+
+    #[test]
+    fn nothing_starts_by_itself_after_a_stop_or_pause() {
+        for c in [Cmd::Stop, Cmd::Pause] {
+            let mut rig = Rig::new();
+            load(&mut rig, 1, 0.2);
+            rig.settle(false);
+            play_out(&mut rig);
+            rig.cmd(c);
+            rig.cmd(Cmd::Preload { id: 2, input: wav(1.0, 44100) });
+            rig.pump(100);
+            assert!(rig.c.renderer.lock().current.is_none());
+            assert_ne!(rig.c.state, PlayState::Playing);
+        }
+    }
+
+    /// "Pause when headphones disconnect" did nothing.
+    #[test]
+    fn unplugging_pauses_only_when_asked_and_when_the_device_is_gone() {
+        for (setting, gone, paused) in [(true, true, true), (true, false, false), (false, true, false)] {
+            let mut rig = Rig::new();
+            rig.cmd(Cmd::PauseOnUnplug(setting));
+            load(&mut rig, 1, 5.0);
+            rig.settle(false);
+            rig.render(0.1);
+            let held = rig.c.hold();
+            assert!(held && !rig.c.renderer.lock().playing, "silent while the devices change");
+            rig.c.release(held, gone);
+            rig.c.tick();
+            assert_eq!(rig.c.state, if paused { PlayState::Paused } else { PlayState::Playing });
+            assert_eq!(rig._ev.try_iter().any(|e| e == EngineEvent::Unplugged), paused);
+            // Play goes on where it was.
+            rig.cmd(Cmd::Play);
+            rig.render(0.1);
+            assert_eq!(rig.c.state, PlayState::Playing);
+        }
+        // Paused by the user: a device change never starts it.
+        let mut rig = Rig::new();
+        load(&mut rig, 1, 5.0);
+        rig.settle(false);
+        rig.cmd(Cmd::Pause);
+        let held = rig.c.hold();
+        rig.c.release(held, false);
+        rig.c.tick();
+        assert_eq!(rig.c.state, PlayState::Paused);
+    }
+
+    /// A reader that panics stands in for a decoder bug on a broken file.
+    #[test]
+    fn a_panicking_decoder_is_an_error() {
+        struct Bad;
+        impl Read for Bad {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                panic!("boom")
+            }
+        }
+        impl Seek for Bad {
+            fn seek(&mut self, _: std::io::SeekFrom) -> std::io::Result<u64> {
+                Ok(0)
+            }
+        }
+        let mut rig = Rig::new();
+        let input = Input::Stream { reader: Box::new(Bad), len: None, ext_hint: Some("mp3".into()), seekable: true };
+        rig.cmd(Cmd::Load { id: 1, input, start_at: 0.0, stream_start: 0.0, autoplay: true });
+        for _ in 0..200 {
+            rig.pump(5);
+            if rig.c.state != PlayState::Buffering {
+                break;
+            }
+        }
+        assert_eq!(rig.c.state, PlayState::Stopped);
+        assert!(rig._ev.try_iter().any(|e| matches!(e, EngineEvent::Error(1, _))));
     }
 
     #[test]
