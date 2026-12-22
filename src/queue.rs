@@ -45,6 +45,11 @@ impl Refill {
         (!std::mem::replace(&mut self.busy, true)).then_some(self.list)
     }
 
+    /// The music goes on as soon as the fetch is back.
+    pub fn waiting(&self) -> bool {
+        self.busy && self.play
+    }
+
     /// The fetch for `list` is back: Some(play what it brought), None when it is stale.
     pub fn done(&mut self, list: u64) -> Option<bool> {
         if list != self.list {
@@ -548,8 +553,11 @@ mod tests {
         let mut r = Refill::default();
         // Early fetch, then the queue runs out before it is back: it must play.
         let l = r.ask(false).unwrap();
+        assert!(!r.waiting(), "a song still plays");
         assert_eq!(r.ask(true), None, "one fetch at a time");
+        assert!(r.waiting());
         assert_eq!(r.done(l), Some(true));
+        assert!(!r.waiting());
         // Another list was started meanwhile: its answer is dropped.
         let old = r.ask(true).unwrap();
         r.new_list();

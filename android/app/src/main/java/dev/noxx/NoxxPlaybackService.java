@@ -18,8 +18,8 @@ import androidx.core.app.ServiceCompat;
  * when the app is in the background or the phone is locked. It carries
  * {@link NoxxMedia}'s notification and receives the notification's buttons.
  *
- * <p>Started by {@link NoxxMedia} when playback starts; leaves the foreground on pause (the
- * notification stays and can be swiped away) and stops on stop or dismiss.
+ * <p>Started by {@link NoxxMedia} when playback starts; leaves the foreground after ten minutes
+ * of pause (the notification stays and can be swiped away) and stops on stop or dismiss.
  */
 public final class NoxxPlaybackService extends Service {
     private static final String TAG = "NoxxPlaybackService";
@@ -38,7 +38,7 @@ public final class NoxxPlaybackService extends Service {
         String action = intent != null ? intent.getAction() : null;
         if (action == null) {
             // startForegroundService: startForeground must follow, whatever the state is by
-            // now; serviceStarted then demotes or stops again if playback paused meanwhile.
+            // now; serviceStarted then stops again if playback stopped meanwhile.
             NoxxMedia.serviceStarted(this);
         } else {
             // A notification button (the service is already running).
@@ -49,7 +49,7 @@ public final class NoxxPlaybackService extends Service {
                 case ACTION_PREVIOUS: NoxxMedia.dispatch(NoxxMedia.ACT_PREVIOUS, 0); break;
                 case ACTION_LIKE: NoxxMedia.dispatch(NoxxMedia.ACT_LIKE, 0); break;
                 case ACTION_SHUFFLE: NoxxMedia.dispatch(NoxxMedia.ACT_SHUFFLE, 0); break;
-                case ACTION_DISMISS: if (!mForeground) finish(); break;
+                case ACTION_DISMISS: if (!NoxxMedia.isPlaying()) finish(); break;
                 default: break;
             }
         }
@@ -71,7 +71,7 @@ public final class NoxxPlaybackService extends Service {
         }
     }
 
-    /** Paused: out of the foreground, the notification stays. */
+    /** Paused for a while: out of the foreground, the notification stays. */
     void background(Notification n) {
         if (mForeground) {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH);
@@ -85,11 +85,13 @@ public final class NoxxPlaybackService extends Service {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
             mForeground = false;
         }
+        NoxxMedia.releaseLocks();
         NoxxMedia.serviceGone(this);
         stopSelf();
     }
 
-    private void notify(Notification n) {
+    /** Updates the notification; the service stays as it is. */
+    void notify(Notification n) {
         NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null) nm.notify(NoxxMedia.NOTIFICATION_ID, n);
     }

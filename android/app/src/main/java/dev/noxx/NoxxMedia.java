@@ -17,9 +17,11 @@ import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.support.v4.media.MediaMetadataCompat;
 import android.support.v4.media.session.MediaSessionCompat;
 import android.support.v4.media.session.PlaybackStateCompat;
@@ -73,6 +75,12 @@ public final class NoxxMedia {
     private static final int PAUSED = 1;
     private static final int PLAYING = 2;
 
+    /** Paused this long, the service leaves the foreground: a call or a short break must not
+     *  end with noxx killed, but Android may have it back after that. */
+    private static final long IDLE_MS = 10 * 60_000;
+    /** The locks end by themselves after this; noxx renews them every few seconds. */
+    private static final long WAKE_MS = 5 * 60_000;
+
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ExecutorService ART = Executors.newSingleThreadExecutor();
 
@@ -96,10 +104,21 @@ public final class NoxxMedia {
 
     private static AudioManager sAudio;
     private static AudioFocusRequest sFocus;
+    private static boolean sHasFocus;
+    /** Another app took the sound for a moment (a call): play on when it is done. */
     private static boolean sResumeOnGain;
     private static boolean sNoisyRegistered;
 
+    private static PowerManager.WakeLock sWake;
+    private static WifiManager.WifiLock sWifi;
+    /** Nothing plays, but noxx is fetching the next songs to play on. */
+    private static boolean sLoading;
+
     private static NoxxPlaybackService sService;
+    /** The pause is over {@link #IDLE_MS}: the service left the foreground. */
+    private static final Runnable IDLE = () -> {
+        if (sState != PLAYING && sService != null) sService.background(buildNotification(sService));
+    };
 
     private NoxxMedia() {}
 
@@ -138,18 +157,28 @@ public final class NoxxMedia {
             int was = sState;
             sState = state;
             sPositionMs = positionMs >= 0 ? positionMs : PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN;
-            if (state == PLAYING) {
-                if (was != PLAYING) {
-                    sResumeOnGain = false;
-                    requestFocus();
-                    registerNoisy(true);
-                    askNotifications();
+            if (state == PLAYING && was != PLAYING) {
+                sResumeOnGain = false;
+                if (!requestFocus()) {
+                    // A call is on (or another app keeps the sound to itself): not now.
+                    Log.i(TAG, "audio focus refused, staying paused");
+                    sState = PAUSED;
+                    dispatch(ACT_PAUSE, 0);
                 }
+            }
+            if (sState == PLAYING) {
+                registerNoisy(true);
+                if (was != PLAYING) askNotifications();
             } else {
                 registerNoisy(false);
                 // A pause we caused (call, other app) keeps the focus so the resume can come.
-                if (state == STOPPED || !sResumeOnGain) abandonFocus();
+                if (sState == STOPPED || !sResumeOnGain) abandonFocus();
             }
+            if (sState != was) {
+                MAIN.removeCallbacks(IDLE);
+                if (sState == PAUSED) MAIN.postDelayed(IDLE, IDLE_MS);
+            }
+            updateLocks();
             pushPlayback();
             refresh();
         });
@@ -163,6 +192,14 @@ public final class NoxxMedia {
             sShuffle = shuffle;
             pushPlayback();
             refresh();
+        });
+    }
+
+    /** The queue ran out and more songs are on their way: stay awake until they are here. */
+    public static void setLoading(boolean on) {
+        MAIN.post(() -> {
+            sLoading = on;
+            updateLocks();
         });
     }
 
@@ -203,8 +240,8 @@ public final class NoxxMedia {
         MediaSessionCompat s = new MediaSessionCompat(sApp, "noxx");
         s.setCallback(new MediaSessionCompat.Callback() {
             @Override public void onPlay() { dispatch(ACT_PLAY, 0); }
-            @Override public void onPause() { dispatch(ACT_PAUSE, 0); }
-            @Override public void onStop() { dispatch(ACT_PAUSE, 0); }
+            @Override public void onPause() { userPaused(); dispatch(ACT_PAUSE, 0); }
+            @Override public void onStop() { userPaused(); dispatch(ACT_PAUSE, 0); }
             @Override public void onSkipToNext() { dispatch(ACT_NEXT, 0); }
             @Override public void onSkipToPrevious() { dispatch(ACT_PREVIOUS, 0); }
             @Override public void onSeekTo(long pos) { dispatch(ACT_SEEK_TO, Math.max(0, pos)); }
@@ -227,6 +264,9 @@ public final class NoxxMedia {
     private static void teardown() {
         registerNoisy(false);
         abandonFocus();
+        MAIN.removeCallbacks(IDLE);
+        sLoading = false;
+        releaseLocks();
         stopService();
         if (sSession != null) {
             sSession.setActive(false);
@@ -299,9 +339,9 @@ public final class NoxxMedia {
             }
             return;
         }
-        // Paused: the notification stays (dismissible), the service leaves the foreground.
+        // Paused: the service stays in the foreground for a while (IDLE takes it out).
         if (sService != null) {
-            sService.background(buildNotification(sService));
+            sService.notify(buildNotification(sService));
         } else {
             NotificationManager nm = (NotificationManager) sApp.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm != null) nm.notify(NOTIFICATION_ID, buildNotification(sApp));
@@ -336,7 +376,6 @@ public final class NoxxMedia {
         Notification n = buildNotification(s);
         s.foreground(n);
         if (sState == STOPPED || sSession == null) stopService();
-        else if (sState != PLAYING) s.background(n);
     }
 
     /** A notification button reached the running service. */
@@ -345,7 +384,55 @@ public final class NoxxMedia {
     }
 
     static void serviceGone(NoxxPlaybackService s) {
-        if (sService == s) sService = null;
+        if (sService != s) return;
+        sService = null;
+        MAIN.removeCallbacks(IDLE);
+    }
+
+    static boolean isPlaying() {
+        return sState == PLAYING;
+    }
+
+    // ---- locks
+
+    /** Awake, with Wi-Fi at full power, only while music plays or the next songs load: with the
+     *  screen off Android would stop the network and the timers. */
+    private static void updateLocks() {
+        if (sApp == null || !(sState == PLAYING || sLoading)) {
+            releaseLocks();
+            return;
+        }
+        try {
+            if (sWake == null) {
+                PowerManager pm = (PowerManager) sApp.getSystemService(Context.POWER_SERVICE);
+                sWake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "noxx:playback");
+                sWake.setReferenceCounted(false);
+            }
+            sWake.acquire(WAKE_MS);
+            if (sWifi == null) sWifi = wifiLock();
+            if (sWifi != null && !sWifi.isHeld()) sWifi.acquire();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "staying awake: " + e);
+        }
+    }
+
+    static void releaseLocks() {
+        try {
+            if (sWake != null && sWake.isHeld()) sWake.release();
+        } catch (RuntimeException e) {
+            // Its time ran out in between.
+            Log.w(TAG, "wake lock: " + e);
+        }
+        if (sWifi != null && sWifi.isHeld()) sWifi.release();
+    }
+
+    @SuppressWarnings("deprecation") // its replacement, LOW_LATENCY, only works with the screen on
+    private static WifiManager.WifiLock wifiLock() {
+        WifiManager w = (WifiManager) sApp.getSystemService(Context.WIFI_SERVICE);
+        if (w == null) return null;
+        WifiManager.WifiLock lock = w.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "noxx:playback");
+        lock.setReferenceCounted(false);
+        return lock;
     }
 
     static Notification buildNotification(Context ctx) {
@@ -428,6 +515,7 @@ public final class NoxxMedia {
     private static final AudioManager.OnAudioFocusChangeListener FOCUS = change -> {
         switch (change) {
             case AudioManager.AUDIOFOCUS_GAIN:
+                sHasFocus = true;
                 if (sResumeOnGain) {
                     sResumeOnGain = false;
                     dispatch(ACT_PLAY, 0);
@@ -435,6 +523,7 @@ public final class NoxxMedia {
                 break;
             case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
                 // A call, a voice assistant, navigation that asked for exclusive focus.
+                sHasFocus = false;
                 if (sState == PLAYING) {
                     sResumeOnGain = true;
                     dispatch(ACT_PAUSE, 0);
@@ -442,6 +531,7 @@ public final class NoxxMedia {
                 break;
             case AudioManager.AUDIOFOCUS_LOSS:
                 // Another player took over for good.
+                sHasFocus = false;
                 sResumeOnGain = false;
                 if (sState == PLAYING) dispatch(ACT_PAUSE, 0);
                 break;
@@ -451,10 +541,11 @@ public final class NoxxMedia {
         }
     };
 
-    private static void requestFocus() {
-        if (sApp == null || Build.VERSION.SDK_INT < 26) return;
+    /** False when Android refuses, which it does during a call. */
+    private static boolean requestFocus() {
+        if (sHasFocus || sApp == null || Build.VERSION.SDK_INT < 26) return true;
         if (sAudio == null) sAudio = (AudioManager) sApp.getSystemService(Context.AUDIO_SERVICE);
-        if (sAudio == null) return;
+        if (sAudio == null) return true;
         if (sFocus == null) {
             sFocus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                     .setAudioAttributes(new AudioAttributes.Builder()
@@ -465,13 +556,21 @@ public final class NoxxMedia {
                     .setOnAudioFocusChangeListener(FOCUS, MAIN)
                     .build();
         }
-        sAudio.requestAudioFocus(sFocus);
+        sHasFocus = sAudio.requestAudioFocus(sFocus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        return sHasFocus;
+    }
+
+    /** Pause pressed (also during a call): the music stays paused afterwards. */
+    static void userPaused() {
+        if (sState == PLAYING) sResumeOnGain = false;
+        else abandonFocus();
     }
 
     private static void abandonFocus() {
         if (sAudio != null && sFocus != null && Build.VERSION.SDK_INT >= 26) {
             sAudio.abandonAudioFocusRequest(sFocus);
         }
+        sHasFocus = false;
         sResumeOnGain = false;
     }
 
@@ -479,6 +578,7 @@ public final class NoxxMedia {
     private static final BroadcastReceiver NOISY = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
             if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(i.getAction()) && sState == PLAYING) {
+                userPaused();
                 dispatch(ACT_PAUSE, 0);
             }
         }

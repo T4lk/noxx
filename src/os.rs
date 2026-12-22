@@ -158,6 +158,8 @@ struct Pushed {
     keep_awake: bool,
     /// Liked / shuffle last sent (the Android player's buttons).
     flags: Option<(bool, bool)>,
+    /// More songs are on their way to play on (for Android's wake lock).
+    next_loading: bool,
     /// Position sent with the last playback state, and when.
     position_ms: u64,
     position_at: Instant,
@@ -171,6 +173,7 @@ impl Default for Pushed {
             duration_ms: 0,
             keep_awake: false,
             flags: None,
+            next_loading: false,
             position_ms: 0,
             position_at: Instant::now(),
         }
@@ -236,6 +239,12 @@ fn sync(state: &Entity<AppState>, sys: &SystemHandle, last: &mut Pushed, cx: &Ap
         }
         last.key = key;
         last.duration_ms = p.duration_ms;
+    }
+    // Before the state: Android lets go of its wake lock when the music stops.
+    let next_loading = s.next_loading();
+    if next_loading != last.next_loading {
+        sys.set_media_loading(next_loading);
+        last.next_loading = next_loading;
     }
     if todo.playback {
         let position = Some(Duration::from_millis(now_ms));
