@@ -1114,6 +1114,10 @@ impl Backend for DemoBackend {
         }
         demo_spectrum(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f32())
     }
+
+    fn levels(&self) -> Vec<f32> {
+        self.spectrum().into_iter().take(48).collect()
+    }
 }
 
 /// The demo spectrum at time `t` (seconds): 64 bins in 0..1.

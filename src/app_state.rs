@@ -148,6 +148,10 @@ pub trait Backend: 'static {
     fn spectrum(&self) -> Vec<f32> {
         Vec::new()
     }
+    /// The mini player's visualizer levels (48, 0..1, bass to treble); empty when there is no engine.
+    fn levels(&self) -> Vec<f32> {
+        Vec::new()
+    }
 
     // ---- saved state, storage and tools (crate::prefs_bridge)
     /// Volume, shuffle, repeat, recent searches and the session of the last run.

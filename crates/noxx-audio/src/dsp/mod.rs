@@ -15,6 +15,7 @@
 //! is flat), like fx.js.
 
 pub mod analyser;
+pub mod bands;
 pub mod biquad;
 pub mod compressor;
 pub mod convolver;

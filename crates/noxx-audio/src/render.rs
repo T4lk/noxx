@@ -30,20 +30,43 @@ pub enum RtEvent {
     NeedNext(TrackId),
 }
 
-/// The last `FFT_SIZE` mono output samples for the visualizer.
+/// The last mono output samples for the visualizers.
 pub struct VizRing {
     pub buf: [f32; FFT_SIZE],
     pub pos: usize,
     pub seq: u64,
+    /// A longer stretch, for `dsp::bands`.
+    long: Box<[f32]>,
+    /// Samples written in all.
+    pub written: u64,
+    pub rate: u32,
 }
 
 impl Default for VizRing {
     fn default() -> Self {
-        VizRing { buf: [0.0; FFT_SIZE], pos: 0, seq: 0 }
+        VizRing { buf: [0.0; FFT_SIZE], pos: 0, seq: 0, long: vec![0.0; Self::LONG].into(), written: 0, rate: 48_000 }
     }
 }
 
 impl VizRing {
+    pub const LONG: usize = 16_384;
+
+    pub fn push(&mut self, s: f32) {
+        self.buf[self.pos] = s;
+        self.pos = (self.pos + 1) % FFT_SIZE;
+        self.long[self.written as usize % Self::LONG] = s;
+        self.written += 1;
+    }
+
+    /// The samples up to number `end` (oldest first) into `out`.
+    pub fn window_at(&self, end: u64, out: &mut [f32]) {
+        let n = out.len() as u64;
+        for (i, o) in out.iter_mut().enumerate() {
+            let at = end + i as u64;
+            *o = if at < n { 0.0 } else { self.long[(at - n) as usize % Self::LONG] };
+        }
+    }
+
     pub fn ordered(&self) -> [f32; FFT_SIZE] {
         std::array::from_fn(|i| self.buf[(self.pos + i) % FFT_SIZE])
     }
@@ -84,6 +107,7 @@ pub struct Renderer {
 
 impl Renderer {
     pub fn new(dev_rate: u32, viz: Arc<Mutex<VizRing>>) -> Self {
+        viz.lock().rate = dev_rate;
         Renderer {
             dev_rate,
             current: None,
@@ -386,9 +410,7 @@ impl Renderer {
     fn tap_viz(viz: &Mutex<VizRing>, l: &[f32], r: &[f32]) {
         if let Some(mut v) = viz.try_lock() {
             for i in 0..l.len() {
-                let p = v.pos;
-                v.buf[p] = 0.5 * (l[i] + r[i]);
-                v.pos = (p + 1) % FFT_SIZE;
+                v.push(0.5 * (l[i] + r[i]));
             }
             v.seq = v.seq.wrapping_add(1);
         }

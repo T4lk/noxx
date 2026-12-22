@@ -145,8 +145,6 @@ const EASE_UP: f32 = 0.55;
 const EASE_DOWN: f32 = 0.18;
 const IDLE: f32 = 0.06;
 const STALE: Duration = Duration::from_millis(400);
-/// The main window sent new levels every 33 ms (features/mini.js:47).
-const LEVELS_EVERY: Duration = Duration::from_millis(33);
 /// Visualizer bands (mini.html:153, features/mini.js:64).
 const BANDS: usize = 48;
 /// Art background before / without a cover (mini.html:36 `.art`, :38 `.wavy`: #2a2a2e).
@@ -1746,12 +1744,12 @@ impl MiniPlayer {
                 self.badge = (self.badge + dt * 1000.0 / motion::scaled(16_000) as f32).fract();
             }
         }
-        // Levels: new targets at the Tauri rate, eased every frame.
+        // Levels: new targets and a step toward them every frame.
         if viz != MiniViz::Off || shaped {
-            if playing && !loading && self.last_levels.is_none_or(|t| now - t >= LEVELS_EVERY) {
-                let spec = self.state.read(cx).backend().spectrum();
-                if spec.len() >= BANDS {
-                    bands(&spec, &mut self.target);
+            if playing && !loading {
+                let levels = self.state.read(cx).backend().levels();
+                if levels.len() == BANDS {
+                    self.target.copy_from_slice(&levels);
                     self.last_levels = Some(now);
                 }
             }
@@ -2245,10 +2243,11 @@ impl Render for MiniPlayer {
 
         // ---------------------------------------------- visualizer
         let lv = self.levels;
+        let flow = self.phase;
         let accent = c(ACCENT);
         let viz_el = |row: f32| -> Option<Div> {
             (viz != MiniViz::Off).then(|| {
-                let wave = canvas(|_, _, _| (), move |b, _, window, _| paint_viz(b, viz, &lv, frac, accent, window))
+                let wave = canvas(|_, _, _| (), move |b, _, window, _| paint_viz(b, viz, &lv, flow, frac, accent, window))
                     .flex_1()
                     .min_w_0()
                     .h(px(row - 2.0));
@@ -2563,27 +2562,6 @@ fn frame_due(elapsed: Duration, interval: Duration, vsync_gap: Duration) -> bool
     elapsed + half >= interval
 }
 
-/// The 48 bands from the engine's bins, spread over the whole useful spectrum (finer in the
-/// bass, wider up top, the loudest bin of each span), the highs lifted and every level
-/// gently compressed, so the visualizer moves across its full width instead of only at
-/// the bass end (a straight bin-per-band map left most of it flat).
-fn bands(spec: &[f32], out: &mut [f32; BANDS]) {
-    let n = spec.len();
-    if n == 0 {
-        out.fill(0.0);
-        return;
-    }
-    let top = (n as f32 * 0.9).max(1.0);
-    let edge = |t: f32| (t.powf(1.6) * top) as usize;
-    for (i, o) in out.iter_mut().enumerate() {
-        let t = i as f32 / BANDS as f32;
-        let a = edge(t).min(n - 1);
-        let b = edge((i + 1) as f32 / BANDS as f32).clamp(a + 1, n);
-        let v = spec[a..b].iter().copied().fold(0.0f32, f32::max).clamp(0.0, 1.0);
-        *o = (v * (1.0 + 1.6 * t)).clamp(0.0, 1.0).powf(0.7);
-    }
-}
-
 /// mini.html:175-180: every band eases toward its target (or the .06 idle line when stale),
 /// .55 of the way up / .18 down per 60 Hz frame; scaled for other frame lengths so the motion
 /// is the same at any rate. Returns whether any band is still visibly moving.
@@ -2701,18 +2679,46 @@ fn paint_ring(pts: &[(f32, f32)], frac: f32, spacing: f32, line: f32, accent: Hs
 
 // ------------------------------------------------------------------ visualizer
 
-/// The Wave style's polyline: 48 points spread over the full width, alternately above and
-/// below the middle by the band level (mini.html:190-193). Never clamped: the played /
-/// unplayed split is a clip ([`wave_clips`]).
-fn wave_points(x0: f32, y0: f32, w: f32, h: f32, levels: &[f32]) -> Vec<(f32, f32)> {
-    let n = levels.len();
-    levels
-        .iter()
-        .enumerate()
-        .map(|(i, l)| {
-            let x = x0 + i as f32 / (n.max(2) - 1) as f32 * w;
-            let a = l * (h / 2.0 - 1.0) * if i % 2 == 1 { -1.0 } else { 1.0 };
-            (x, y0 + h / 2.0 + a)
+/// The level at `t` (0..1 across the width), blended over its neighbours by `soft` bands.
+fn level_at(levels: &[f32], t: f32, soft: f32) -> f32 {
+    let at = t.clamp(0.0, 1.0) * (levels.len().max(1) - 1) as f32;
+    let (mut sum, mut weight) = (0.0, 0.0);
+    for (i, l) in levels.iter().enumerate() {
+        let k = 1.0 - (i as f32 - at).abs() / soft.max(1.0);
+        if k > 0.0 {
+            sum += l * k;
+            weight += k;
+        }
+    }
+    if weight > 0.0 { (sum / weight).clamp(0.0, 1.0) } else { 0.0 }
+}
+
+/// How many bars or dot columns of at least `pitch` px fit in `w`, the whole-pixel step
+/// between them and the space left on each side.
+fn columns(w: f32, pitch: f32) -> (usize, f32, f32) {
+    let n = ((w / pitch) as usize).clamp(1, BANDS);
+    let step = (w / n as f32).floor().max(1.0);
+    (n, step, ((w - step * n as f32) / 2.0).floor())
+}
+
+/// The loudest band under column `i` of `n`.
+fn column_level(levels: &[f32], i: usize, n: usize) -> f32 {
+    let (a, b) = (i * levels.len() / n, (i + 1) * levels.len() / n);
+    levels[a..b.max(a + 1)].iter().copied().fold(0.0, f32::max).clamp(0.0, 1.0)
+}
+
+/// The Wave style's line: a wave running along the width while music plays, as high at each
+/// place as the bands there are loud, and resting on the middle at both ends.
+fn wave_points(x0: f32, y0: f32, w: f32, h: f32, levels: &[f32], phase: f32) -> Vec<(f32, f32)> {
+    let n = (w / 2.0).ceil().max(2.0) as usize;
+    let turns = (w / 20.0).round().max(1.0);
+    (0..=n)
+        .map(|i| {
+            let t = i as f32 / n as f32;
+            let ends = (t.min(1.0 - t) * 12.0).min(1.0);
+            // `phase` starts over at a full turn: a whole multiple of it doesn't jump.
+            let a = level_at(levels, t, 2.5) * ends * (TAU * turns * t - 3.0 * WAVES * phase).sin();
+            (x0 + t * w, y0 + h / 2.0 + a * (h / 2.0 - 1.0))
         })
         .collect()
 }
@@ -2725,44 +2731,36 @@ fn wave_clips(x0: f32, w: f32, frac: f32) -> [(f32, f32, bool); 2] {
 }
 
 /// mini.html's visualizer styles (mini.html:181-213) over the eased levels.
-fn paint_viz(b: Bounds<Pixels>, style: MiniViz, levels: &[f32; BANDS], frac: f32, accent: Hsla, window: &mut Window) {
+fn paint_viz(b: Bounds<Pixels>, style: MiniViz, levels: &[f32; BANDS], phase: f32, frac: f32, accent: Hsla, window: &mut Window) {
     let (x0, y0) = (f32::from(b.origin.x), f32::from(b.origin.y));
     let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
     if w <= 0.0 || h <= 0.0 {
         return;
     }
-    let level = |i: usize| levels[i.min(BANDS - 1)].clamp(0.0, 1.0);
     let dim = c(crate::theme::TEXT).opacity(0.34);
     match style {
         MiniViz::Off => {}
         MiniViz::Bars => {
-            let bw = w / BANDS as f32;
-            for i in 0..BANDS {
-                let bh = (level(i) * h).max(2.0);
-                let color = if i as f32 / BANDS as f32 <= frac { accent } else { dim };
-                let r = Bounds {
-                    origin: point(px(x0 + i as f32 * bw + bw * 0.18), px(y0 + (h - bh) / 2.0)),
-                    size: size(px(bw * 0.64), px(bh)),
-                };
-                window.paint_quad(fill(r, color).corner_radii(px(1.5)));
+            let (n, step, side) = columns(w, 5.0);
+            let bw = (step * 0.6).round().max(2.0);
+            for i in 0..n {
+                let bh = (column_level(levels, i, n) * h).max(2.0);
+                let color = if i as f32 / n as f32 <= frac { accent } else { dim };
+                let r = Bounds { origin: point(px(x0 + side + i as f32 * step), px(y0 + (h - bh) / 2.0)), size: size(px(bw), px(bh)) };
+                window.paint_quad(fill(r, color).corner_radii(px(bw / 2.0)));
             }
         }
         MiniViz::Wave => {
-            let pts = wave_points(x0, y0, w, h, levels);
+            let pts = wave_points(x0, y0, w, h, levels, phase);
             for (from, to, lit) in wave_clips(x0, w, frac) {
                 if to - from <= 0.0 {
                     continue;
                 }
-                // A smooth curve through the band peaks (each point is a control point,
-                // the curve passes the midpoints between them), not a saw-tooth.
                 let mut p = stroke(1.8);
                 p.move_to(point(px(pts[0].0), px(pts[0].1)));
-                for w in pts.windows(2).skip(1) {
-                    let mid = ((w[0].0 + w[1].0) / 2.0, (w[0].1 + w[1].1) / 2.0);
-                    p.curve_to(point(px(mid.0), px(mid.1)), point(px(w[0].0), px(w[0].1)));
+                for q in &pts[1..] {
+                    p.line_to(point(px(q.0), px(q.1)));
                 }
-                let last = pts[pts.len() - 1];
-                p.line_to(point(px(last.0), px(last.1)));
                 let Ok(path) = p.build() else { continue };
                 // Generous vertically: the round joins may poke past the canvas like Tauri's
                 // `rect(from·W, 0, …, H)` clip would cut them; keep that exact rectangle.
@@ -2772,23 +2770,22 @@ fn paint_viz(b: Bounds<Pixels>, style: MiniViz, levels: &[f32; BANDS], frac: f32
         }
         MiniViz::Dots => {
             // Round 3 px dots on whole pixels (fractional rows shimmered as they lit).
-            let cols = (w / 5.0).floor().max(1.0) as usize;
+            let (cols, step, side) = columns(w, 5.0);
             let rows = 4usize;
             let rh = (h / rows as f32).floor().max(3.0);
             let top = y0 + ((h - rh * rows as f32) / 2.0).floor();
-            let left = x0 + ((w - cols as f32 * 5.0 + 2.0) / 2.0).floor();
-            for cidx in 0..cols {
-                let v = level(cidx * BANDS / cols);
-                let on = (v * rows as f32).round() as usize;
+            for col in 0..cols {
+                let v = column_level(levels, col, cols) * rows as f32;
+                let (color, full) = if col as f32 / cols as f32 <= frac { (accent, 1.0) } else { (hsla(0.0, 0.0, 1.0, 1.0), 0.55) };
                 for r in 0..rows {
-                    let color = if r < on {
-                        if cidx as f32 / cols as f32 <= frac { accent } else { hsla(0.0, 0.0, 1.0, 0.55) }
-                    } else {
-                        hsla(0.0, 0.0, 1.0, 0.12)
-                    };
+                    // The top dot fades with the level instead of blinking on and off.
+                    let on = (v - r as f32).clamp(0.0, 1.0);
                     let cy = top + (rows - 1 - r) as f32 * rh + ((rh - 3.0) / 2.0).floor();
-                    let q = Bounds { origin: point(px(left + cidx as f32 * 5.0), px(cy)), size: size(px(3.0), px(3.0)) };
-                    window.paint_quad(fill(q, color).corner_radii(px(1.5)));
+                    let q = Bounds { origin: point(px(x0 + side + col as f32 * step), px(cy)), size: size(px(3.0), px(3.0)) };
+                    window.paint_quad(fill(q, hsla(0.0, 0.0, 1.0, 0.12)).corner_radii(px(1.5)));
+                    if on > 0.02 {
+                        window.paint_quad(fill(q, color.opacity(on * full)).corner_radii(px(1.5)));
+                    }
                 }
             }
         }
@@ -2974,7 +2971,7 @@ mod tests {
         ART_BG, ART_STEP, BANDS, BIG_H, BOX_PX, CARD_GAP, CLUSTER_H, CLUSTER_W, COVER_MIN, Controls, GAP, GRIP, H, HOVER_BTN, IDLE,
         INFO_H, LABEL_PX, MAX_H, MAX_K, MAX_W, MIN_H, MIN_W, MiniCover, MiniPos, NEXT_H, PAD, PROG_H, Plan, ROW_H, SEEK_H, Shape,
         TALL_COVER_MIN, TALL_INFO_H, TALL_PROG_H, TALL_TRANSPORT_H, TALL_VIZ_H, TITLE_MIN, VIZ_H, VOLUME_STEP, W, WAVES, WAVY_PAD,
-        WAVY_PX, WAVY_R, WAVY_SHADOW_A, WAVY_SHADOW_Y, art_size, bands, clamp_size, cluster_at, cookie_cover, cookie_shadow,
+        WAVY_PX, WAVY_R, WAVY_SHADOW_A, WAVY_SHADOW_Y, art_size, clamp_size, column_level, columns, cluster_at, cookie_cover, cookie_shadow,
         cover_fit, cover_moved, dot_positions, ease_levels, fmt_time, frame_due, layout_for, one_line, outline, path_len, place, plan,
         raster_label, raster_wavy, resize_rect, strip_ctl, wave_clips, wave_points, wheel_volume,
         Moving, coast, corner_area, cover_for, frames_wanted, menu_at, music_shape, nearest_corner, raster_shape, turned,
@@ -3346,20 +3343,17 @@ mod tests {
     }
 
     #[test]
-    fn bands_cover_the_spectrum() {
-        let mut out = [0.0; BANDS];
-        // Silence stays at zero; a loud high bin reaches the last bands.
-        bands(&[0.0; 64], &mut out);
-        assert!(out.iter().all(|v| *v == 0.0));
-        let mut spec = [0.0f32; 64];
-        spec[56] = 0.5;
-        bands(&spec, &mut out);
-        assert!(out[BANDS - 1] > 0.5, "{}", out[BANDS - 1]);
-        // Quiet highs are lifted toward the bass's level; nothing exceeds 1.
-        let spec: Vec<f32> = (0..64).map(|i| if i < 8 { 0.8 } else { 0.15 }).collect();
-        bands(&spec, &mut out);
-        assert!(out[0] > 0.8 && out[BANDS - 1] > 0.3);
-        assert!(out.iter().all(|v| (0.0..=1.0).contains(v)));
+    fn columns_fill_the_width_and_miss_no_band() {
+        for w in [40.0, 130.0, 244.0, 245.5, 700.0] {
+            let (n, step, side) = columns(w, 5.0);
+            assert!(n >= 1 && side >= 0.0 && side + step * n as f32 <= w + 0.01, "{w}");
+            assert!(w - step * n as f32 <= n as f32, "{w}");
+            for b in 0..BANDS {
+                let mut lv = [0.0; BANDS];
+                lv[b] = 1.0;
+                assert!((0..n).any(|i| column_level(&lv, i, n) == 1.0), "band {b} at {w}");
+            }
+        }
     }
 
     #[test]
@@ -3379,16 +3373,20 @@ mod tests {
 
     #[test]
     fn wave_is_clipped_not_clamped() {
-        let lv = [0.5; BANDS];
-        let pts = wave_points(10.0, 0.0, 200.0, 18.0, &lv);
-        assert_eq!(pts.len(), BANDS);
-        // Evenly spread over the whole width, strictly increasing: no column at the split.
-        assert_eq!(pts[0].0, 10.0);
-        assert!((pts[BANDS - 1].0 - 210.0).abs() < 1e-3);
-        assert!(pts.windows(2).all(|w| w[1].0 > w[0].0));
-        // Alternating around the middle by level·(H/2 − 1).
-        assert!((pts[0].1 - (9.0 + 0.5 * 8.0)).abs() < 1e-4);
-        assert!((pts[1].1 - (9.0 - 0.5 * 8.0)).abs() < 1e-4);
+        let lv = [1.0; BANDS];
+        let pts = wave_points(10.0, 0.0, 200.0, 18.0, &lv, 0.3);
+        // Evenly over the whole width, inside the row, at rest on the middle at both ends.
+        assert_eq!(pts[0], (10.0, 9.0));
+        assert!((pts[pts.len() - 1].0 - 210.0).abs() < 1e-3 && (pts[pts.len() - 1].1 - 9.0).abs() < 1e-3);
+        assert!(pts.windows(2).all(|w| w[1].0 > w[0].0 && w[1].0 - w[0].0 <= 2.01));
+        assert!(pts.iter().all(|p| (1.0 - 1e-3..=17.0 + 1e-3).contains(&p.1)));
+        assert!(pts.iter().any(|p| p.1 < 2.0) && pts.iter().any(|p| p.1 > 16.0));
+        // It runs on without a jump where the phase starts over.
+        for (a, b) in pts.iter().zip(wave_points(10.0, 0.0, 200.0, 18.0, &lv, 0.3 + TAU)) {
+            assert!((a.1 - b.1).abs() < 0.01);
+        }
+        // Quiet: a straight line.
+        assert!(wave_points(0.0, 0.0, 200.0, 18.0, &[0.0; BANDS], 1.0).iter().all(|p| p.1 == 9.0));
         // Two clip rectangles that tile the width at the progress.
         let [(a0, a1, lit), (b0, b1, dim)] = wave_clips(10.0, 200.0, 0.25);
         assert!(lit && !dim);

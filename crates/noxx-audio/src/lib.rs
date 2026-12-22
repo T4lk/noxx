@@ -172,6 +172,8 @@ struct Status {
     state: AtomicU8,
     viz: Arc<Mutex<VizRing>>,
     spec: Mutex<SpecState>,
+    /// The mini player's levels and when they were last read.
+    meter: Mutex<(dsp::bands::BandMeter, Option<Instant>)>,
     device: Mutex<Option<String>>,
 }
 
@@ -212,6 +214,7 @@ impl Engine {
             state: AtomicU8::new(PlayState::Stopped.to_u8()),
             viz: viz.clone(),
             spec: Mutex::new(SpecState { an: Analyser::new(), seq: u64::MAX, last: vec![] }),
+            meter: Mutex::default(),
             device: Mutex::new(None),
         });
         let (ready_tx, ready_rx) = flume::bounded::<()>(1);
@@ -337,6 +340,20 @@ impl Engine {
             s.seq = seq;
         }
         s.last.clone()
+    }
+
+    /// The mini player's visualizer levels now (`dsp::bands`): call once per drawn frame.
+    pub fn levels(&self) -> [f32; dsp::bands::BANDS] {
+        let st = &self.inner.status;
+        let mut m = st.meter.lock();
+        let now = Instant::now();
+        let dt = m.1.replace(now).map_or(0.0, |t| (now - t).as_secs_f32()).min(0.25);
+        let rate = {
+            let ring = st.viz.lock();
+            m.0.take(&ring, dt);
+            ring.rate
+        };
+        m.0.levels(rate as f32, dt)
     }
 }
 
@@ -986,6 +1003,7 @@ mod tests {
                 state: AtomicU8::new(0),
                 viz: viz.clone(),
                 spec: Mutex::new(SpecState { an: Analyser::new(), seq: u64::MAX, last: vec![] }),
+            meter: Mutex::default(),
                 device: Mutex::new(None),
             });
             let c = Control::new(EngineConfig::default(), viz, status, ev_tx, tx);

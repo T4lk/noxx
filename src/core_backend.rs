@@ -753,6 +753,10 @@ impl Backend for CoreBackend {
     fn spectrum(&self) -> Vec<f32> {
         self.engine.as_ref().map(|e| e.spectrum()).unwrap_or_default()
     }
+
+    fn levels(&self) -> Vec<f32> {
+        self.engine.as_ref().map(|e| e.levels().to_vec()).unwrap_or_default()
+    }
 }
 
 #[cfg(test)]
