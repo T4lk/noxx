@@ -10,19 +10,24 @@
 //!   system-wide), or automatically while the main window is minimized / in the tray when
 //!   "Show when minimized" is on (and closed again when it comes back);
 //! - resizable from every edge and corner, [`MIN_W`]×[`MIN_H`] to [`MAX_W`]×[`MAX_H`]. The
-//!   layout follows the size ([`layout_for`]): a one-line strip when short, the cover beside
-//!   the controls, or the cover above them (with the full transport) when tall;
+//!   layout follows the size ([`plan`]): a one-line strip when short, the cover beside
+//!   the controls, or the cover above them (with the full transport) when tall, with the
+//!   next song under them where there is room;
 //! - its size and place are kept in `.window-state.json` under `mini` and come back on the
 //!   next open while that display is connected. The first time, and whenever the Position
 //!   setting changes, it goes to the top-left / top-centre / top-right of the main window's
 //!   display (16 px margin), keeping its size;
 //! - drag it anywhere to move it; double-click it (or the hover "Open noxx" button) to
-//!   bring noxx back and close it; Space plays/pauses, Esc closes.
+//!   bring noxx back and close it;
+//! - the wheel changes the volume; Space plays/pauses, Left/Right seek, Up/Down change the
+//!   volume, Esc closes (or cancels a scrub).
 //!
 //! Closing it never quits noxx (`main.rs` quits when the *main* window closes), and quitting
 //! closes it ([`close`] from `on_app_quit`).
 
+use super::expressive::{COOKIE_9, SOFT_BURST};
 use super::images::{self, Images};
+use super::shapes;
 use super::widgets::tip;
 use crate::app_state::{AppEvent, AppState};
 use crate::assets::INTER_FAMILY;
@@ -51,7 +56,7 @@ pub const MAX_H: f32 = 760.0;
 /// Below this height the strip layout; at least this tall (and not much wider than tall)
 /// the cover goes on top.
 const STRIP_BELOW: f32 = 124.0;
-const TALL_FROM: f32 = 260.0;
+const TALL_FROM: f32 = 276.0;
 /// Distance from the display's top edge and side.
 const MARGIN: f32 = 16.0;
 /// Thickness of the invisible resize grips along the edges.
@@ -64,8 +69,40 @@ const PAD: f32 = 10.0;
 const BOX_PX: f32 = 124.0;
 /// Largest cover scale (the worker rasterises the turning cover every frame).
 const MAX_K: f32 = 2.6;
-/// Tall layout: room under the cover for the title, visualizer, seek bar and transport.
-const TALL_CHROME: f32 = 206.0;
+/// Gap between the cover and the cards beside it, and between stacked cards.
+const GAP: f32 = 10.0;
+const CARD_GAP: f32 = 6.0;
+/// The narrowest a title may get before something else gives way.
+const TITLE_MIN: f32 = 70.0;
+/// Smallest turning cover box, beside the cards and above them.
+const COVER_MIN: f32 = 72.0;
+const TALL_COVER_MIN: f32 = 64.0;
+/// Card heights beside the cover: title, progress (+ visualizer), a row of its own for the
+/// transport (small / the playbar's), the next song.
+const INFO_H: f32 = 50.0;
+const SEEK_H: f32 = 22.0;
+const PROG_H: f32 = SEEK_H + 8.0;
+const VIZ_H: f32 = 18.0;
+const ROW_H: f32 = 42.0;
+const BIG_H: f32 = 54.0;
+const NEXT_H: f32 = 32.0;
+/// The same under the cover (tall layout).
+const TALL_INFO_H: f32 = 56.0;
+const TALL_SEEK_H: f32 = 24.0;
+const TALL_PROG_H: f32 = TALL_SEEK_H + 12.0;
+const TALL_VIZ_H: f32 = 22.0;
+const TALL_TRANSPORT_H: f32 = 58.0;
+/// The hover pill ("Open noxx", "Close"): two buttons of this size.
+const HOVER_BTN: f32 = 28.0;
+const CLUSTER_W: f32 = 2.0 * HOVER_BTN + 6.0;
+const CLUSTER_H: f32 = HOVER_BTN + 4.0;
+/// Volume per wheel notch / arrow key, seek per arrow key.
+const VOLUME_STEP: f32 = 5.0;
+const SEEK_STEP_MS: i64 = 5_000;
+/// How long the volume readout stays.
+const READOUT: Duration = Duration::from_millis(900);
+/// Repaint interval while only the progress moves (no cover or visualizer to animate).
+const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 /// Record: one turn every 9 s while playing (mini.html:34 `animation: spin 9s linear infinite`).
 const RECORD_TURN_S: f32 = 9.0;
 /// Wavy cover: the waves turn this fast while playing (rad/s, mini.html:120).
@@ -141,14 +178,127 @@ pub fn layout_for(w: f32, h: f32) -> Shape {
     }
 }
 
-/// Side of the cover box (logical px) at a window size: the plain cover of the strip, or
-/// the record / wavy cover with its ring.
-pub fn cover_box(shape: Shape, w: f32, h: f32) -> f32 {
+/// Where the transport goes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Controls {
+    /// Previous / play / next beside the title.
+    Inline,
+    /// The same, smaller, with the like button moved down to the seek bar (narrow and short).
+    Compact,
+    /// Previous / play / next in a card of their own (narrow).
+    Row,
+    /// Shuffle to repeat in a card of their own.
+    Big,
+}
+
+/// Everything about a layout that depends on the window size.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Plan {
+    pub shape: Shape,
+    /// Side of the cover box (logical px): the strip's plain cover, or the record / wavy
+    /// cover with its ring.
+    pub cover: f32,
+    pub controls: Controls,
+    /// The like button sits with the title / transport (not at the seek bar).
+    pub like: bool,
+    /// Elapsed and total time beside the seek bar.
+    pub times: bool,
+    /// The next song has a card.
+    pub next: bool,
+}
+
+/// The layout for a `w`×`h` window, with or without a visualizer and a next song.
+pub fn plan(w: f32, h: f32, viz: bool, has_next: bool) -> Plan {
+    let shape = layout_for(w, h);
     match shape {
-        Shape::Strip => (h - 2.0 * PAD).max(24.0),
-        Shape::Card => (h - 2.0 * PAD).min(w * 0.42).clamp(BOX_PX * 0.75, BOX_PX * MAX_K),
-        Shape::Tall => (w - 48.0).min(h - TALL_CHROME).clamp(BOX_PX * 0.75, BOX_PX * MAX_K),
+        Shape::Strip => {
+            // The cover gives way first, so the title keeps [`TITLE_MIN`].
+            let ctl = strip_ctl(h);
+            let controls_w = 3.0 * ctl + 8.0;
+            let room = |like: bool| w - 48.0 - TITLE_MIN - controls_w - if like { ctl + 2.0 } else { 0.0 };
+            let side = h - 12.0;
+            let like = room(true) >= side;
+            Plan { shape, cover: side.min(room(like)), controls: Controls::Inline, like, times: false, next: false }
+        }
+        Shape::Card => {
+            let wide = (h - 2.0 * PAD).min(w * 0.42).clamp(BOX_PX * 0.75, BOX_PX * MAX_K);
+            let column = |cover: f32| w - 2.0 * PAD - GAP - cover;
+            let shrunk = |want: f32| wide.min(w - 2.0 * PAD - GAP - want).max(COVER_MIN);
+            let (controls, cover) = if h >= 196.0 && column(wide) >= 220.0 {
+                (Controls::Big, wide)
+            } else if column(wide) >= 242.0 {
+                (Controls::Inline, wide)
+            } else if h >= 172.0 {
+                (Controls::Row, shrunk(180.0))
+            } else {
+                (Controls::Compact, shrunk(190.0))
+            };
+            let like = controls != Controls::Compact;
+            // Two 34 px labels, their gaps and padding, and at least 60 px of seek bar.
+            let times = column(cover) >= 168.0 + if like { 0.0 } else { 38.0 };
+            let row = match controls {
+                Controls::Row => CARD_GAP + ROW_H,
+                Controls::Big => CARD_GAP + BIG_H,
+                _ => 0.0,
+            };
+            let stack = INFO_H + CARD_GAP + PROG_H + if viz { VIZ_H } else { 0.0 } + row;
+            let next = has_next && stack + CARD_GAP + NEXT_H <= h - 2.0 * PAD;
+            Plan { shape, cover, controls, like, times, next }
+        }
+        Shape::Tall => {
+            let chrome = 2.0 * PAD + TALL_INFO_H + TALL_PROG_H + if viz { TALL_VIZ_H } else { 0.0 } + TALL_TRANSPORT_H + 3.0 * CARD_GAP;
+            let room = h - chrome;
+            // Only once the cover keeps a good size beside it.
+            let next = has_next && room - CARD_GAP - NEXT_H >= (w - 48.0).min(200.0);
+            let room = room - if next { CARD_GAP + NEXT_H } else { 0.0 };
+            let cover = (w - 48.0).min(room).clamp(TALL_COVER_MIN, BOX_PX * MAX_K);
+            Plan { shape, cover, controls: Controls::Big, like: true, times: true, next }
+        }
     }
+}
+
+/// The strip's button size.
+fn strip_ctl(h: f32) -> f32 {
+    (h * 0.4).clamp(28.0, 34.0)
+}
+
+/// Where the hover pill floats, `(x, y)`: over the cover (strip, card) or in the top-right
+/// corner (tall). It never takes room from the layout, so nothing moves under the pointer.
+pub fn cluster_at(p: &Plan, w: f32, h: f32) -> (f32, f32) {
+    match p.shape {
+        Shape::Strip => (8.0 + (p.cover - CLUSTER_W) / 2.0, (h - CLUSTER_H) / 2.0),
+        Shape::Card => (PAD, PAD),
+        Shape::Tall => (w - PAD - CLUSTER_W, PAD),
+    }
+}
+
+/// The volume change for one wheel event: [`VOLUME_STEP`] per notch, up = louder.
+/// `per_notch` = how many "lines" the platform reports for a notch.
+pub fn wheel_volume(delta: ScrollDelta, per_notch: Option<f32>) -> f32 {
+    let pick = |x: f32, y: f32| if x.abs() > y.abs() { x } else { y };
+    match delta {
+        ScrollDelta::Lines(l) => {
+            let v = pick(l.x, l.y);
+            match per_notch.filter(|p| *p > 0.0) {
+                Some(p) => v / p * VOLUME_STEP,
+                None if v == 0.0 => 0.0,
+                None => v.signum() * VOLUME_STEP,
+            }
+        }
+        // Trackpads: about 20 px a notch.
+        ScrollDelta::Pixels(p) => pick(f32::from(p.x), f32::from(p.y)) / 20.0 * VOLUME_STEP,
+    }
+}
+
+/// Whether the cover turned far enough from angle `from` to `to` to be worth drawing again:
+/// its edge moved by about a third of a device pixel (the wavy cover turns very slowly).
+fn cover_moved(mode: MiniCover, from: f32, to: f32, dev: f32) -> bool {
+    let r = match mode {
+        MiniCover::Record => LABEL_PX / 2.0,
+        MiniCover::Wavy => WAVY_R,
+    };
+    let d = (to - from).rem_euclid(TAU);
+    d.min(TAU - d) * r * dev >= 0.35
 }
 
 /// Device-pixel size the cover art is fitted at for a sprite needing `need` pixels.
@@ -494,8 +644,23 @@ pub struct MiniPlayer {
     resize_to: Option<(i32, i32, i32, i32)>,
     resize_job: bool,
     /// Current layout, and a counter bumped when it changes (its content fades in).
-    shape: Shape,
+    plan: Plan,
     shape_gen: u64,
+    /// The song on screen, and counters that replay the fades: a new song, play/pause, a
+    /// like, the line under the title changing to a readout and back.
+    track: Option<SharedString>,
+    track_gen: u64,
+    playing: bool,
+    play_gen: u64,
+    liked: bool,
+    like_gen: u64,
+    readout: u8,
+    readout_gen: u64,
+    /// The volume readout is showing, until its timer ends.
+    volume_shown: bool,
+    volume_timer: Task<()>,
+    /// Turn of the play badge (0..1), advanced while playing.
+    badge: f32,
     /// Cover scale (cover box / 124 px) and display scale of the last render.
     k: f32,
     sf: f32,
@@ -553,8 +718,13 @@ impl MiniPlayer {
             }
         });
         let vs = window.viewport_size();
-        let shape = layout_for(f32::from(vs.width), f32::from(vs.height));
+        let plan = plan(f32::from(vs.width), f32::from(vs.height), true, false);
         let now = Instant::now();
+        let (track, playing, liked) = {
+            let s = state.read(cx);
+            let t = s.player.current.as_ref();
+            (t.map(|t| SharedString::from(t.key.clone())), s.player.playing, t.is_some_and(|t| s.is_liked(&t.key)))
+        };
         Self {
             state,
             focus,
@@ -576,8 +746,19 @@ impl MiniPlayer {
             resize: None,
             resize_to: None,
             resize_job: false,
-            shape,
+            plan,
             shape_gen: 0,
+            track,
+            track_gen: 0,
+            playing,
+            play_gen: 0,
+            liked,
+            like_gen: 0,
+            readout: 0,
+            readout_gen: 0,
+            volume_shown: false,
+            volume_timer: Task::ready(()),
+            badge: 0.0,
             k: 1.0,
             sf: window.scale_factor().max(0.5),
             spin: 0.0,
@@ -607,6 +788,16 @@ impl MiniPlayer {
             self.hover_win = on;
             self.hover_win_gen += 1;
             self.hover_win_at = Instant::now();
+            if !on {
+                // No element gets a "left" event when the pointer leaves the window.
+                self.hover = None;
+                if std::mem::take(&mut self.hover_disc) {
+                    self.hint_gen += 1;
+                }
+                if std::mem::take(&mut self.hover_bar) && self.seek_drag.is_none() {
+                    self.bar_gen += 1;
+                }
+            }
             cx.notify();
         } else if !on && self.hover_win_gen > 0 && self.hover_win_at.elapsed() < Duration::from_millis(300) {
             cx.notify();
@@ -691,73 +882,104 @@ impl MiniPlayer {
     }
 
     /// Play/pause: the playbar's accent shape badge (a nine-lobed cookie breathing into a
-    /// soft burst), lighter on hover, deeper while pressed.
-    fn play_btn(&mut self, key: &str, size: f32, cx: &mut Context<Self>) -> AnyElement {
-        let playing = self.state.read(cx).player.playing;
-        let k = SharedString::from(key.to_string());
-        let fillc = if self.pressed.as_ref() == Some(&k) {
+    /// soft burst), lighter on hover, deeper while pressed. It turns with the frame loop (not
+    /// an endless animation of its own), so a paused mini player draws nothing.
+    fn play_btn(&mut self, size: f32, cx: &mut Context<Self>) -> AnyElement {
+        const KEY: &str = "mini-play";
+        let playing = self.playing;
+        let fillc = if self.pressed.as_deref() == Some(KEY) {
             c(ACCENT_PRESS)
-        } else if self.hover.as_ref() == Some(&k) {
+        } else if self.hover.as_deref() == Some(KEY) {
             c(ACCENT_HOVER)
         } else {
             c(ACCENT)
         };
         let glyph = if playing { IconName::Pause } else { IconName::Play };
-        let badge = super::expressive::shape_badge(
-            SharedString::from(format!("{key}-shape")),
-            super::expressive::COOKIE_9,
-            super::expressive::SOFT_BURST,
-            size / crate::theme::scale().max(0.1),
-            fillc,
-            glyph,
-            c(ON_ACCENT),
-            size * 0.4 / crate::theme::scale().max(0.1),
-        );
+        let at = if motion::shapes_move() { self.badge } else { 0.0 };
+        let shape = canvas(
+            |_, _, _| (),
+            move |b, _, window, _| {
+                let r = f32::from(b.size.width) / 2.0;
+                let e = shapes::ease(0.5 - 0.5 * (at * TAU * 2.0).cos());
+                let (a, z) = (&shapes::PROFILES[COOKIE_9], &shapes::PROFILES[SOFT_BURST]);
+                let pts = shapes::outline(a, z, e, f32::from(b.origin.x) + r, f32::from(b.origin.y) + r, r, at * TAU, 120);
+                let mut p = PathBuilder::fill();
+                for (i, (x, y)) in pts.iter().enumerate() {
+                    if i == 0 {
+                        p.move_to(point(px(*x), px(*y)));
+                    } else {
+                        p.line_to(point(px(*x), px(*y)));
+                    }
+                }
+                p.close();
+                if let Ok(path) = p.build() {
+                    window.paint_path(path, fillc);
+                }
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        let icon = svg().path(glyph.path()).size(px(size * 0.4)).flex_none().text_color(c(ON_ACCENT));
+        let icon = fade_in(div().child(icon), "mini-play-glyph", self.play_gen);
         let clear = c(ACCENT).opacity(0.0);
-        self.surface(key, clear, clear, clear, size / 2.0, cx)
+        self.surface(KEY, clear, clear, clear, size / 2.0, cx)
             .size(px(size))
+            .flex()
+            .items_center()
+            .justify_center()
             .cursor_pointer()
-            .tooltip(tip(if playing { "Pause" } else { "Play" }))
-            .child(badge)
+            .tooltip(tip(if playing { "Pause (Space)" } else { "Play (Space)" }))
+            .child(shape)
+            .child(icon)
             .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.toggle_play(cx))))
             .into_any_element()
     }
 
     fn like_btn(&mut self, size: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let s = self.state.read(cx);
-        let liked = s.player.current.as_ref().map(|t| s.is_liked(&t.key))?;
-        let glyph = if liked { SharedString::from(crate::assets::HEART_FILL) } else { IconName::Heart.path() };
+        self.track.as_ref()?;
+        let (liked, gen_) = (self.liked, self.like_gen);
+        let filled = || {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(svg().path(crate::assets::HEART_FILL).size(px((size * 0.47).round())).text_color(c(ACCENT)))
+        };
         let el = self
-            .btn("mini-like", glyph, size, false, cx)
-            .when(liked, |d| {
-                // The filled heart in the accent, like the playbar's.
-                d.child(
-                    div()
-                        .absolute()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(svg().path(crate::assets::HEART_FILL).size(px((size * 0.47).round())).text_color(c(ACCENT))),
-                )
+            .icon_btn("mini-like", IconName::Heart, size, cx)
+            // The filled heart in the accent, like the playbar's, fading in and out.
+            .when(liked && gen_ == 0, |d| d.child(filled()))
+            .when(gen_ > 0, |d| {
+                d.child(filled().with_animation(("mini-liked", gen_), motion::anim(motion::COLOR_MS), move |d, t| d.opacity(if liked { t } else { 1.0 - t })))
             })
             .tooltip(tip(if liked { "Remove from likes" } else { "Add to likes" }))
             .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.like_current(cx))));
         Some(el.into_any_element())
     }
 
-    fn prev_btn(&mut self, size: f32, cx: &mut Context<Self>) -> AnyElement {
-        self.icon_btn("mini-prev", IconName::SkipBack, size, cx)
-            .tooltip(tip("Previous"))
-            .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.prev(cx))))
+    /// Previous / next: dimmed with nothing to skip.
+    fn skip_btn(&mut self, next: bool, size: f32, cx: &mut Context<Self>) -> AnyElement {
+        let (key, glyph, label) = if next { ("mini-next", IconName::SkipForward, "Next") } else { ("mini-prev", IconName::SkipBack, "Previous") };
+        let has = self.track.is_some();
+        self.icon_btn(key, glyph, size, cx)
+            .when(!has, |d| d.opacity(0.4))
+            .tooltip(tip(label))
+            .on_click(cx.listener(move |this, _, _, cx| this.state.update(cx, |s, cx| if next { s.next(cx) } else { s.prev(cx) })))
             .into_any_element()
     }
 
-    fn next_btn(&mut self, size: f32, cx: &mut Context<Self>) -> AnyElement {
-        self.icon_btn("mini-next", IconName::SkipForward, size, cx)
-            .tooltip(tip("Next"))
-            .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.next(cx))))
-            .into_any_element()
+    /// Previous, play, next.
+    fn skips(&mut self, size: f32, cx: &mut Context<Self>) -> Div {
+        let prev = self.skip_btn(false, size, cx);
+        let play = self.play_btn(size + 4.0, cx);
+        let next = self.skip_btn(true, size, cx);
+        div().flex().flex_none().items_center().gap(px(1.0)).child(prev).child(play).child(next)
     }
 
     /// Shuffle, previous, play, next, repeat (the playbar's transport).
@@ -780,9 +1002,9 @@ impl MiniPlayer {
             )
             .tooltip(tip("Repeat"))
             .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.cycle_repeat(cx))));
-        let prev = self.prev_btn(size, cx);
-        let play = self.play_btn("mini-play", play, cx);
-        let next = self.next_btn(size, cx);
+        let prev = self.skip_btn(false, size, cx);
+        let play = self.play_btn(play, cx);
+        let next = self.skip_btn(true, size, cx);
         div()
             .flex()
             .items_center()
@@ -796,27 +1018,31 @@ impl MiniPlayer {
             .into_any_element()
     }
 
-    /// "Open noxx" and "Close", shown while the pointer is over the window (fading in and
-    /// out). `float` gives them a fill so they read over the cover.
-    fn hover_cluster(&mut self, size: f32, float: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// "Open noxx" and "Close" in a floating pill, shown while the pointer is over the
+    /// window (fading in and out).
+    fn hover_cluster(&mut self, at: (f32, f32), cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.hover_buttons() {
             return None;
         }
         let open = self
-            .icon_btn("mini-open", IconName::ExternalLink, size, cx)
+            .icon_btn("mini-open", IconName::ExternalLink, HOVER_BTN, cx)
             .tooltip(tip("Open noxx"))
             .on_click(|_, _, cx| cx.defer(focus_main));
         let close_b = self
-            .icon_btn("mini-close", IconName::X, size, cx)
-            .tooltip(tip("Close mini player"))
+            .icon_btn("mini-close", IconName::X, HOVER_BTN, cx)
+            .tooltip(tip("Close mini player (Esc)"))
             .on_click(|_, _, cx| cx.defer(close));
         let on = self.hover_win;
         let row = div()
+            .absolute()
+            .left(px(at.0))
+            .top(px(at.1))
             .flex()
-            .flex_none()
             .items_center()
             .gap(px(2.0))
-            .when(float, |d| d.p(px(3.0)).rounded(rad(size / 2.0 + 3.0)).bg(solid(RAISED).opacity(CARD_A)))
+            .p(px(2.0))
+            .rounded(rad(CLUSTER_H / 2.0))
+            .bg(solid(RAISED))
             .child(open)
             .child(close_b);
         Some(
@@ -825,6 +1051,78 @@ impl MiniPlayer {
             })
             .into_any_element(),
         )
+    }
+
+    /// The next song, to play now with a click.
+    fn next_card(&mut self, title: String, cx: &mut Context<Self>) -> AnyElement {
+        let bg = solid(RAISED).opacity(CARD_A);
+        let line = div()
+            .relative()
+            .min_w_0()
+            .flex_1()
+            .truncate()
+            .text_size(px(11.5))
+            .text_color(c(DIM))
+            .child(title);
+        let row = div()
+            .size_full()
+            .px(px(12.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(svg().path(IconName::ListMusic.path()).size(px(14.0)).flex_none().text_color(c(MUTE)))
+            .child(line);
+        self.surface("mini-next-up", bg, solid(HOVER), solid(HIGHEST), CARD_RADIUS, cx)
+            .w_full()
+            .h(px(NEXT_H))
+            .cursor_pointer()
+            .tooltip(tip("Play next song now"))
+            .child(fade_in(row.absolute().top_0().left_0(), "mini-next-song", self.track_gen))
+            .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.play_upcoming(0, cx))))
+            .into_any_element()
+    }
+
+    /// Title over artist (or the readout), truncated, the full text on hover.
+    fn meta(&self, title: &str, sub: &str, size: f32, center: bool) -> AnyElement {
+        let line = |d: Div| if center { d.flex().justify_center() } else { d };
+        let full = SharedString::from(format!("{title}\n{sub}"));
+        let title = div()
+            .min_w_0()
+            .truncate()
+            .text_size(px(size))
+            .line_height(px(size * 1.3))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(c(TEXT))
+            .child(one_line(title));
+        let sub = div().min_w_0().truncate().text_size(px(size * 0.84)).line_height(px(size * 1.1)).text_color(c(DIM)).child(one_line(sub));
+        let body = div()
+            .id("mini-meta")
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .tooltip(tip(full))
+            .child(line(div().max_w_full()).child(title))
+            .child(fade_in(line(div().max_w_full()).child(sub), "mini-sub", self.readout_gen));
+        div().min_w_0().flex_1().child(fade_in(div().w_full().child(body), "mini-title", self.track_gen)).into_any_element()
+    }
+
+    // ---------------------------------------------- volume
+
+    fn change_volume(&mut self, by: f32, cx: &mut Context<Self>) {
+        if by == 0.0 {
+            return;
+        }
+        self.state.update(cx, |s, cx| s.set_volume(s.player.volume + by, cx));
+        self.volume_shown = true;
+        self.volume_timer = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(READOUT).await;
+            let _ = this.update(cx, |this, cx| {
+                this.volume_shown = false;
+                cx.notify();
+            });
+        });
+        cx.notify();
     }
 
     // ---------------------------------------------- seek bar
@@ -845,9 +1143,10 @@ impl MiniPlayer {
     /// then the rest of the track; the track thickens and the knob grows while hovered or
     /// dragged. `h` is the hit area's height, `line` the track thickness at rest.
     fn seek_bar(&mut self, h: f32, line: f32, frac: f32, cx: &mut Context<Self>) -> AnyElement {
-        let (knob, dots, has) = {
+        let has = self.dur_ms(cx) > 0;
+        let (knob, dots) = {
             let s = self.state.read(cx);
-            (s.prefs.progress_knob, s.prefs.progress_bg, s.player.current.is_some())
+            (s.prefs.progress_knob, s.prefs.progress_bg)
         };
         let shown = self.seek_drag.unwrap_or(frac).clamp(0.0, 1.0);
         let grow = self.hover_bar || self.seek_drag.is_some();
@@ -916,7 +1215,7 @@ impl MiniPlayer {
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    if this.state.read(cx).player.current.is_none() {
+                    if this.dur_ms(cx) == 0 {
                         return;
                     }
                     if let Some(f) = this.seek_frac_at(ev.position.x) {
@@ -1020,15 +1319,19 @@ impl MiniPlayer {
 
     // ---------------------------------------------- frame loop
 
-    /// Something moves: the record / waves / ring / time while playing, or the levels still
-    /// falling to the idle line after a pause. Nothing at all while the window is hidden.
+    /// Something drawn moves: the record / waves / badge while playing (not with reduced
+    /// motion), or the visualizer, also while it falls to the idle line after a pause.
+    /// Nothing while the window is hidden, and nothing in the strip, which only has the
+    /// seek bar (repainted a few times a second instead).
     fn wants_frames(&self, window: &Window, cx: &App) -> bool {
-        let visible = match sysw::hwnd_of(window) {
-            Some(h) => sysw::is_visible(h) && !sysw::is_minimized(h),
-            None => window.is_visible(),
-        };
+        if self.plan.shape == Shape::Strip || !shown_on_screen(window) {
+            return false;
+        }
         let s = self.state.read(cx);
-        visible && (s.player.playing || (s.prefs.mini_viz != MiniViz::Off && self.levels_moving))
+        let p = &s.prefs;
+        let turns = s.player.playing && !(p.reduce_motion || p.perf_mode);
+        let viz = p.mini_viz != MiniViz::Off && (s.player.playing || self.levels_moving);
+        turns || viz
     }
 
     /// Starts the frame loop if something moves (Tauri drew on every `requestAnimationFrame`,
@@ -1072,13 +1375,16 @@ impl MiniPlayer {
         }
         self.last_frame = now;
         let dt = elapsed.as_secs_f32().min(0.25);
-        let (playing, loading, viz) = {
+        let (playing, loading, viz, still) = {
             let s = self.state.read(cx);
-            (s.player.playing, s.player.loading, s.prefs.mini_viz)
+            (s.player.playing, s.player.loading, s.prefs.mini_viz, s.prefs.reduce_motion || s.prefs.perf_mode)
         };
-        if playing {
+        if playing && !still {
             self.spin = (self.spin + dt * TAU / RECORD_TURN_S) % TAU;
             self.phase = (self.phase + dt * WAVE_SPEED) % TAU;
+            if motion::shapes_move() {
+                self.badge = (self.badge + dt * 1000.0 / motion::scaled(16_000) as f32).fract();
+            }
         }
         // Levels: new targets at the Tauri rate, eased every frame.
         if viz != MiniViz::Off {
@@ -1098,13 +1404,17 @@ impl MiniPlayer {
                 self.covers.old.push(old.img);
             }
         }
-        if playing && self.shape != Shape::Strip {
+        if playing && !still {
             let ahead = interval.as_secs_f32();
-            let at = match self.state.read(cx).prefs.mini_cover {
+            let mode = self.state.read(cx).prefs.mini_cover;
+            let at = match mode {
                 MiniCover::Record => (self.spin + ahead * TAU / RECORD_TURN_S) % TAU,
                 MiniCover::Wavy => (self.phase + ahead * WAVE_SPEED) % TAU,
             };
-            self.render_cover(at, cx);
+            let dev = self.k * self.sf;
+            if self.covers.shown.as_ref().is_none_or(|s| cover_moved(mode, s.at, at, dev)) {
+                self.render_cover(at, cx);
+            }
         }
         cx.notify();
         true
@@ -1220,8 +1530,9 @@ impl MiniPlayer {
 
     /// The turning record or wavy cover with its progress ring, `bx` across; a click plays
     /// or pauses, hovering shows the hint.
-    fn turning_cover(&mut self, bx: f32, mode: MiniCover, frac: f32, playing: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn turning_cover(&mut self, bx: f32, mode: MiniCover, frac: f32, has_art: bool, cx: &mut Context<Self>) -> AnyElement {
         let k = self.k;
+        let playing = self.playing;
         let accent = c(ACCENT);
         let faint = c(TEXT).opacity(0.22);
         let sprite = self
@@ -1308,7 +1619,16 @@ impl MiniPlayer {
             }
             // The art cut to the turning cookie with its shape-following shadow, both baked
             // into the sprite (mini.html:38, :117-124), overflowing the box by the shadow.
-            MiniCover::Wavy => div().relative().size(px(WAVY_PX * k)).child(sprite_el(WAVY_PX * k)).into_any_element(),
+            MiniCover::Wavy => div()
+                .relative()
+                .size(px(WAVY_PX * k))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(sprite_el(WAVY_PX * k))
+                // No cover: the note, as on the strip's tile.
+                .when(!has_art, |d| d.child(svg().path(IconName::Music.path()).size(px((WAVY_PX * k * 0.36).round())).text_color(c(MUTE))))
+                .into_any_element(),
         };
         let play_glyph = if playing { IconName::Pause } else { IconName::Play };
         let hint_px = (34.0 * k.sqrt()).round();
@@ -1332,7 +1652,7 @@ impl MiniPlayer {
             .justify_center()
             .occlude()
             .cursor_pointer()
-            .tooltip(tip("Play / pause"))
+            .tooltip(tip("Play / pause (Space)"))
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 if *h != this.hover_disc {
                     this.hint_gen += 1;
@@ -1384,17 +1704,25 @@ fn flat_cover(art: Option<&str>, side: f32) -> AnyElement {
     }
 }
 
-/// Title over artist, truncated.
-fn meta(title: String, artist: String, size: f32, center: bool) -> Div {
-    let line = |d: Div| if center { d.flex().justify_center() } else { d };
-    div()
-        .min_w_0()
-        .flex_1()
-        .flex()
-        .flex_col()
-        .gap(px(2.0))
-        .child(line(div().max_w_full()).child(div().truncate().text_size(px(size)).line_height(px(size * 1.3)).font_weight(FontWeight::MEDIUM).text_color(c(TEXT)).child(title)))
-        .child(line(div().max_w_full()).child(div().truncate().text_size(px(size * 0.84)).text_color(c(DIM)).child(artist)))
+/// Text kept on one line (titles from the web may carry line breaks).
+fn one_line(s: &str) -> String {
+    s.replace(['\r', '\n'], " ")
+}
+
+/// `el` fading in each time `gen_` changes (not at 0: nothing changed yet).
+fn fade_in(el: Div, id: &'static str, gen_: u64) -> AnyElement {
+    if gen_ == 0 {
+        return el.into_any_element();
+    }
+    el.with_animation((id, gen_), motion::anim(motion::FADE_MS), |d, t| d.opacity(t)).into_any_element()
+}
+
+/// Visible and not minimized.
+fn shown_on_screen(window: &Window) -> bool {
+    match sysw::hwnd_of(window) {
+        Some(h) => sysw::is_visible(h) && !sysw::is_minimized(h),
+        None => window.is_visible(),
+    }
 }
 
 fn time_label(ms: u64, show: bool) -> Div {
@@ -1420,31 +1748,68 @@ impl Render for MiniPlayer {
         }
         let vs = window.viewport_size();
         let (vw, vh) = (f32::from(vs.width), f32::from(vs.height));
-        let shape = layout_for(vw, vh);
-        if shape != self.shape {
-            self.shape = shape;
-            self.shape_gen += 1;
-        }
-        let sf = window.scale_factor().max(0.5);
-        self.sf = sf;
-        let bx = cover_box(shape, vw, vh);
-        self.k = bx / BOX_PX;
-        let (playing, now_ms, dur_ms, title, artist, art, has, cover_mode, viz) = {
+        let (playing, now_ms, dur_ms, title, artist, art, track, liked, cover_mode, viz, volume, next) = {
             let s = self.state.read(cx);
             let p = &s.player;
             let (title, artist, art) = match &p.current {
                 Some(t) => (t.title.clone(), t.artist.clone(), t.artwork.clone()),
                 None => ("Nothing playing".to_string(), "noxx".to_string(), None),
             };
-            (p.playing, p.position_now(), self.dur_ms(cx), title, artist, art, p.current.is_some(), s.prefs.mini_cover, s.prefs.mini_viz)
+            let track = p.current.as_ref().map(|t| SharedString::from(t.key.clone()));
+            let liked = p.current.as_ref().is_some_and(|t| s.is_liked(&t.key));
+            let next = track.is_some().then(|| p.upcoming(1).into_iter().next()).flatten();
+            let next = next.map(|t| format!("Next: {} - {}", one_line(&t.title), one_line(&t.artist)));
+            (p.playing, p.position_now(), self.dur_ms(cx), title, artist, art, track, liked, s.prefs.mini_cover, s.prefs.mini_viz, p.volume, next)
         };
+        // What changed since the last frame replays its fade.
+        if track != self.track {
+            self.track = track;
+            self.track_gen += 1;
+            self.liked = liked;
+            self.like_gen = 0;
+            // A scrub of the previous song must not seek this one.
+            self.seek_drag = None;
+        }
+        if playing != self.playing {
+            self.playing = playing;
+            self.play_gen += 1;
+        }
+        if liked != self.liked {
+            self.liked = liked;
+            self.like_gen += 1;
+        }
+        let has = self.track.is_some();
+        let plan = plan(vw, vh, viz != MiniViz::Off, next.is_some());
+        let shape = plan.shape;
+        if (shape, plan.controls, plan.next) != (self.plan.shape, self.plan.controls, self.plan.next) {
+            self.shape_gen += 1;
+        }
+        self.plan = plan;
+        let sf = window.scale_factor().max(0.5);
+        self.sf = sf;
+        let bx = plan.cover;
+        self.k = bx / BOX_PX;
         let frac = if dur_ms > 0 { (now_ms as f32 / dur_ms as f32).clamp(0.0, 1.0) } else { 0.0 };
+        let frac = self.seek_drag.unwrap_or(frac);
         let shown_ms = self.seek_drag.map(|f| (f * dur_ms as f32) as u64).unwrap_or(now_ms);
+        // The line under the title doubles as the volume and (without time labels) scrub readout.
+        let scrubbing = has && !plan.times && (self.seek_drag.is_some() || self.hover_bar);
+        let (readout, sub) = if self.volume_shown {
+            (1, if volume < 0.5 { "Muted".to_string() } else { format!("Volume {volume:.0}%") })
+        } else if scrubbing {
+            (2, format!("{} / {}", fmt_time(shown_ms), fmt_time(dur_ms)))
+        } else {
+            (0, artist)
+        };
+        if readout != self.readout {
+            self.readout = readout;
+            self.readout_gen += 1;
+        }
 
-        // ---------------------------------------------- art, frost and the cover sprite
-        let want = ArtKey { url: art.clone(), n: art_size(WAVY_PX * self.k * sf) };
-        self.sync_art(&want, window, cx);
+        // ---------------------------------------------- art and the cover sprite
         if shape != Shape::Strip {
+            let want = ArtKey { url: art.clone(), n: art_size(WAVY_PX * self.k * sf) };
+            self.sync_art(&want, window, cx);
             let at_now = match cover_mode {
                 MiniCover::Record => self.spin,
                 MiniCover::Wavy => self.phase,
@@ -1466,26 +1831,36 @@ impl Render for MiniPlayer {
         // ---------------------------------------------- visualizer
         let lv = self.levels;
         let accent = c(ACCENT);
-        let viz_el = |h: f32| -> Option<AnyElement> {
+        let viz_el = |row: f32| -> Option<Div> {
             (viz != MiniViz::Off).then(|| {
-                canvas(|_, _, _| (), move |b, _, window, _| paint_viz(b, viz, &lv, frac, accent, window))
+                let wave = canvas(|_, _, _| (), move |b, _, window, _| paint_viz(b, viz, &lv, frac, accent, window))
                     .flex_1()
                     .min_w_0()
-                    .h(px(h))
-                    .into_any_element()
+                    .h(px(row - 2.0));
+                div().w_full().h(px(row)).flex().items_center().child(wave)
             })
+        };
+        // Times (when they fit), seek bar, and the like button when it has no other place.
+        let time_row = |seek: AnyElement, like: Option<AnyElement>| {
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .when(plan.times, |d| d.child(time_label(shown_ms, has)))
+                .child(seek)
+                .when(plan.times, |d| d.child(time_label(dur_ms, dur_ms > 0)))
+                .children(like)
         };
 
         // ---------------------------------------------- the layouts
         let content: AnyElement = match shape {
             Shape::Strip => {
-                let ctl = (vh * 0.4).clamp(28.0, 34.0);
-                let play = self.play_btn("mini-play", ctl + 4.0, cx);
-                let prev = self.prev_btn(ctl, cx);
-                let next = self.next_btn(ctl, cx);
-                let like = if vw >= 360.0 { self.like_btn(ctl, cx) } else { None };
-                let hover = self.hover_cluster(ctl - 4.0, false, cx);
-                let seek = self.seek_bar(14.0, 4.0, frac, cx);
+                let ctl = strip_ctl(vh);
+                let skips = self.skips(ctl, cx).gap(px(2.0));
+                let like = if plan.like { self.like_btn(ctl, cx) } else { None };
+                let seek = self.seek_bar(SEEK_H, 4.0, frac, cx);
+                let cover = fade_in(div().child(flat_cover(art.as_deref(), bx)), "mini-flat-cover", self.track_gen);
                 div()
                     .size_full()
                     .py(px(6.0))
@@ -1493,7 +1868,7 @@ impl Render for MiniPlayer {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(flat_cover(art.as_deref(), bx + 8.0))
+                    .child(div().flex_none().size(px(bx)).child(cover))
                     .child(
                         card()
                             .flex_1()
@@ -1504,53 +1879,56 @@ impl Render for MiniPlayer {
                             .flex()
                             .items_center()
                             .gap(px(6.0))
-                            .child(div().min_w_0().flex_1().flex().flex_col().gap(px(1.0)).child(meta(title, artist, 13.5, false)).child(seek))
-                            .child(div().flex().flex_none().items_center().gap(px(2.0)).child(prev).child(play).child(next).children(like).children(hover)),
+                            .child(div().min_w_0().flex_1().flex().flex_col().gap(px(1.0)).child(self.meta(&title, &sub, 13.5, false)).child(seek))
+                            .child(div().flex().flex_none().items_center().gap(px(2.0)).child(skips).children(like)),
                     )
                     .into_any_element()
             }
             Shape::Card => {
-                // Tall enough: the playbar's full transport gets its own card.
-                let big = vh >= 196.0 && vw - bx >= 250.0;
-                let ctl = 30.0;
-                let cover = self.turning_cover(bx, cover_mode, frac, playing, cx);
-                let like = self.like_btn(ctl, cx);
-                let controls: Option<AnyElement> = (!big).then(|| {
-                    let prev = self.prev_btn(ctl, cx);
-                    let play = self.play_btn("mini-play", ctl + 4.0, cx);
-                    let next = self.next_btn(ctl, cx);
-                    div().flex().flex_none().items_center().gap(px(1.0)).child(prev).child(play).child(next).into_any_element()
-                });
-                let hover = self.hover_cluster(ctl - 2.0, false, cx);
-                let seek = self.seek_bar(16.0, 4.0, frac, cx);
-                let transport = big.then(|| self.transport(32.0, 42.0, cx));
-                let title_size = if big { 16.0 } else { 14.5 };
+                let cover = self.turning_cover(bx, cover_mode, frac, art.is_some(), cx);
+                let cover = fade_in(div().child(cover), "mini-cover-art", self.track_gen);
+                let compact = plan.controls == Controls::Compact;
+                let like = self.like_btn(30.0, cx);
+                let (info_like, seek_like) = if compact { (None, like) } else { (like, None) };
+                let inline = match plan.controls {
+                    Controls::Inline => Some(self.skips(30.0, cx)),
+                    Controls::Compact => Some(self.skips(28.0, cx)),
+                    Controls::Row | Controls::Big => None,
+                };
+                let row = match plan.controls {
+                    Controls::Row => Some(card().h(px(ROW_H)).flex().items_center().justify_center().child(self.skips(30.0, cx).gap(px(8.0)))),
+                    Controls::Big => Some(card().h(px(BIG_H)).flex().items_center().justify_center().child(self.transport(32.0, 42.0, cx))),
+                    Controls::Inline | Controls::Compact => None,
+                };
+                let seek = self.seek_bar(SEEK_H, 4.0, frac, cx);
+                let next_card = next.filter(|_| plan.next).map(|t| self.next_card(t, cx));
+                let title_size = if plan.controls == Controls::Big { 16.0 } else { 14.5 };
                 let info = card()
-                    .min_h(px(50.0))
-                    .py(px(6.0))
+                    .h(px(INFO_H))
                     .pl(px(12.0))
                     .pr(px(6.0))
                     .flex()
                     .items_center()
                     .gap(px(2.0))
-                    .child(meta(title, artist, title_size, false).mr(px(4.0)))
-                    .children(controls)
-                    .children(like)
-                    .children(hover);
+                    .child(div().flex_1().min_w_0().flex().mr(px(4.0)).child(self.meta(&title, &sub, title_size, false)))
+                    .children(inline)
+                    .children(info_like);
                 let progress = card()
+                    .h(px(PROG_H + if viz != MiniViz::Off { VIZ_H } else { 0.0 }))
                     .px(px(12.0))
                     .py(px(4.0))
                     .flex()
                     .flex_col()
-                    .children(viz_el(16.0).map(|v| div().h(px(18.0)).flex().items_center().child(v)))
-                    .child(div().flex().items_center().gap(px(8.0)).child(time_label(shown_ms, has)).child(seek).child(time_label(dur_ms, has)));
+                    .justify_center()
+                    .children(viz_el(VIZ_H))
+                    .child(time_row(seek, seek_like));
                 div()
                     .size_full()
                     .p(px(PAD))
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
-                    .child(cover)
+                    .gap(px(GAP))
+                    .child(div().flex_none().size(px(bx)).child(cover))
                     .child(
                         div()
                             .flex_1()
@@ -1558,62 +1936,65 @@ impl Render for MiniPlayer {
                             .flex()
                             .flex_col()
                             .justify_center()
-                            .gap(px(6.0))
+                            .gap(px(CARD_GAP))
                             .child(info)
                             .child(progress)
-                            .children(transport.map(|t| card().py(px(6.0)).child(t))),
+                            .children(row)
+                            .children(next_card),
                     )
                     .into_any_element()
             }
             Shape::Tall => {
-                let cover = self.turning_cover(bx, cover_mode, frac, playing, cx);
+                let cover = self.turning_cover(bx, cover_mode, frac, art.is_some(), cx);
+                let cover = fade_in(div().child(cover), "mini-cover-art", self.track_gen);
                 let like = self.like_btn(32.0, cx);
                 let like_room = like.is_some();
-                let seek = self.seek_bar(20.0, 5.0, frac, cx);
+                let seek = self.seek_bar(TALL_SEEK_H, 5.0, frac, cx);
                 let transport = self.transport(36.0, 46.0, cx);
+                let next_card = next.filter(|_| plan.next).map(|t| self.next_card(t, cx));
                 let info = card()
                     .w_full()
+                    .h(px(TALL_INFO_H))
                     .p(px(8.0))
                     .flex()
                     .items_center()
                     .gap(px(6.0))
                     .when(like_room, |d| d.child(div().size(px(32.0)).flex_none()))
-                    .child(meta(title, artist, 16.0, true))
+                    .child(self.meta(&title, &sub, 16.0, true))
                     .children(like);
                 let progress = card()
                     .w_full()
+                    .h(px(TALL_PROG_H + if viz != MiniViz::Off { TALL_VIZ_H } else { 0.0 }))
                     .px(px(12.0))
                     .py(px(6.0))
                     .flex()
                     .flex_col()
+                    .justify_center()
                     .gap(px(2.0))
-                    .children(viz_el(18.0).map(|v| div().w_full().h(px(20.0)).flex().items_center().child(v)))
-                    .child(div().w_full().flex().items_center().gap(px(8.0)).child(time_label(shown_ms, has)).child(seek).child(time_label(dur_ms, has)));
+                    .children(viz_el(TALL_VIZ_H - 2.0))
+                    .child(time_row(seek, None));
                 div()
                     .size_full()
                     .p(px(PAD))
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(px(6.0))
-                    .child(div().flex_1().min_h_0().w_full().flex().items_center().justify_center().child(cover))
+                    .gap(px(CARD_GAP))
+                    .child(div().flex_1().min_h_0().w_full().flex().items_center().justify_center().child(div().flex_none().size(px(bx)).child(cover)))
                     .child(info)
                     .child(progress)
-                    .child(card().w_full().py(px(6.0)).child(transport))
+                    .child(card().w_full().h(px(TALL_TRANSPORT_H)).flex().items_center().justify_center().child(transport))
+                    .children(next_card)
                     .into_any_element()
             }
         };
-        // A new layout fades in.
-        let content: AnyElement = if self.shape_gen == 0 {
-            content
-        } else {
-            div()
-                .size_full()
-                .child(content)
-                .with_animation(("mini-shape", self.shape_gen), motion::anim(motion::FADE_MS), |d, t| d.opacity(t))
-                .into_any_element()
-        };
-        let floating = if shape == Shape::Tall { self.hover_cluster(30.0, true, cx) } else { None };
+        // Opening and a new layout fade in.
+        let fresh = self.shape_gen == 0;
+        let content = div()
+            .size_full()
+            .child(content)
+            .with_animation(("mini-shape", self.shape_gen), motion::anim(motion::FADE_MS), move |d, t| d.opacity(if fresh { t } else { 0.4 + 0.6 * t }));
+        let floating = self.hover_cluster(cluster_at(&plan, vw, vh), cx);
 
         // The whole window is a drag area under the controls; a double-click brings noxx back.
         let drag = div()
@@ -1631,41 +2012,66 @@ impl Render for MiniPlayer {
                     window.start_window_move();
                 }
             });
-        // A drag (seek or edge) follows the pointer anywhere, also off the window.
-        let tracking = (self.resize.is_some() || self.seek_drag.is_some()).then(|| {
-            let view = cx.entity().downgrade();
-            canvas(
-                |_, _, _| (),
-                move |_, _, window, _| {
-                    let view = view.clone();
-                    window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
-                        if phase != DispatchPhase::Capture {
+        // Window-wide pointer events. Element listeners would miss a release or a wheel turn
+        // over a button, the seek bar or a grip: they occlude everything under them.
+        let view = cx.entity().downgrade();
+        let pointer = canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                let v = view.clone();
+                window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture || ev.button != MouseButton::Left {
+                        return;
+                    }
+                    let _ = v.update(cx, |this, cx| {
+                        if this.pressed.take().is_some() | this.resize.take().is_some() {
+                            cx.notify();
+                        }
+                        this.end_seek(cx);
+                    });
+                });
+                let v = view.clone();
+                window.on_mouse_event(move |ev: &ScrollEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Bubble {
+                        return;
+                    }
+                    let horizontal = matches!(ev.delta, ScrollDelta::Lines(l) if l.x.abs() > l.y.abs());
+                    let by = wheel_volume(ev.delta, sysw::wheel_lines_per_notch(horizontal));
+                    let _ = v.update(cx, |this, cx| this.change_volume(by, cx));
+                });
+                // A drag (seek or edge) follows the pointer anywhere, also off the window.
+                let v = view.clone();
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    let _ = v.update(cx, |this, cx| {
+                        if this.resize.is_none() && this.seek_drag.is_none() {
                             return;
                         }
-                        let _ = view.update(cx, |this, cx| {
-                            // A release outside the window never reaches us: a move with the
-                            // button up ends the drag.
-                            if ev.pressed_button != Some(MouseButton::Left) {
-                                this.resize = None;
-                                this.end_seek(cx);
-                            } else if this.resize.is_some() {
-                                this.resize_step(cx);
-                            } else if this.seek_drag.is_some() {
-                                if let Some(f) = this.seek_frac_at(ev.position.x) {
-                                    this.seek_drag = Some(f);
-                                    cx.notify();
-                                }
-                            }
-                        });
+                        // A move with the button up: the release got lost, end the drag.
+                        if ev.pressed_button != Some(MouseButton::Left) {
+                            this.resize = None;
+                            this.end_seek(cx);
+                        } else if this.resize.is_some() {
+                            this.resize_step(cx);
+                        } else if let Some(f) = this.seek_frac_at(ev.position.x) {
+                            this.seek_drag = Some(f);
+                            cx.notify();
+                        }
                     });
-                },
-            )
-            .absolute()
-            .size_0()
-        });
+                });
+            },
+        )
+        .absolute()
+        .size_0();
         let grips = self.grips(cx);
 
         self.ensure_loop(window, cx);
+        // Without a frame loop only the progress moves: a few repaints a second do.
+        if playing && !self.looping && shown_on_screen(window) {
+            motion::request_tick_in(PROGRESS_EVERY, window, cx);
+        }
 
         div()
             .image_cache(self.images.clone())
@@ -1678,27 +2084,30 @@ impl Render for MiniPlayer {
             .text_color(c(TEXT))
             .text_size(px(13.0))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)))
-            .capture_any_mouse_up(cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                if this.pressed.take().is_some() {
-                    cx.notify();
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if ev.keystroke.modifiers.modified() {
+                    return;
                 }
-                if this.resize.take().is_some() {
-                    cx.notify();
+                match ev.keystroke.key.as_str() {
+                    "space" if !ev.is_held => this.state.update(cx, |s, cx| s.toggle_play(cx)),
+                    "space" => {}
+                    "left" => this.state.update(cx, |s, cx| s.seek_by(-SEEK_STEP_MS, cx)),
+                    "right" => this.state.update(cx, |s, cx| s.seek_by(SEEK_STEP_MS, cx)),
+                    "up" => this.change_volume(VOLUME_STEP, cx),
+                    "down" => this.change_volume(-VOLUME_STEP, cx),
+                    "escape" if this.seek_drag.take().is_some() => {
+                        this.bar_gen += 1;
+                        cx.notify();
+                    }
+                    "escape" => cx.defer(close),
+                    _ => return,
                 }
-                this.end_seek(cx);
-            }))
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| match ev.keystroke.key.as_str() {
-                "space" => {
-                    this.state.update(cx, |s, cx| s.toggle_play(cx));
-                    cx.stop_propagation();
-                }
-                "escape" => cx.defer(close),
-                _ => {}
+                cx.stop_propagation();
             }))
             .child(drag)
             .child(content)
-            .children(floating.map(|f| div().absolute().top(px(10.0)).right(px(10.0)).child(f)))
-            .children(tracking)
+            .children(floating)
+            .child(pointer)
             .children(grips)
     }
 }
@@ -2099,12 +2508,14 @@ fn raster_wavy(art: &[u8], na: u32, nb: u32, sf: f32, phase: f32) -> (u32, Vec<u
 #[cfg(test)]
 mod tests {
     use super::{
-        ART_BG, ART_STEP, BANDS, H, IDLE, LABEL_PX, MAX_H, MAX_W, MIN_H, MIN_W, MiniPos, Shape, W, WAVES, WAVY_PAD, WAVY_PX, WAVY_R,
-        WAVY_SHADOW_A, WAVY_SHADOW_Y, art_size, bands, clamp_size, cookie_cover, cookie_shadow, cover_box, cover_fit, dot_positions,
-        ease_levels, fmt_time, frame_due, layout_for, outline, path_len, place, raster_label, raster_wavy, resize_rect, wave_clips,
-        wave_points,
+        ART_BG, ART_STEP, BANDS, BIG_H, BOX_PX, CARD_GAP, CLUSTER_H, CLUSTER_W, COVER_MIN, Controls, GAP, GRIP, H, HOVER_BTN, IDLE,
+        INFO_H, LABEL_PX, MAX_H, MAX_K, MAX_W, MIN_H, MIN_W, MiniCover, MiniPos, NEXT_H, PAD, PROG_H, Plan, ROW_H, SEEK_H, Shape,
+        TALL_COVER_MIN, TALL_INFO_H, TALL_PROG_H, TALL_TRANSPORT_H, TALL_VIZ_H, TITLE_MIN, VIZ_H, VOLUME_STEP, W, WAVES, WAVY_PAD,
+        WAVY_PX, WAVY_R, WAVY_SHADOW_A, WAVY_SHADOW_Y, art_size, bands, clamp_size, cluster_at, cookie_cover, cookie_shadow,
+        cover_fit, cover_moved, dot_positions, ease_levels, fmt_time, frame_due, layout_for, one_line, outline, path_len, place, plan,
+        raster_label, raster_wavy, resize_rect, strip_ctl, wave_clips, wave_points, wheel_volume,
     };
-    use gpui_kit::{Bounds, point, px, size};
+    use gpui_kit::{Bounds, ScrollDelta, point, px, size};
     use std::f32::consts::{PI, TAU};
     use std::time::{Duration, Instant};
 
@@ -2148,8 +2559,8 @@ mod tests {
     #[test]
     fn layout_follows_the_size() {
         // The Tauri size is the side-by-side card with the cover at scale 1.
-        assert_eq!(layout_for(W, H), Shape::Card);
-        assert_eq!(cover_box(Shape::Card, W, H), 124.0);
+        let p = plan(W, H, true, true);
+        assert_eq!(p, Plan { shape: Shape::Card, cover: 124.0, controls: Controls::Inline, like: true, times: true, next: false });
         // Short: the strip, whatever the width.
         assert_eq!(layout_for(MIN_W, MIN_H), Shape::Strip);
         assert_eq!(layout_for(MAX_W, 110.0), Shape::Strip);
@@ -2157,10 +2568,135 @@ mod tests {
         assert_eq!(layout_for(340.0, 420.0), Shape::Tall);
         assert_eq!(layout_for(700.0, 300.0), Shape::Card);
         // The cover grows with the window, within its scale limits.
-        let big = cover_box(Shape::Card, 700.0, 300.0);
-        assert!(big > 124.0 && big <= 124.0 * 2.6);
-        assert!(cover_box(Shape::Tall, 340.0, 420.0) <= 340.0 - 48.0);
-        assert!(cover_box(Shape::Tall, MAX_W, MAX_H) <= 124.0 * 2.6);
+        let big = plan(700.0, 300.0, true, true);
+        assert!(big.cover > 124.0 && big.cover <= BOX_PX * MAX_K);
+        assert_eq!((big.controls, big.next), (Controls::Big, true));
+        // Narrow: the transport gets its own row, or shrinks with the like moved down.
+        assert_eq!(plan(300.0, 144.0, true, true).controls, Controls::Compact);
+        assert_eq!(plan(300.0, 220.0, true, true).controls, Controls::Row);
+        // The next song shows where there is room, never without one.
+        assert!(plan(500.0, 180.0, true, true).next && !plan(500.0, 180.0, true, false).next);
+        assert!(plan(420.0, 700.0, true, true).next);
+    }
+
+    /// Every size the window can take, in small steps.
+    fn sizes() -> impl Iterator<Item = (f32, f32, bool, bool)> {
+        let steps = |lo: f32, hi: f32| (0..=((hi - lo) as u32)).step_by(2).map(move |d| lo + d as f32);
+        steps(MIN_W, MAX_W).flat_map(move |w| {
+            steps(MIN_H, MAX_H).flat_map(move |h| [(w, h, true, true), (w, h, false, true), (w, h, true, false), (w, h, false, false)])
+        })
+    }
+
+    #[test]
+    fn nothing_overflows_at_any_size() {
+        for (w, h, viz, has_next) in sizes() {
+            let p = plan(w, h, viz, has_next);
+            let at = format!("{w}x{h} viz {viz} next {has_next}: {p:?}");
+            match p.shape {
+                Shape::Strip => {
+                    let ctl = strip_ctl(h);
+                    assert!(ctl >= 28.0, "{at}");
+                    let controls = 3.0 * ctl + 8.0 + if p.like { ctl + 2.0 } else { 0.0 };
+                    // Window padding, cover, gap, then the card: padding, title, gap, buttons.
+                    let title = w - 16.0 - p.cover - 8.0 - 18.0 - 6.0 - controls;
+                    assert!(title >= TITLE_MIN - 0.01, "title {title} at {at}");
+                    assert!(p.cover >= 72.0 - 0.01 && p.cover <= h - 12.0, "cover at {at}");
+                    // Title, artist and seek bar fit the card's height.
+                    assert!(13.5 * 1.3 + 13.5 * 1.1 + 2.0 + 1.0 + SEEK_H <= h - 12.0, "{at}");
+                }
+                Shape::Card => {
+                    let column = w - 2.0 * PAD - GAP - p.cover;
+                    assert!(p.cover >= COVER_MIN && p.cover <= h - 2.0 * PAD && p.cover <= BOX_PX * MAX_K, "cover at {at}");
+                    let like = if p.like { 32.0 } else { 0.0 };
+                    let info = 18.0 + TITLE_MIN + 4.0 + 2.0 + like
+                        + match p.controls {
+                            Controls::Inline => 96.0,
+                            Controls::Compact => 90.0,
+                            Controls::Row | Controls::Big => 0.0,
+                        };
+                    let row = match p.controls {
+                        Controls::Row => 108.0,
+                        // Five buttons and four 8 px gaps.
+                        Controls::Big => 4.0 * 32.0 + 42.0 + 32.0,
+                        _ => 0.0,
+                    };
+                    let seek = column - 24.0 - if p.times { 84.0 } else { 0.0 } - if p.like { 0.0 } else { 38.0 };
+                    assert!(info <= column && row <= column, "column {column} at {at}");
+                    assert!(seek >= 60.0, "seek {seek} at {at}");
+                    let cards = INFO_H + CARD_GAP + PROG_H + if viz { VIZ_H } else { 0.0 }
+                        + match p.controls {
+                            Controls::Row => CARD_GAP + ROW_H,
+                            Controls::Big => CARD_GAP + BIG_H,
+                            _ => 0.0,
+                        }
+                        + if p.next { CARD_GAP + NEXT_H } else { 0.0 };
+                    assert!(cards <= h - 2.0 * PAD, "cards {cards} at {at}");
+                }
+                Shape::Tall => {
+                    let cards = TALL_INFO_H + TALL_PROG_H + if viz { TALL_VIZ_H } else { 0.0 } + TALL_TRANSPORT_H
+                        + if p.next { NEXT_H + CARD_GAP } else { 0.0 } + 3.0 * CARD_GAP;
+                    assert!(p.cover >= TALL_COVER_MIN && p.cover + cards <= h - 2.0 * PAD, "height at {at}");
+                    assert!(p.cover <= w - 48.0 && p.cover <= BOX_PX * MAX_K, "width at {at}");
+                    // The hover pill stays above the title card.
+                    assert!(cluster_at(&p, w, h).1 + CLUSTER_H <= h - PAD - cards, "pill at {at}");
+                }
+            }
+            // The hover pill stays inside the window, clear of the resize grips, and (beside
+            // the cards) over the cover only, so it never hides a control.
+            let (x, y) = cluster_at(&p, w, h);
+            assert!(HOVER_BTN >= 28.0);
+            assert!(x >= GRIP && y >= GRIP && x + CLUSTER_W <= w - GRIP && y + CLUSTER_H <= h - GRIP, "pill at {at}");
+            match p.shape {
+                Shape::Strip => assert!(x + CLUSTER_W <= 8.0 + p.cover, "{at}"),
+                Shape::Card => assert!(x + CLUSTER_W <= PAD + p.cover, "{at}"),
+                Shape::Tall => {}
+            }
+        }
+    }
+
+    #[test]
+    fn breakpoints_do_not_make_the_cover_jump() {
+        // Across widths the side-by-side and strip covers change smoothly.
+        for h in [84.0, 110.0, 123.0, 124.0, 150.0, 171.0] {
+            let mut last: Option<Plan> = None;
+            let mut w = MIN_W;
+            while w <= MAX_W {
+                let p = plan(w, h, true, true);
+                if let Some(l) = last {
+                    assert!((p.cover - l.cover).abs() <= 1.01, "{w}x{h}: {} -> {}", l.cover, p.cover);
+                }
+                last = Some(p);
+                w += 1.0;
+            }
+        }
+    }
+
+    #[test]
+    fn wheel_steps_the_volume() {
+        let lines = |x: f32, y: f32| ScrollDelta::Lines(point(x, y));
+        // Windows reports 3 lines a notch by default: one notch is one step either way.
+        assert_eq!(wheel_volume(lines(0.0, 3.0), Some(3.0)), VOLUME_STEP);
+        assert_eq!(wheel_volume(lines(0.0, -3.0), Some(3.0)), -VOLUME_STEP);
+        // Shift+wheel arrives sideways; page-scroll settings give one step.
+        assert_eq!(wheel_volume(lines(3.0, 0.0), Some(3.0)), VOLUME_STEP);
+        assert_eq!(wheel_volume(lines(0.0, 1.0), None), VOLUME_STEP);
+        assert_eq!(wheel_volume(lines(0.0, 0.0), None), 0.0);
+        assert_eq!(wheel_volume(ScrollDelta::Pixels(point(px(0.0), px(-20.0))), None), -VOLUME_STEP);
+    }
+
+    #[test]
+    fn the_cover_is_redrawn_only_when_it_moved() {
+        // The wavy cover creeps: one 60 fps frame of it moves less than a third of a pixel.
+        assert!(!cover_moved(MiniCover::Wavy, 0.0, 0.12 / 60.0, 1.0));
+        assert!(cover_moved(MiniCover::Wavy, 0.0, 0.12 / 15.0, 1.0));
+        // The record at 2x moves enough every frame, also across the wrap.
+        assert!(cover_moved(MiniCover::Record, TAU - 0.005, 0.007, 2.0));
+        assert!(!cover_moved(MiniCover::Record, 1.0, 1.0, 2.0));
+    }
+
+    #[test]
+    fn titles_stay_on_one_line() {
+        assert_eq!(one_line("a\r\nb 夜に駆ける"), "a  b 夜に駆ける");
     }
 
     #[test]
