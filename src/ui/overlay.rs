@@ -533,6 +533,8 @@ impl NoxxApp {
             }
         };
         let shortcuts = matches!(m.kind, ModalKind::Shortcuts);
+        // Connecting SoundCloud: the sign-in window, or the user's own browser.
+        let both_ways = matches!(m.kind, ModalKind::SignIn) && self.state.read(cx).has_sign_in_window();
         let danger = matches!(m.kind, ModalKind::DeletePlaylist(..) | ModalKind::SpotifySignOut);
         let (glyph, a, b) = match &m.kind {
             ModalKind::CreatePlaylist(_) => (IconName::ListPlus, COOKIE_9, FLOWER),
@@ -579,7 +581,7 @@ impl NoxxApp {
                 cx,
             )
             .on_click(cx.listener(|this, _, w, cx| this.close_modal(w, cx)));
-        let own_browser = (matches!(m.kind, ModalKind::SignIn) && self.state.read(cx).has_sign_in_window()).then(|| {
+        let own_browser = both_ways.then(|| {
             self.button("modal-own-browser", None, Some("Use my browser".into()), Kind::OnRaised, 40.0, cx).on_click(cx.listener(|this, _, w, cx| {
                 this.close_modal(w, cx);
                 this.state.update(cx, |s, cx| s.sign_in(true, cx));

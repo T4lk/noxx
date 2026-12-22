@@ -1547,7 +1547,7 @@ pub(crate) fn mirrored_to_sc(t: &TrackRow) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{AccountInfo, like_text};
 
     #[test]
     fn a_heart_says_when_soundcloud_doesnt_get_it() {
