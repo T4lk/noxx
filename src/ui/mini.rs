@@ -2679,20 +2679,6 @@ fn paint_ring(pts: &[(f32, f32)], frac: f32, spacing: f32, line: f32, accent: Hs
 
 // ------------------------------------------------------------------ visualizer
 
-/// The level at `t` (0..1 across the width), blended over its neighbours by `soft` bands.
-fn level_at(levels: &[f32], t: f32, soft: f32) -> f32 {
-    let at = t.clamp(0.0, 1.0) * (levels.len().max(1) - 1) as f32;
-    let (mut sum, mut weight) = (0.0, 0.0);
-    for (i, l) in levels.iter().enumerate() {
-        let k = 1.0 - (i as f32 - at).abs() / soft.max(1.0);
-        if k > 0.0 {
-            sum += l * k;
-            weight += k;
-        }
-    }
-    if weight > 0.0 { (sum / weight).clamp(0.0, 1.0) } else { 0.0 }
-}
-
 /// How many bars or dot columns of at least `pitch` px fit in `w`, the whole-pixel step
 /// between them and the space left on each side.
 fn columns(w: f32, pitch: f32) -> (usize, f32, f32) {
@@ -2707,27 +2693,44 @@ fn column_level(levels: &[f32], i: usize, n: usize) -> f32 {
     levels[a..b.max(a + 1)].iter().copied().fold(0.0, f32::max).clamp(0.0, 1.0)
 }
 
-/// The Wave style's line: a wave running along the width while music plays, as high at each
-/// place as the bands there are loud, and resting on the middle at both ends.
-fn wave_points(x0: f32, y0: f32, w: f32, h: f32, levels: &[f32], phase: f32) -> Vec<(f32, f32)> {
-    let n = (w / 2.0).ceil().max(2.0) as usize;
-    let turns = (w / 20.0).round().max(1.0);
+/// Material 3's wavy progress line, a little smaller: line width, wave length, and the gap
+/// between the played wave and the straight track.
+const WAVE_LINE: f32 = 3.0;
+const WAVE_LEN: f32 = 28.0;
+const WAVE_GAP: f32 = 4.0;
+
+/// How high the wave is (px either way) in a row of `h`: the whole wave swells with the
+/// music, the bass most, and lies flat when nothing plays.
+fn wave_height(levels: &[f32; BANDS], h: f32) -> f32 {
+    let mean = |l: &[f32]| l.iter().sum::<f32>() / l.len() as f32;
+    let loud = 0.6 * mean(&levels[..12]) + 0.4 * mean(levels);
+    ((loud - IDLE) / 0.55).clamp(0.0, 1.0) * ((h - WAVE_LINE) / 2.0 - 0.5).max(0.0)
+}
+
+/// The played part: an even wave from `x0` to `x1` around `cy`, moving with `phase`.
+fn wave_points(x0: f32, x1: f32, cy: f32, height: f32, phase: f32) -> Vec<(f32, f32)> {
+    let w = (x1 - x0).max(0.0);
+    // It grows out of a straight line at the start of a song.
+    let height = height * (w / WAVE_LEN).min(1.0);
+    let n = (w / 1.5).ceil().max(1.0) as usize;
     (0..=n)
         .map(|i| {
-            let t = i as f32 / n as f32;
-            let ends = (t.min(1.0 - t) * 12.0).min(1.0);
-            // `phase` starts over at a full turn: a whole multiple of it doesn't jump.
-            let a = level_at(levels, t, 2.5) * ends * (TAU * turns * t - 3.0 * WAVES * phase).sin();
-            (x0 + t * w, y0 + h / 2.0 + a * (h / 2.0 - 1.0))
+            let x = w * i as f32 / n as f32;
+            // `phase` starts over at a full turn: a whole multiple of it doesn't jump. About
+            // one wave length a second, as Material does.
+            (x0 + x, cy + height * (TAU * x / WAVE_LEN - 4.0 * WAVES * phase).sin())
         })
         .collect()
 }
 
-/// The two clip rectangles the wave is stroked through: `[0, p]` lit, `[p, 1]` dim
-/// (mini.html:188-189), as (x from, x to, lit).
-fn wave_clips(x0: f32, w: f32, frac: f32) -> [(f32, f32, bool); 2] {
-    let split = x0 + w * frac.clamp(0.0, 1.0);
-    [(x0, split, true), (split, x0 + w, false)]
+/// Where the played wave and the straight track run, `(from, to)` as the middles of their
+/// round ends; no track once there is no room for it.
+fn wave_parts(x0: f32, w: f32, frac: f32) -> ((f32, f32), Option<(f32, f32)>) {
+    let cap = WAVE_LINE / 2.0;
+    let (a, b) = (x0 + cap, (x0 + w - cap).max(x0 + cap));
+    let head = a + (b - a) * frac.clamp(0.0, 1.0);
+    let track = head + WAVE_LINE + WAVE_GAP;
+    ((a, head), (track <= b).then_some((track, b)))
 }
 
 /// mini.html's visualizer styles (mini.html:181-213) over the eased levels.
@@ -2751,21 +2754,25 @@ fn paint_viz(b: Bounds<Pixels>, style: MiniViz, levels: &[f32; BANDS], phase: f3
             }
         }
         MiniViz::Wave => {
-            let pts = wave_points(x0, y0, w, h, levels, phase);
-            for (from, to, lit) in wave_clips(x0, w, frac) {
-                if to - from <= 0.0 {
-                    continue;
-                }
-                let mut p = stroke(1.8);
+            let cy = y0 + h / 2.0;
+            let mut line = |pts: &[(f32, f32)], color: Hsla| {
+                let mut p = stroke(WAVE_LINE);
                 p.move_to(point(px(pts[0].0), px(pts[0].1)));
                 for q in &pts[1..] {
                     p.line_to(point(px(q.0), px(q.1)));
                 }
-                let Ok(path) = p.build() else { continue };
-                // Generous vertically: the round joins may poke past the canvas like Tauri's
-                // `rect(from·W, 0, …, H)` clip would cut them; keep that exact rectangle.
-                let mask = ContentMask { bounds: Bounds { origin: point(px(from), px(y0)), size: size(px(to - from), px(h)) } };
-                window.with_content_mask(Some(mask), |window| window.paint_path(path, if lit { accent } else { dim }));
+                if let Ok(path) = p.build() {
+                    window.paint_path(path, color);
+                }
+            };
+            let ((from, head), track) = wave_parts(x0, w, frac);
+            if let Some((a, b)) = track {
+                line(&[(a, cy), (b.max(a + 0.01), cy)], dim);
+            }
+            line(&wave_points(from, head.max(from + 0.01), cy, wave_height(levels, h), phase), accent);
+            // Material's stop mark at the end of the track.
+            if let Some((_, b)) = track {
+                round_dot(b, cy, WAVE_LINE, accent, window);
             }
         }
         MiniViz::Dots => {
@@ -2973,7 +2980,8 @@ mod tests {
         TALL_COVER_MIN, TALL_INFO_H, TALL_PROG_H, TALL_TRANSPORT_H, TALL_VIZ_H, TITLE_MIN, VIZ_H, VOLUME_STEP, W, WAVES, WAVY_PAD,
         WAVY_PX, WAVY_R, WAVY_SHADOW_A, WAVY_SHADOW_Y, art_size, clamp_size, column_level, columns, cluster_at, cookie_cover, cookie_shadow,
         cover_fit, cover_moved, dot_positions, ease_levels, fmt_time, frame_due, layout_for, one_line, outline, path_len, place, plan,
-        raster_label, raster_wavy, resize_rect, strip_ctl, wave_clips, wave_points, wheel_volume,
+        raster_label, raster_wavy, resize_rect, strip_ctl, wave_height, wave_parts, wave_points, wheel_volume,
+        WAVE_GAP, WAVE_LEN, WAVE_LINE,
         Moving, coast, corner_area, cover_for, frames_wanted, menu_at, music_shape, nearest_corner, raster_shape, turned,
     };
     use gpui_kit::{Bounds, ScrollDelta, point, px, size};
@@ -3372,25 +3380,40 @@ mod tests {
     }
 
     #[test]
-    fn wave_is_clipped_not_clamped() {
-        let lv = [1.0; BANDS];
-        let pts = wave_points(10.0, 0.0, 200.0, 18.0, &lv, 0.3);
-        // Evenly over the whole width, inside the row, at rest on the middle at both ends.
-        assert_eq!(pts[0], (10.0, 9.0));
-        assert!((pts[pts.len() - 1].0 - 210.0).abs() < 1e-3 && (pts[pts.len() - 1].1 - 9.0).abs() < 1e-3);
-        assert!(pts.windows(2).all(|w| w[1].0 > w[0].0 && w[1].0 - w[0].0 <= 2.01));
-        assert!(pts.iter().all(|p| (1.0 - 1e-3..=17.0 + 1e-3).contains(&p.1)));
-        assert!(pts.iter().any(|p| p.1 < 2.0) && pts.iter().any(|p| p.1 > 16.0));
+    fn the_wave_is_even_and_joins_a_straight_track() {
+        let pts = wave_points(10.0, 210.0, 9.0, 6.0, 0.3);
+        assert!((pts[0].0 - 10.0).abs() < 1e-3 && (pts[pts.len() - 1].0 - 210.0).abs() < 1e-3);
+        assert!(pts.windows(2).all(|w| w[1].0 > w[0].0 && w[1].0 - w[0].0 <= 1.51));
+        // Every wave along the line is as high as the next.
+        for from in [10.0, 80.0, 150.0] {
+            let part = pts.iter().filter(|p| p.0 >= from && p.0 <= from + WAVE_LEN + 2.0);
+            let (lo, hi) = part.fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p.1), h.max(p.1)));
+            assert!((3.0..3.2).contains(&lo) && (14.8..=15.001).contains(&hi), "{lo} {hi}");
+        }
         // It runs on without a jump where the phase starts over.
-        for (a, b) in pts.iter().zip(wave_points(10.0, 0.0, 200.0, 18.0, &lv, 0.3 + TAU)) {
+        for (a, b) in pts.iter().zip(wave_points(10.0, 210.0, 9.0, 6.0, 0.3 + TAU)) {
             assert!((a.1 - b.1).abs() < 0.01);
         }
-        // Quiet: a straight line.
-        assert!(wave_points(0.0, 0.0, 200.0, 18.0, &[0.0; BANDS], 1.0).iter().all(|p| p.1 == 9.0));
-        // Two clip rectangles that tile the width at the progress.
-        let [(a0, a1, lit), (b0, b1, dim)] = wave_clips(10.0, 200.0, 0.25);
-        assert!(lit && !dim);
-        assert_eq!((a0, a1, b0, b1), (10.0, 60.0, 60.0, 210.0));
+        // Played, gap, track; inside the row at every point of the song.
+        for f in [0.0, 0.01, 0.5, 0.97, 0.99, 1.0] {
+            let ((a, head), track) = wave_parts(10.0, 200.0, f);
+            assert!(a >= 11.5 - 1e-3 && head >= a && head <= 208.5 + 1e-3, "{f}");
+            if let Some((t, end)) = track {
+                assert!((t - head - WAVE_LINE - WAVE_GAP).abs() < 1e-3 && end <= 208.5 + 1e-3 && t <= end, "{f}");
+            }
+        }
+        assert!(wave_parts(10.0, 200.0, 1.0).1.is_none() && wave_parts(10.0, 200.0, 0.0).1.is_some());
+    }
+
+    #[test]
+    fn the_wave_swells_with_the_music_and_rests_flat() {
+        for h in [16.0, 20.0] {
+            assert_eq!(wave_height(&[IDLE; BANDS], h), 0.0);
+            let (calm, loud) = (wave_height(&[0.4; BANDS], h), wave_height(&[1.0; BANDS], h));
+            assert!(calm > 2.0 && loud > calm + 1.5);
+            // The line's own width stays inside the row.
+            assert!(loud + WAVE_LINE / 2.0 <= h / 2.0);
+        }
     }
 
     #[test]
