@@ -274,6 +274,11 @@ impl SystemHandle {
 
     /// True when a tray icon is up (hide-to-tray needs one to come back from).
     pub fn has_tray(&self) -> bool {
+        self.inner.tray.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|t| t.is_up())
+    }
+
+    /// Like [`Self::has_tray`], or the icon still waits for the taskbar (starting at sign-in).
+    pub fn expects_tray(&self) -> bool {
         self.inner.tray.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     }
 

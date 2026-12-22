@@ -104,9 +104,9 @@ fn main() {
             .filter(|g| g.sane());
         let (mut window_bounds, display_id) = system::window::initial_bounds(saved, cx)
             .unwrap_or_else(|| (WindowBounds::Windowed(Bounds::centered(None, size(px(DEFAULT_W), px(DEFAULT_H)), cx)), None));
-        // Only with a tray icon to bring the window back from. A real hidden window is
-        // Windows-only; elsewhere it opens and minimizes.
-        let start_hidden = wants_tray && sys.has_tray();
+        // Only with a tray icon to bring the window back from (it may still be on its way). A
+        // real hidden window is Windows-only; elsewhere it opens and minimizes.
+        let start_hidden = wants_tray && sys.expects_tray();
         let hidden_window = start_hidden && cfg!(windows);
         if hidden_window {
             if let WindowBounds::Maximized(b) = window_bounds {

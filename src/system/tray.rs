@@ -63,6 +63,27 @@ pub(crate) fn menu_items(s: &TrayState) -> Vec<Option<(&'static str, TrayAction)
     ]
 }
 
+/// The icon isn't up yet: at sign-in noxx can start before the taskbar does. It is tried
+/// again until it is; a window that waits hidden for it comes up after a minute, or there
+/// would be no way to it.
+#[derive(Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct Waiting {
+    tries: u32,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Waiting {
+    const EVERY_MS: u32 = 2000;
+    const SHOW_AFTER: u32 = 30;
+
+    /// One more try failed. True when the hidden window should be shown now.
+    fn failed(&mut self, window_visible: bool) -> bool {
+        self.tries = self.tries.saturating_add(1);
+        self.tries == Self::SHOW_AFTER && !window_visible
+    }
+}
+
 /// A live tray icon; removed on drop.
 pub struct Tray {
     state: Arc<Mutex<TrayState>>,
@@ -77,6 +98,11 @@ impl Tray {
         });
         let imp = platform::Imp::spawn(state.clone(), on_action)?;
         Ok(Self { state, imp })
+    }
+
+    /// The icon is in the tray (at sign-in the taskbar may come up after noxx).
+    pub fn is_up(&self) -> bool {
+        self.imp.is_up()
     }
 
     /// Applies `f` and refreshes the icon when something changed (playback state is pushed
@@ -115,6 +141,7 @@ mod platform {
     use std::cell::RefCell;
     use std::io;
     use std::ptr::{null, null_mut};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -122,16 +149,18 @@ mod platform {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Shell::{NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, HICON, IDI_APPLICATION, LoadIconW,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, HICON, IDI_APPLICATION, KillTimer, LoadIconW,
         MSG, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
-        SetForegroundWindow, TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSEXW,
+        SetForegroundWindow, SetTimer, TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER,
+        WNDCLASSEXW,
     };
 
     use super::super::win::{app_icon, last_error, wide};
-    use super::{TrayAction, TrayState};
+    use super::{TrayAction, TrayState, Waiting};
 
     const WM_TRAY: u32 = WM_APP + 1;
     const WM_REFRESH: u32 = WM_APP + 2;
+    const ADD_TIMER: usize = 1;
     const CLASS_NAME: &str = "noxx-tray";
 
     struct Ctx {
@@ -139,6 +168,8 @@ mod platform {
         on_action: Arc<dyn Fn(TrayAction) + Send + Sync>,
         icon: HICON,
         taskbar_created: u32,
+        up: Arc<AtomicBool>,
+        waiting: Waiting,
     }
 
     thread_local! {
@@ -165,6 +196,33 @@ mod platform {
 
     fn tip(c: &Ctx) -> String {
         c.state.lock().unwrap_or_else(|e| e.into_inner()).tooltip.clone()
+    }
+
+    /// Puts the icon in the tray, or tries again soon while there is no taskbar to put it in.
+    fn add_icon(hwnd: HWND) {
+        let Some(nid) = with_ctx(|c| notify_data(hwnd, c.icon, &tip(c))) else { return };
+        // A slow taskbar can report a failure for an icon it did add: then it can be changed.
+        // The context isn't borrowed here: messages to this window can come in meanwhile.
+        let up = unsafe { Shell_NotifyIconW(NIM_ADD, &nid) != 0 || Shell_NotifyIconW(NIM_MODIFY, &nid) != 0 };
+        let show = CTX.with(|c| {
+            let mut c = c.borrow_mut();
+            let c = c.as_mut()?;
+            c.up.store(up, Ordering::SeqCst);
+            if up {
+                c.waiting = Waiting::default();
+                unsafe { KillTimer(hwnd, ADD_TIMER) };
+                return None;
+            }
+            if c.waiting.tries == 0 {
+                log::info!("[system] tray: no taskbar yet ({}), trying again", last_error());
+                unsafe { SetTimer(hwnd, ADD_TIMER, Waiting::EVERY_MS, None) };
+            }
+            let visible = c.state.lock().unwrap_or_else(|e| e.into_inner()).window_visible;
+            c.waiting.failed(visible).then(|| c.on_action.clone())
+        });
+        if let Some(cb) = show {
+            cb(TrayAction::Show);
+        }
     }
 
     /// Asks the app for its own menu (`ui::tray_popup`) at the cursor.
@@ -226,11 +284,12 @@ mod platform {
                 0
             }
             m if Some(m) == taskbar_created => {
-                // Explorer restarted: the icon is gone and must be added again.
-                with_ctx(|c| {
-                    let nid = notify_data(hwnd, c.icon, &tip(c));
-                    unsafe { Shell_NotifyIconW(NIM_ADD, &nid) };
-                });
+                // Explorer (re)started: the icon is gone and must be added again.
+                add_icon(hwnd);
+                0
+            }
+            WM_TIMER if wp == ADD_TIMER => {
+                add_icon(hwnd);
                 0
             }
             _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
@@ -239,11 +298,14 @@ mod platform {
 
     pub struct Imp {
         hwnd: usize,
+        up: Arc<AtomicBool>,
     }
 
     impl Imp {
         pub fn spawn(state: Arc<Mutex<TrayState>>, on_action: Arc<dyn Fn(TrayAction) + Send + Sync>) -> io::Result<Self> {
             let (tx, rx) = std::sync::mpsc::channel::<io::Result<usize>>();
+            let up = Arc::new(AtomicBool::new(false));
+            let up_there = up.clone();
             std::thread::Builder::new().name("noxx-tray".into()).spawn(move || {
                 let hinst = unsafe { GetModuleHandleW(null()) };
                 let class = wide(CLASS_NAME);
@@ -266,14 +328,9 @@ mod platform {
                 };
                 let tc = wide("TaskbarCreated");
                 let taskbar_created = unsafe { RegisterWindowMessageW(tc.as_ptr()) };
-                let tip = state.lock().unwrap_or_else(|e| e.into_inner()).tooltip.clone();
-                CTX.with(|c| *c.borrow_mut() = Some(Ctx { state, on_action, icon, taskbar_created }));
-                let nid = notify_data(hwnd, icon, &tip);
-                if unsafe { Shell_NotifyIconW(NIM_ADD, &nid) } == 0 {
-                    let _ = tx.send(Err(last_error()));
-                    unsafe { DestroyWindow(hwnd) };
-                    return;
-                }
+                let ctx = Ctx { state, on_action, icon, taskbar_created, up: up_there, waiting: Waiting::default() };
+                CTX.with(|c| *c.borrow_mut() = Some(ctx));
+                add_icon(hwnd);
                 let _ = tx.send(Ok(hwnd as usize));
                 let mut msg: MSG = unsafe { std::mem::zeroed() };
                 while unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) } > 0 {
@@ -285,7 +342,11 @@ mod platform {
                 CTX.with(|c| *c.borrow_mut() = None);
             })?;
             let hwnd = rx.recv().map_err(|_| io::Error::other("tray thread died"))??;
-            Ok(Self { hwnd })
+            Ok(Self { hwnd, up })
+        }
+
+        pub fn is_up(&self) -> bool {
+            self.up.load(Ordering::SeqCst)
         }
 
         /// Tooltip changed; the popup reads the app's state when it opens.
@@ -377,6 +438,10 @@ mod platform {
             // `update` re-reads the menu, title and tooltip.
             self.handle.update(|_| {});
         }
+
+        pub fn is_up(&self) -> bool {
+            true
+        }
     }
 
     impl Drop for Imp {
@@ -439,6 +504,9 @@ mod platform {
             Err(io::Error::new(io::ErrorKind::Unsupported, "no tray on this platform yet"))
         }
         pub fn refresh(&self) {}
+        pub fn is_up(&self) -> bool {
+            false
+        }
     }
 }
 
@@ -475,6 +543,18 @@ mod tests {
         s.window_visible = false;
         assert_eq!(labels(&s)[..2], ["Show noxx", "Pause"]);
         assert_eq!(menu_items(&s).last().unwrap().unwrap().1, TrayAction::Quit);
+    }
+
+    #[test]
+    fn a_window_waiting_for_the_tray_comes_up_once() {
+        let shown = |visible: bool| {
+            let mut w = Waiting::default();
+            (0..200).filter(|_| w.failed(visible)).count()
+        };
+        assert_eq!(shown(false), 1, "hidden with no icon to open it");
+        assert_eq!(shown(true), 0, "it is on screen already");
+        let mut w = Waiting::default();
+        assert!(!w.failed(false), "the taskbar gets time to start");
     }
 
     #[test]
