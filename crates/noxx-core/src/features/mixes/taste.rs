@@ -818,8 +818,8 @@ mod tests {
         let by_ann = t.score(&tr("8", "Ann", "New one", ""));
         assert_eq!(by_ann.why, Why::Artist("ann".into()));
         assert!(by_ann.value > t.score(&tr("9", "Bob", "New two", "")).value);
-        assert!(t.score(&tr("8", "Zed", "x", "Hardtekk")).value > t.score(&tr("9", "Zed", "y", "Deep House")).value);
-        assert_eq!(t.score(&tr("8", "Zed", "x", "")).why, Why::New);
+        assert!(t.score(&tr("10", "Zed", "x", "Hardtekk")).value > t.score(&tr("11", "Zed", "y", "Deep House")).value);
+        assert_eq!(t.score(&tr("12", "Zed", "x", "")).why, Why::New);
         assert!(t.skipped_lately(&bad) && t.is_stale(&bad, 0));
         assert!(!t.seeds(5, |_| true).iter().any(|s| s.0.id == "2"), "no search starts from a skipped song");
     }

@@ -441,7 +441,7 @@ mod tests {
         p.play_list(list(3), 2, Some(false));
         assert_eq!(p.step_back(5000), None);
         assert_eq!(p.step_back(1000).unwrap().key, "t1");
-        p.queue_pos = 0;
+        assert_eq!(p.step_back(1000).unwrap().key, "t0");
         assert_eq!(p.step_back(1000), None);
     }
 
