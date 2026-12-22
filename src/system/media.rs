@@ -239,6 +239,8 @@ impl MediaService {
     }
     /// Android only (its player has like / shuffle buttons).
     pub fn set_flags(&self, _liked: bool, _shuffle: bool) {}
+    /// Android only (the wake lock is there).
+    pub fn set_loading(&self, _on: bool) {}
     pub fn shutdown(&self) {
         let _ = self.tx.send(Cmd::Shutdown);
     }
@@ -428,6 +430,8 @@ pub mod android {
         Playback(PlaybackState),
         /// The current track is liked / shuffle is on (the player's custom buttons).
         Flags { liked: bool, shuffle: bool },
+        /// The queue ran out and more songs are being fetched to play on.
+        Loading(bool),
         /// The "media keys" setting: off removes the session and its notification.
         Enabled(bool),
         Shutdown,
@@ -497,6 +501,9 @@ impl MediaService {
     }
     pub fn set_flags(&self, liked: bool, shuffle: bool) {
         let _ = self.tx.send(android::Update::Flags { liked, shuffle });
+    }
+    pub fn set_loading(&self, on: bool) {
+        let _ = self.tx.send(android::Update::Loading(on));
     }
     pub fn shutdown(&self) {
         android::set_events(None);

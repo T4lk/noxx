@@ -83,6 +83,18 @@ pub fn set_haptic(f: Box<dyn Fn(HapticKind) + Send + Sync>) {
     system::haptic::set(f);
 }
 
+/// The share sheet ("Share log"): `noxx-android` opens Android's chooser with the text.
+#[cfg(target_os = "android")]
+pub fn set_share_text(f: Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>) {
+    system::share::set(f);
+}
+
+/// Starts logging to `logcat` and `noxx.log`. Call it once `NOXX_DATA_DIR` is set.
+#[cfg(target_os = "android")]
+pub fn start_logging(logcat: Box<dyn log::Log>) {
+    crashlog::start_android(logcat);
+}
+
 /// Keeps the screen on while "Keep awake" holds (music plays): `noxx-android` sets the
 /// window's `FLAG_KEEP_SCREEN_ON`.
 #[cfg(target_os = "android")]

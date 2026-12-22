@@ -576,7 +576,8 @@ pub fn toggle(state: &Entity<AppState>, cx: &mut App) {
 
 /// Opens it where it was last (`snap` = at the Position setting instead, keeping the size).
 fn open(state: Entity<AppState>, auto: bool, snap: bool, cx: &mut App) {
-    if is_open(cx) {
+    // A phone has one window; a keyboard's shortcut must not ask for a second.
+    if cfg!(target_os = "android") || is_open(cx) {
         return;
     }
     let pos = state.read(cx).prefs.mini_pos;

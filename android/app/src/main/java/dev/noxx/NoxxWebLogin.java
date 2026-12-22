@@ -17,6 +17,7 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
+import android.webkit.WebStorage;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
@@ -33,6 +34,9 @@ import java.util.regex.Pattern;
  * can read it (HttpOnly ones too) and close the page. Called from Rust over JNI
  * (crates/noxx-android, module {@code weblogin}): {@link #start}, then poll {@link #result},
  * {@link #handedOff} and {@link #isOpen}; {@link #cancel} on timeout. One sign-in at a time.</p>
+ *
+ * <p>Nothing of the site stays behind: its cookies and storage are cleared when the page closes,
+ * however that happens. noxx keeps the login it took over in its own data folder.</p>
  *
  * <p>Logs (tag {@code noxx-weblogin}) name pages and cookies, never their values or queries.</p>
  */
@@ -245,6 +249,7 @@ public final class NoxxWebLogin {
                 }
                 web.stopLoading();
                 web.destroy();
+                forget();
             }
         });
         // Back goes back in the page first; on its first page it closes the sign-in.
@@ -281,7 +286,6 @@ public final class NoxxWebLogin {
                 }
                 if (has(all.toString(), cookieName)) {
                     Log.i(TAG, "signed in (" + cookieName + " set)");
-                    cookies.flush();
                     // The result before `open` goes false: the poller reads them in that order.
                     result = all.toString();
                     dismiss();
@@ -303,6 +307,18 @@ public final class NoxxWebLogin {
             dismiss();
         }
         return true;
+    }
+
+    /** Wipes what the pages kept on the phone. Nothing else in noxx uses a WebView. A sign-in that
+     *  starts meanwhile clears again before it loads its page. */
+    private static void forget() {
+        WebStorage.getInstance().deleteAllData();
+        final CookieManager cookies = CookieManager.getInstance();
+        cookies.removeAllCookies(new ValueCallback<Boolean>() {
+            @Override public void onReceiveValue(Boolean removed) {
+                cookies.flush();
+            }
+        });
     }
 
     private static void dismiss() {
