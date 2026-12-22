@@ -467,7 +467,13 @@ pub fn to_gpui(c: &cp::Prefs, settings: &Settings, only: &GpuiOnly) -> Prefs {
             "top-center" => MiniPos::TopCenter,
             _ => MiniPos::TopRight,
         },
-        mini_cover: if c.mini.cover == "wavy" { MiniCover::Wavy } else { MiniCover::Record },
+        mini_cover: match c.mini.cover.as_str() {
+            "square" => MiniCover::Square,
+            "wavy" => MiniCover::Wavy,
+            "shapes" => MiniCover::Shapes,
+            _ => MiniCover::Record,
+        },
+        mini_cover_picked: c.mini.cover_picked,
         mini_viz: match c.mini.viz.as_str() {
             "wave" => MiniViz::Wave,
             "dots" => MiniViz::Dots,
@@ -649,7 +655,14 @@ pub fn apply(p: &Prefs, c: &mut cp::Prefs) {
         MiniPos::TopRight => "top-right",
     }
     .into();
-    c.mini.cover = if p.mini_cover == MiniCover::Wavy { "wavy" } else { "record" }.into();
+    c.mini.cover = match p.mini_cover {
+        MiniCover::Square => "square",
+        MiniCover::Record => "record",
+        MiniCover::Wavy => "wavy",
+        MiniCover::Shapes => "shapes",
+    }
+    .into();
+    c.mini.cover_picked = p.mini_cover_picked;
     c.mini.viz = match p.mini_viz {
         MiniViz::Bars => "bars",
         MiniViz::Wave => "wave",
@@ -1530,6 +1543,28 @@ mod tests {
         assert_eq!(p.keys, d.keys);
         assert_eq!((p.autoplay, p.resume_session, p.crossfade, p.rail), (d.autoplay, d.resume_session, d.crossfade, d.rail));
         assert_eq!((p.noxx_layout, p.theme_mode, p.lyrics_ease), (d.noxx_layout, d.theme_mode, d.lyrics_ease));
+    }
+
+    #[test]
+    fn mini_cover_from_any_file() {
+        let read = |mini: &str| {
+            let c: cp::Prefs = serde_json::from_str(&format!(r#"{{"mini":{mini}}}"#)).unwrap();
+            let p = to_gpui(&c, &Settings::default(), &GpuiOnly::default());
+            (p.mini_cover, p.mini_cover_picked)
+        };
+        // Files from before the choice, without it, and with a value this version doesn't know.
+        assert_eq!(read(r#"{"cover":"record"}"#), (MiniCover::Record, false));
+        assert_eq!(read(r#"{"cover":"wavy"}"#), (MiniCover::Wavy, false));
+        assert_eq!(read("{}"), (MiniCover::Record, false));
+        assert_eq!(read(r#"{"cover":"hologram"}"#), (MiniCover::Record, false));
+        for (v, _) in MiniCover::ALL {
+            let mut p = to_gpui(&cp::Prefs::default(), &Settings::default(), &GpuiOnly::default());
+            (p.mini_cover, p.mini_cover_picked) = (v, true);
+            let mut c = cp::Prefs::default();
+            apply(&p, &mut c);
+            let p = to_gpui(&c, &Settings::default(), &GpuiOnly::default());
+            assert_eq!((p.mini_cover, p.mini_cover_picked), (v, true));
+        }
     }
 
     #[test]

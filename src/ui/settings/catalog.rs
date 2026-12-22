@@ -185,7 +185,7 @@ pub const DEFS: &[Def] = &[
     Def { group: "Full-screen karaoke", id: "viz-sens", title: "Visualizer sensitivity", desc: "Higher makes the bars taller, here and in the player bar.", keys: "", ..D },
     Def { group: "Mini player", id: "mini-open", title: "Mini player", desc: "A small always-on-top window with the playing song.", keys: "open close", ..D },
     Def { group: "Mini player", id: "mini-pos", title: "Where it opens", desc: "You can drag it anywhere afterwards.", keys: "position top left centre center right", ..D },
-    Def { group: "Mini player", id: "mini-cover", title: "Cover", desc: "A spinning record or a wavy shape.", keys: "record wavy shape", ..D },
+    Def { group: "Mini player", id: "mini-cover", title: "Cover", desc: "A still square, a spinning record, a wavy shape, or shapes that move with the music. Right-click the mini player to change it there.", keys: "rounded square record spinning wavy shape cookie visualizer", ..D },
     Def { group: "Mini player", id: "mini-viz", title: "Visualizer", desc: "How the mini player shows the music moving.", keys: "bars wave dots off", ..D },
     Def { group: "Mini player", id: "mini-min", title: "Open when noxx is minimized", desc: "Opens while the main window is minimized or in the tray, and closes when it comes back.", keys: "minimised tray", ..D },
     Def { group: "Motion", id: "frame-rate", title: "Animation frame rate", desc: "How smoothly covers, visualizers and lyrics move. Match display follows your monitor. Works the same with Performance mode on or off.", keys: "fps 30 60 120 hz smooth animations", ..D },
@@ -346,7 +346,7 @@ const DESKTOP_ONLY: &[&str] = &[
     "no-hand", "mini-open", "mini-pos", "mini-cover", "mini-viz", "mini-min",
     "discord", "dc-shows", "dc-line1", "dc-line2", "dc-image", "dc-large-text", "dc-logo", "dc-time", "dc-listen",
     "dc-custom-label", "dc-custom-url", "dc-paused", "dc-reset", "yt-tools", "tools", "logs",
-    "tray", "media-keys", "multi", "keys", "updates",
+    "tray", "autostart", "autostart-tray", "media-keys", "multi", "keys", "updates",
     // Android routes the sound itself (headphones and Bluetooth take over on their own);
     // cpal's list there also holds the earpiece and telephony outputs, and pinning one
     // would stop the output following what is plugged in.

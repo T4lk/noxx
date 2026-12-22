@@ -567,8 +567,18 @@ pub enum MiniPos {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MiniCover {
+    /// A still cover with rounded corners.
+    Square,
+    /// A record that turns while music plays.
     Record,
+    /// The slowly turning scalloped cover.
     Wavy,
+    /// The app's shapes, morphing and moving with the music.
+    Shapes,
+}
+
+impl MiniCover {
+    pub const ALL: [(MiniCover, &'static str); 4] = [(MiniCover::Square, "Square"), (MiniCover::Record, "Record"), (MiniCover::Wavy, "Wavy"), (MiniCover::Shapes, "Visualizer")];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -978,6 +988,9 @@ pub struct Prefs {
     pub tvk_viz_lyrics: bool,
     pub mini_pos: MiniPos,
     pub mini_cover: MiniCover,
+    /// `mini_cover` was picked for every size. Until then the smallest layout keeps its
+    /// rounded square.
+    pub mini_cover_picked: bool,
     pub mini_viz: MiniViz,
     pub mini_on_minimize: bool,
     pub perf_mode: bool,
@@ -1155,6 +1168,7 @@ impl Default for Prefs {
             tvk_viz_lyrics: false,
             mini_pos: MiniPos::TopRight,
             mini_cover: MiniCover::Record,
+            mini_cover_picked: false,
             mini_viz: MiniViz::Bars,
             mini_on_minimize: false,
             perf_mode: false,

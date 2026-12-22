@@ -408,8 +408,10 @@ impl Default for NowPlayingPrefs {
 pub struct MiniPrefs {
     /// "top-right" | "top-left" | "top-center"
     pub pos: String,
-    /// "record" | "wavy"
+    /// "square" | "record" | "wavy" | "shapes"
     pub cover: String,
+    /// The cover was picked for every size, the smallest included.
+    pub cover_picked: bool,
     /// "bars" | "wave" | "dots" | "off"
     pub viz: String,
     pub on_minimize: bool,
@@ -417,7 +419,7 @@ pub struct MiniPrefs {
 
 impl Default for MiniPrefs {
     fn default() -> Self {
-        MiniPrefs { pos: "top-right".into(), cover: "record".into(), viz: "bars".into(), on_minimize: false }
+        MiniPrefs { pos: "top-right".into(), cover: "record".into(), cover_picked: false, viz: "bars".into(), on_minimize: false }
     }
 }
 

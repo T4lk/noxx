@@ -64,7 +64,7 @@ impl NoxxApp {
         m.insert("np-glow", self.sw("np-glow", |p| p.np_glow, |p, v| p.np_glow = v, cx));
         m.insert("np-glow-k", self.slide("np-glow-k", (0.0, 100.0, 5.0), 60.0, None, |p| p.np_glow_intensity, |p, v| p.np_glow_intensity = v, pct, false, cx));
         m.insert("mini-pos", self.seg("mini-pos", &[(MiniPos::TopLeft, "Top left"), (MiniPos::TopCenter, "Top centre"), (MiniPos::TopRight, "Top right")], |p| p.mini_pos, |p, v| p.mini_pos = v, cx));
-        m.insert("mini-cover", self.seg("mini-cover", &[(MiniCover::Record, "Record"), (MiniCover::Wavy, "Wavy shape")], |p| p.mini_cover, |p, v| p.mini_cover = v, cx));
+        m.insert("mini-cover", self.seg("mini-cover", &MiniCover::ALL, |p| p.mini_cover, |p, v| (p.mini_cover, p.mini_cover_picked) = (v, true), cx));
         m.insert(
             "mini-viz",
             self.seg("mini-viz", &[(MiniViz::Bars, "Bars"), (MiniViz::Wave, "Wave"), (MiniViz::Dots, "Dots"), (MiniViz::Off, "Off")], |p| p.mini_viz, |p, v| p.mini_viz = v, cx),

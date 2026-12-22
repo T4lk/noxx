@@ -17,6 +17,9 @@
 //!   next open while that display is connected. The first time, and whenever the Position
 //!   setting changes, it goes to the top-left / top-centre / top-right of the main window's
 //!   display (16 px margin), keeping its size;
+//! - while the pointer is over it, the corner nearest to it shows a handle to resize from
+//!   ([`nearest_corner`]);
+//! - a right-click picks how the cover looks ([`MiniCover`]);
 //! - drag it anywhere to move it; double-click it (or the hover "Open noxx" button) to
 //!   bring noxx back and close it;
 //! - the wheel changes the volume; Space plays/pauses, Left/Right seek, Up/Down change the
@@ -25,6 +28,7 @@
 //! Closing it never quits noxx (`main.rs` quits when the *main* window closes), and quitting
 //! closes it ([`close`] from `on_app_quit`).
 
+use super::cover_sprite as sprite;
 use super::expressive::{COOKIE_9, SOFT_BURST};
 use super::images::{self, Images};
 use super::shapes;
@@ -119,6 +123,20 @@ const WAVY_AMP: f32 = 3.2;
 const WAVY_SHADOW_Y: f32 = 6.0;
 const WAVY_SHADOW_SIGMA: f32 = 7.0;
 const WAVY_SHADOW_A: f32 = 0.45;
+/// The visualizer cover's box: its shapes never reach past it.
+const SHAPE_PX: f32 = 104.0;
+/// The turning cover is drawn at most this often, whatever the frame-rate setting.
+const COVER_EVERY: Duration = Duration::from_millis(15);
+/// The corner handle: its grab area, how far the drawn mark sits from the edges and slides.
+const CORNER: f32 = 24.0;
+const MARK_INSET: f32 = 3.0;
+const MARK_SLIDE: f32 = 5.0;
+/// How far past the middle the pointer goes before the handle changes corners.
+const CORNER_HOLD: f32 = 14.0;
+/// The cover menu: one choice's largest width, its height, the line above.
+const MENU_ITEM_W: f32 = 84.0;
+const MENU_ITEM_H: f32 = 30.0;
+const MENU_HEAD_H: f32 = 18.0;
 /// Waves of the cookie (mini.html:110 `WAVES = 12`).
 const WAVES: f32 = 12.0;
 /// Visualizer level easing per 60 Hz rAF frame: up .55, down .18, idle .06 when paused or
@@ -262,6 +280,104 @@ fn strip_ctl(h: f32) -> f32 {
     (h * 0.4).clamp(28.0, 34.0)
 }
 
+/// The cover style at a layout: the smallest one keeps its rounded square until a style was
+/// picked.
+pub fn cover_for(shape: Shape, cover: MiniCover, picked: bool) -> MiniCover {
+    if shape == Shape::Strip && !picked { MiniCover::Square } else { cover }
+}
+
+/// The corner nearest to the pointer at (`x`, `y`) in a `w`×`h` window. The one shown before
+/// stays until the pointer is [`CORNER_HOLD`] past the middle, so it doesn't flicker there.
+pub fn nearest_corner(last: Option<Edge>, x: f32, y: f32, w: f32, h: f32) -> Edge {
+    let side = |v: f32, len: f32, last: Option<i8>| -> i8 {
+        let past = v - len / 2.0;
+        match last {
+            Some(s) if past.abs() < CORNER_HOLD.min(len / 8.0) => s,
+            _ if past < 0.0 => -1,
+            _ => 1,
+        }
+    };
+    (side(x, w, last.map(|e| e.0)), side(y, h, last.map(|e| e.1)))
+}
+
+/// The grab area `(x, y, side)` of a corner's handle. It lies under the buttons, the seek bar
+/// and the cover, so where they meet the controls win.
+pub fn corner_area(e: Edge, w: f32, h: f32) -> (f32, f32, f32) {
+    (if e.0 < 0 { 0.0 } else { w - CORNER }, if e.1 < 0 { 0.0 } else { h - CORNER }, CORNER)
+}
+
+/// The cover menu in a `w`×`h` window: the width of one choice, and the whole panel's
+/// `(x, y, w, h)`.
+pub fn menu_at(w: f32, h: f32) -> (f32, (f32, f32, f32, f32)) {
+    let n = MiniCover::ALL.len() as f32;
+    let item = ((w - 24.0 - 8.0) / n).min(MENU_ITEM_W);
+    let (pw, ph) = (item * n + 8.0, MENU_HEAD_H + MENU_ITEM_H + 12.0);
+    (item, ((w - pw) / 2.0, (h - ph) / 2.0, pw, ph))
+}
+
+/// How fast the cover turns (0..1) `dt` seconds later: it gets going and runs down smoothly.
+fn coast(speed: f32, on: bool, dt: f32) -> f32 {
+    let goal = if on { 1.0 } else { 0.0 };
+    let v = speed + (goal - speed) * (1.0 - (-dt * if on { 8.0 } else { 5.0 }).exp());
+    if (v - goal).abs() < 0.02 { goal } else { v }
+}
+
+/// What decides whether the mini player asks for frames.
+#[derive(Clone, Copy, Debug)]
+struct Moving {
+    /// On screen, not minimized.
+    shown: bool,
+    playing: bool,
+    /// Reduced motion or performance mode.
+    still: bool,
+    strip: bool,
+    cover: MiniCover,
+    viz: bool,
+    /// The cover's speed ([`coast`]).
+    speed: f32,
+    levels_moving: bool,
+}
+
+/// Something drawn moves: the cover (also while it runs down after a pause), the badge, the
+/// visualizer until it is flat. Nothing while hidden, paused or, for the cover, held still.
+fn frames_wanted(m: Moving) -> bool {
+    if !m.shown {
+        return false;
+    }
+    let turning = !m.still && m.cover != MiniCover::Square && (m.playing || m.speed > 0.0);
+    let badge = !m.still && !m.strip && m.playing;
+    let hears = (m.viz && !m.strip) || (m.cover == MiniCover::Shapes && !m.still);
+    turning || badge || (hears && (m.playing || m.levels_moving))
+}
+
+/// The visualizer cover's outline ([`shapes::K`] radii, 1 at most): `e` of the way from shape
+/// `a` to `b`, turned by `turn`, its edge pushed out by the levels, bass at the top and the
+/// same on both sides. `None` = held still.
+fn music_shape(a: &[f32], b: &[f32], e: f32, turn: f32, levels: Option<&[f32; BANDS]>) -> Vec<f32> {
+    let bass = levels.map_or(0.0, |l| l[..8].iter().sum::<f32>() / 8.0);
+    let around = |l: &[f32; BANDS], i: usize| {
+        let near = &l[i.saturating_sub(3)..(i + 4).min(BANDS)];
+        near.iter().sum::<f32>() / near.len() as f32
+    };
+    (0..shapes::K)
+        .map(|k| {
+            let at = -PI + TAU * k as f32 / shapes::K as f32;
+            let r = shapes::radius_at(a, b, e, at - turn);
+            let push = match levels {
+                None => 0.92,
+                Some(l) => {
+                    let from_top = (at + PI / 2.0).rem_euclid(TAU);
+                    let band = from_top.min(TAU - from_top) / PI * (BANDS - 1) as f32;
+                    let (i, t) = (band as usize, band.fract());
+                    let level = around(l, i.min(BANDS - 1)) * (1.0 - t) + around(l, (i + 1).min(BANDS - 1)) * t;
+                    0.82 + 0.08 * bass + 0.1 * level
+                }
+            };
+            (r * push).clamp(0.0, 1.0)
+        })
+        .collect()
+}
+
 /// Where the hover pill floats, `(x, y)`: over the cover (strip, card) or in the top-right
 /// corner (tall). It never takes room from the layout, so nothing moves under the pointer.
 pub fn cluster_at(p: &Plan, w: f32, h: f32) -> (f32, f32) {
@@ -294,8 +410,11 @@ pub fn wheel_volume(delta: ScrollDelta, per_notch: Option<f32>) -> f32 {
 /// its edge moved by about a third of a device pixel (the wavy cover turns very slowly).
 fn cover_moved(mode: MiniCover, from: f32, to: f32, dev: f32) -> bool {
     let r = match mode {
+        MiniCover::Square => return false,
         MiniCover::Record => LABEL_PX / 2.0,
         MiniCover::Wavy => WAVY_R,
+        // Its clock counts drawn frames.
+        MiniCover::Shapes => return from != to,
     };
     let d = (to - from).rem_euclid(TAU);
     d.min(TAU - d) * r * dev >= 0.35
@@ -612,6 +731,8 @@ struct Covers {
     art: Option<(ArtKey, Arc<Vec<u8>>)>,
     /// Art being prepared.
     loading: Option<ArtKey>,
+    /// The art at the visualizer cover's size, and what it was made from.
+    shaped: Option<(ArtKey, u32, Arc<sprite::Art>)>,
     shown: Option<Sprite>,
     /// Rendered for the next frame (swapped in by the frame loop).
     next: Option<Sprite>,
@@ -647,6 +768,18 @@ pub struct MiniPlayer {
     hover_win: bool,
     hover_win_gen: u64,
     hover_win_at: Instant,
+    /// The corner with the handle and the one it left, which fades out.
+    corner: Option<Edge>,
+    corner_old: Option<Edge>,
+    corner_gen: u64,
+    /// The cover menu is open; it stays on screen until its fade is over.
+    menu: bool,
+    menu_gen: u64,
+    menu_shown: bool,
+    menu_timer: Task<()>,
+    /// The menu's highlighted choice and the one it slides from.
+    pick: (usize, usize),
+    pick_gen: u64,
     _hover_poll: Task<()>,
     /// The seek bar: hovered (and when that changed, for the knob), and a drag's preview.
     hover_bar: bool,
@@ -681,6 +814,16 @@ pub struct MiniPlayer {
     /// Record angle and wave phase (radians), advanced while playing.
     spin: f32,
     phase: f32,
+    /// How fast the cover turns: 1 while playing, running down to 0 after a pause.
+    speed: f32,
+    /// The cover style on screen, and a counter that replays its fade.
+    cover: MiniCover,
+    cover_gen: u64,
+    /// The visualizer cover: its shapes, and the frame it is at.
+    morph: shapes::BarMorph,
+    picker: shapes::Picker,
+    beat: f32,
+    last_cover: Instant,
     /// Eased visualizer levels and their latest targets (mini.html `st.levels` / `st.target`).
     levels: [f32; BANDS],
     target: [f32; BANDS],
@@ -734,10 +877,11 @@ impl MiniPlayer {
         let vs = window.viewport_size();
         let plan = plan(f32::from(vs.width), f32::from(vs.height), true, false);
         let now = Instant::now();
-        let (track, playing, liked) = {
+        let (track, playing, liked, cover) = {
             let s = state.read(cx);
+            let cover = cover_for(plan.shape, s.prefs.mini_cover, s.prefs.mini_cover_picked);
             let t = s.player.current.as_ref();
-            (t.map(|t| SharedString::from(t.key.clone())), s.player.playing, t.is_some_and(|t| s.is_liked(&t.key)))
+            (t.map(|t| SharedString::from(t.key.clone())), s.player.playing, t.is_some_and(|t| s.is_liked(&t.key)), cover)
         };
         Self {
             state,
@@ -752,6 +896,15 @@ impl MiniPlayer {
             hover_win: false,
             hover_win_gen: 0,
             hover_win_at: now,
+            corner: None,
+            corner_old: None,
+            corner_gen: 0,
+            menu: false,
+            menu_gen: 0,
+            menu_shown: false,
+            menu_timer: Task::ready(()),
+            pick: (0, 0),
+            pick_gen: 0,
             _hover_poll: hover_poll,
             hover_bar: false,
             bar_gen: 0,
@@ -777,6 +930,13 @@ impl MiniPlayer {
             sf: window.scale_factor().max(0.5),
             spin: 0.0,
             phase: 0.0,
+            speed: if playing { 1.0 } else { 0.0 },
+            cover,
+            cover_gen: 0,
+            morph: shapes::BarMorph::new(),
+            picker: shapes::Picker::new(now.elapsed().as_nanos() as u64 ^ std::process::id() as u64),
+            beat: 0.0,
+            last_cover: now,
             levels: [0.0; BANDS],
             target: [0.0; BANDS],
             last_levels: None,
@@ -794,15 +954,26 @@ impl MiniPlayer {
     /// after the hover buttons have faded out (they then leave the layout).
     fn poll_hover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let vs = window.viewport_size();
-        let on = sysw::cursor_in(window).is_some_and(|p| {
-            let (x, y) = (f32::from(p.x), f32::from(p.y));
-            x >= 0.0 && y >= 0.0 && x < f32::from(vs.width) && y < f32::from(vs.height)
-        });
+        let (w, h) = (f32::from(vs.width), f32::from(vs.height));
+        let at = sysw::cursor_in(window).map(|p| (f32::from(p.x), f32::from(p.y))).filter(|(x, y)| *x >= 0.0 && *y >= 0.0 && *x < w && *y < h);
+        let on = at.is_some();
+        // The corner being dragged keeps its handle, also when the pointer runs ahead.
+        let corner = match self.resize.map(|r| r.edge) {
+            Some(e) => Some(e).filter(|e| e.0 != 0 && e.1 != 0),
+            None if self.menu => None,
+            None => at.map(|(x, y)| nearest_corner(self.corner, x, y, w, h)),
+        };
+        if corner != self.corner {
+            self.corner_old = std::mem::replace(&mut self.corner, corner);
+            self.corner_gen += 1;
+            cx.notify();
+        }
         if on != self.hover_win {
             self.hover_win = on;
             self.hover_win_gen += 1;
             self.hover_win_at = Instant::now();
             if !on {
+                self.close_menu(cx);
                 // No element gets a "left" event when the pointer leaves the window.
                 self.hover = None;
                 if std::mem::take(&mut self.hover_disc) {
@@ -821,6 +992,172 @@ impl MiniPlayer {
     /// The hover buttons are on screen: shown, or still fading out.
     fn hover_buttons(&self) -> bool {
         self.hover_win || (self.hover_win_gen > 0 && self.hover_win_at.elapsed() < Duration::from_millis(motion::FADE_MS + 20))
+    }
+
+    // ---------------------------------------------- the cover menu
+
+    fn toggle_menu(&mut self, cx: &mut Context<Self>) {
+        if self.menu {
+            return self.close_menu(cx);
+        }
+        let now = MiniCover::ALL.iter().position(|(v, _)| *v == self.cover).unwrap_or(0);
+        self.pick = (now, now);
+        self.pick_gen = 0;
+        self.menu = true;
+        self.menu_shown = true;
+        self.menu_gen += 1;
+        cx.notify();
+    }
+
+    fn close_menu(&mut self, cx: &mut Context<Self>) {
+        if !self.menu {
+            return;
+        }
+        self.menu = false;
+        self.menu_gen += 1;
+        self.menu_timer = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(motion::MENU_MS + 20)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.menu_shown = this.menu;
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
+    fn pick_cover(&mut self, i: usize, cx: &mut Context<Self>) {
+        if self.pick.1 != i {
+            self.pick = (self.pick.1, i);
+            self.pick_gen += 1;
+        }
+        let v = MiniCover::ALL[i].0;
+        self.state.update(cx, |s, cx| s.update_prefs(cx, |p| (p.mini_cover, p.mini_cover_picked) = (v, true)));
+        cx.notify();
+    }
+
+    /// The choices over the mini player; a click beside them closes it.
+    fn cover_menu(&mut self, w: f32, h: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.menu_shown {
+            return None;
+        }
+        let open = self.menu;
+        let (item, (x, y, pw, ph)) = menu_at(w, h);
+        let (from, to) = self.pick;
+        let left = move |i: usize| 4.0 + i as f32 * item;
+        let thumb = div().absolute().top_0().h(px(MENU_ITEM_H)).w(px(item)).rounded(rad(MENU_ITEM_H / 2.0)).bg(c(ACCENT));
+        let thumb: AnyElement = if self.pick_gen == 0 {
+            thumb.left(px(left(to))).into_any_element()
+        } else {
+            thumb
+                .with_animation(("mini-menu-thumb", self.pick_gen), motion::anim(motion::FADE_MS), move |d, t| d.left(px(left(from) + (left(to) - left(from)) * t)))
+                .into_any_element()
+        };
+        let clear = c(TEXT).opacity(0.0);
+        let mut row = div().relative().flex().px(px(4.0)).child(thumb);
+        for (i, (_, label)) in MiniCover::ALL.iter().enumerate() {
+            let on = i == to;
+            let hover = if on { clear } else { c(TEXT).opacity(0.08) };
+            let press = if on { clear } else { c(TEXT).opacity(0.14) };
+            row = row.child(
+                self.surface(&format!("mini-cover-{i}"), clear, hover, press, MENU_ITEM_H / 2.0, cx)
+                    .w(px(item))
+                    .h(px(MENU_ITEM_H))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if on { c(ON_ACCENT) } else { c(TEXT) })
+                    .child(*label)
+                    .when(open, |d| d.on_click(cx.listener(move |this, _, _, cx| this.pick_cover(i, cx)))),
+            );
+        }
+        let panel = div()
+            .id("mini-menu")
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(pw))
+            .h(px(ph))
+            .py(px(6.0))
+            .rounded(rad(CARD_RADIUS))
+            .bg(solid(RAISED))
+            .flex()
+            .flex_col()
+            .occlude()
+            .child(div().h(px(MENU_HEAD_H)).px(px(12.0)).text_size(px(11.0)).text_color(c(DIM)).child("Cover"))
+            .child(row);
+        let under = div().id("mini-menu-under").absolute().top_0().left_0().size_full().when(open, |d| {
+            d.occlude().on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.close_menu(cx);
+                }),
+            )
+        });
+        Some(
+            under
+                .child(panel)
+                .with_animation(("mini-menu-fade", self.menu_gen), motion::anim(motion::MENU_MS), move |d, t| d.opacity(if open { t } else { 1.0 - t }))
+                .into_any_element(),
+        )
+    }
+
+    // ---------------------------------------------- the corner handle
+
+    /// The mark in corner `e`: a short arc along the rounded corner, light on dark so it reads
+    /// over any cover.
+    fn corner_mark(&self, e: Edge, on: bool) -> AnyElement {
+        let r = f32::from(rad(CARD_RADIUS)).clamp(6.0, CORNER - 2.0 * MARK_INSET - 2.0);
+        let (line, under) = (c(TEXT), solid(RAISED));
+        let mark = canvas(
+            |_, _, _| (),
+            move |b, _, window, _| {
+                let far = |v: f32, len: f32, s: i8| if s < 0 { v + MARK_INSET + r } else { v + len - MARK_INSET - r };
+                let x = far(f32::from(b.origin.x), CORNER, e.0);
+                let y = far(f32::from(b.origin.y), CORNER, e.1);
+                let mid = (e.1 as f32).atan2(e.0 as f32);
+                for (width, color) in [(5.5, under), (2.5, line)] {
+                    let mut p = stroke(width);
+                    for i in 0..=12 {
+                        let a = mid + (i as f32 / 12.0 - 0.5) * PI / 2.0;
+                        let at = point(px(x + r * a.cos()), px(y + r * a.sin()));
+                        if i == 0 { p.move_to(at) } else { p.line_to(at) }
+                    }
+                    if let Ok(path) = p.build() {
+                        window.paint_path(path, color);
+                    }
+                }
+            },
+        )
+        .size_full();
+        div()
+            .absolute()
+            .size(px(CORNER))
+            .child(mark)
+            .with_animation((if on { "mini-corner-in" } else { "mini-corner-out" }, self.corner_gen), motion::anim(motion::FADE_MS), move |d, t| {
+                let t = if on { t } else { 1.0 - t };
+                let inset = px(MARK_SLIDE * (1.0 - t));
+                let d = if e.0 < 0 { d.left(inset) } else { d.right(inset) };
+                let d = if e.1 < 0 { d.top(inset) } else { d.bottom(inset) };
+                d.opacity(t)
+            })
+            .into_any_element()
+    }
+
+    fn corner_marks(&self) -> Vec<AnyElement> {
+        let mut v = Vec::new();
+        v.extend(self.corner_old.map(|e| self.corner_mark(e, false)));
+        v.extend(self.corner.map(|e| self.corner_mark(e, true)));
+        v
+    }
+
+    fn corner_grip(&self, w: f32, h: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let e = self.corner?;
+        let (x, y, side) = corner_area(e, w, h);
+        Some(self.grip("mini-corner", e, cx).left(px(x)).top(px(y)).size(px(side)).into_any_element())
     }
 
     // ---------------------------------------------- buttons
@@ -1333,19 +1670,21 @@ impl MiniPlayer {
 
     // ---------------------------------------------- frame loop
 
-    /// Something drawn moves: the record / waves / badge while playing (not with reduced
-    /// motion), or the visualizer, also while it falls to the idle line after a pause.
-    /// Nothing while the window is hidden, and nothing in the strip, which only has the
-    /// seek bar (repainted a few times a second instead).
+    /// Whether something drawn moves ([`frames_wanted`]). A strip with a still cover only has
+    /// the seek bar, which is repainted a few times a second instead.
     fn wants_frames(&self, window: &Window, cx: &App) -> bool {
-        if self.plan.shape == Shape::Strip || !shown_on_screen(window) {
-            return false;
-        }
         let s = self.state.read(cx);
         let p = &s.prefs;
-        let turns = s.player.playing && !(p.reduce_motion || p.perf_mode);
-        let viz = p.mini_viz != MiniViz::Off && (s.player.playing || self.levels_moving);
-        turns || viz
+        frames_wanted(Moving {
+            shown: shown_on_screen(window),
+            playing: s.player.playing,
+            still: p.reduce_motion || p.perf_mode,
+            strip: self.plan.shape == Shape::Strip,
+            cover: self.cover,
+            viz: p.mini_viz != MiniViz::Off,
+            speed: self.speed,
+            levels_moving: self.levels_moving,
+        })
     }
 
     /// Starts the frame loop if something moves (Tauri drew on every `requestAnimationFrame`,
@@ -1377,6 +1716,8 @@ impl MiniPlayer {
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.wants_frames(window, cx) {
             self.looping = false;
+            // The last frame, where everything came to rest.
+            cx.notify();
             return false;
         }
         let now = Instant::now();
@@ -1393,15 +1734,20 @@ impl MiniPlayer {
             let s = self.state.read(cx);
             (s.player.playing, s.player.loading, s.prefs.mini_viz, s.prefs.reduce_motion || s.prefs.perf_mode)
         };
+        self.speed = if still { 0.0 } else { coast(self.speed, playing, dt) };
+        self.spin = turned(self.spin, self.speed, dt, TAU / RECORD_TURN_S);
+        self.phase = turned(self.phase, self.speed, dt, WAVE_SPEED);
+        let shaped = self.cover == MiniCover::Shapes && !still;
+        if shaped {
+            self.morph.advance(dt * 1000.0 * self.speed, &mut self.picker);
+        }
         if playing && !still {
-            self.spin = (self.spin + dt * TAU / RECORD_TURN_S) % TAU;
-            self.phase = (self.phase + dt * WAVE_SPEED) % TAU;
             if motion::shapes_move() {
                 self.badge = (self.badge + dt * 1000.0 / motion::scaled(16_000) as f32).fract();
             }
         }
         // Levels: new targets at the Tauri rate, eased every frame.
-        if viz != MiniViz::Off {
+        if viz != MiniViz::Off || shaped {
             if playing && !loading && self.last_levels.is_none_or(|t| now - t >= LEVELS_EVERY) {
                 let spec = self.state.read(cx).backend().spectrum();
                 if spec.len() >= BANDS {
@@ -1418,12 +1764,15 @@ impl MiniPlayer {
                 self.covers.old.push(old.img);
             }
         }
-        if playing && !still {
-            let ahead = interval.as_secs_f32();
-            let mode = self.state.read(cx).prefs.mini_cover;
+        if self.cover != MiniCover::Square && !still && now - self.last_cover >= COVER_EVERY && (self.speed > 0.0 || (shaped && self.levels_moving)) {
+            self.last_cover = now;
+            let ahead = interval.max(COVER_EVERY).as_secs_f32();
+            let mode = self.cover;
+            self.beat = (self.beat + 1.0) % 1e6;
             let at = match mode {
-                MiniCover::Record => (self.spin + ahead * TAU / RECORD_TURN_S) % TAU,
-                MiniCover::Wavy => (self.phase + ahead * WAVE_SPEED) % TAU,
+                MiniCover::Record => turned(self.spin, self.speed, ahead, TAU / RECORD_TURN_S),
+                MiniCover::Wavy => turned(self.phase, self.speed, ahead, WAVE_SPEED),
+                MiniCover::Square | MiniCover::Shapes => self.beat,
             };
             let dev = self.k * self.sf;
             if self.covers.shown.as_ref().is_none_or(|s| cover_moved(mode, s.at, at, dev)) {
@@ -1501,16 +1850,31 @@ impl MiniPlayer {
     /// Rasterises the cover at angle / phase `at` on a worker. While the frame loop runs the
     /// result waits in `next` for the following tick; otherwise it is shown at once.
     fn render_cover(&mut self, at: f32, cx: &mut Context<Self>) {
-        let mode = self.state.read(cx).prefs.mini_cover;
+        let mode = self.cover;
         let (Some((_, art)), Some(key)) = (self.covers.art.clone(), self.sprite_key(mode)) else { return };
         if self.covers.job {
             return;
         }
         self.covers.job = true;
         let k = key.clone();
+        let still = {
+            let p = &self.state.read(cx).prefs;
+            p.reduce_motion || p.perf_mode
+        };
+        let (a, b) = self.morph.profiles();
+        let outline = if mode == MiniCover::Shapes { music_shape(a, b, self.morph.e(), self.phase, (!still).then_some(&self.levels)) } else { Vec::new() };
+        let shaped = self.covers.shaped.clone();
         let task = cx.background_executor().spawn(async move {
             let dev = k.k * k.sf;
-            match k.mode {
+            let (n, px) = match k.mode {
+                MiniCover::Square => return (0, Vec::new(), shaped),
+                MiniCover::Shapes => {
+                    let n = (SHAPE_PX * dev).round().max(1.0) as u32;
+                    let ready = shaped.filter(|(a, side, _)| *a == k.art && *side == n);
+                    let ready = ready.or_else(|| Some((k.art.clone(), n, Arc::new(sprite::Art::from_bgra(k.art.n, k.art.n, &art, n)?))));
+                    let px = raster_shape(ready.as_ref().map(|r| &*r.2), n, dev, &outline);
+                    return (n, px, ready);
+                }
                 MiniCover::Record => {
                     let n = (LABEL_PX * dev).round().max(1.0) as u32;
                     (n, raster_label(&art, k.art.n, n, at))
@@ -1519,12 +1883,14 @@ impl MiniPlayer {
                     let nb = (WAVY_PX * dev).round().max(1.0) as u32;
                     raster_wavy(&art, k.art.n, nb, dev, at)
                 }
-            }
+            };
+            (n, px, shaped)
         });
         cx.spawn(async move |this, cx| {
-            let (n, px) = task.await;
+            let (n, px, shaped) = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.covers.job = false;
+                this.covers.shaped = shaped;
                 let Some(img) = bgra_image(n, px) else { return };
                 let sprite = Sprite { key, at, img, n };
                 if this.looping {
@@ -1543,8 +1909,10 @@ impl MiniPlayer {
     }
 
     /// The turning record or wavy cover with its progress ring, `bx` across; a click plays
-    /// or pauses, hovering shows the hint.
-    fn turning_cover(&mut self, bx: f32, mode: MiniCover, frac: f32, has_art: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// or pauses, hovering shows the hint. In the strip (`bare`) it is part of the drag area,
+    /// under the hover pill. The rounded square has no ring.
+    fn turning_cover(&mut self, bx: f32, mode: MiniCover, frac: f32, art: Option<&str>, bare: bool, cx: &mut Context<Self>) -> AnyElement {
+        let has_art = art.is_some();
         let k = self.k;
         let playing = self.playing;
         let accent = c(ACCENT);
@@ -1566,7 +1934,8 @@ impl MiniPlayer {
             let (x, y) = (f32::from(ctr.x), f32::from(ctr.y));
             match mode {
                 // <circle r=58> rotated -90°, dots `0 7` (mini.html:26, :81).
-                MiniCover::Record => paint_ring(&outline(x, y, 58.0 * k, 0.0, 0.0), frac, 7.0 * k, line, accent, faint, window),
+                MiniCover::Square => {}
+                MiniCover::Record | MiniCover::Shapes => paint_ring(&outline(x, y, 58.0 * k, 0.0, 0.0), frac, 7.0 * k, line, accent, faint, window),
                 // cookie(62, 56.5, 3.6) with pathLength 1000, dots `0 17` (mini.html:29, :125).
                 MiniCover::Wavy => {
                     let pts = outline(x, y, 56.5 * k, 3.6 * k, phase);
@@ -1599,6 +1968,17 @@ impl MiniPlayer {
             .size(px(box_px))
         };
         let cover: AnyElement = match mode {
+            MiniCover::Square => flat_cover(art, bx),
+            // The art in the app's shapes, their edge moving with the music.
+            MiniCover::Shapes => div()
+                .relative()
+                .size(px(SHAPE_PX * k))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(sprite_el(SHAPE_PX * k))
+                .when(!has_art, |d| d.child(svg().path(IconName::Music.path()).size(px((SHAPE_PX * k * 0.36).round())).text_color(c(MUTE))))
+                .into_any_element(),
             // A light record turning once every 9 s with its art label, a hole in the middle
             // (mini.html:33-37). Disc and hole are round, so only the label is rotated.
             MiniCover::Record => {
@@ -1644,6 +2024,9 @@ impl MiniPlayer {
                 .when(!has_art, |d| d.child(svg().path(IconName::Music.path()).size(px((WAVY_PX * k * 0.36).round())).text_color(c(MUTE))))
                 .into_any_element(),
         };
+        if bare {
+            return div().relative().size(px(bx)).flex_none().flex().items_center().justify_center().child(ring).child(cover).into_any_element();
+        }
         let play_glyph = if playing { IconName::Pause } else { IconName::Play };
         let hint_px = (34.0 * k.sqrt()).round();
         let hint = div()
@@ -1762,7 +2145,7 @@ impl Render for MiniPlayer {
         }
         let vs = window.viewport_size();
         let (vw, vh) = (f32::from(vs.width), f32::from(vs.height));
-        let (playing, now_ms, dur_ms, title, artist, art, track, liked, cover_mode, viz, volume, next) = {
+        let (playing, now_ms, dur_ms, title, artist, art, track, liked, (cover_pref, picked), viz, volume, next, still) = {
             let s = self.state.read(cx);
             let p = &s.player;
             let (title, artist, art) = match &p.current {
@@ -1773,7 +2156,7 @@ impl Render for MiniPlayer {
             let liked = p.current.as_ref().is_some_and(|t| s.is_liked(&t.key));
             let next = track.is_some().then(|| p.upcoming(1).into_iter().next()).flatten();
             let next = next.map(|t| format!("Next: {} - {}", one_line(&t.title), one_line(&t.artist)));
-            (p.playing, p.position_now(), self.dur_ms(cx), title, artist, art, track, liked, s.prefs.mini_cover, s.prefs.mini_viz, p.volume, next)
+            (p.playing, p.position_now(), self.dur_ms(cx), title, artist, art, track, liked, (s.prefs.mini_cover, s.prefs.mini_cover_picked), s.prefs.mini_viz, p.volume, next, s.prefs.reduce_motion || s.prefs.perf_mode)
         };
         // What changed since the last frame replays its fade.
         if track != self.track {
@@ -1799,6 +2182,18 @@ impl Render for MiniPlayer {
             self.shape_gen += 1;
         }
         self.plan = plan;
+        let cover_mode = cover_for(shape, cover_pref, picked);
+        if cover_mode != self.cover {
+            self.cover = cover_mode;
+            self.cover_gen += 1;
+            self.covers.next = None;
+            let to = MiniCover::ALL.iter().position(|(v, _)| *v == cover_mode).unwrap_or(0);
+            if self.menu && self.pick.1 != to {
+                self.pick = (self.pick.1, to);
+                self.pick_gen += 1;
+            }
+        }
+        let art_gen = self.track_gen + self.cover_gen;
         let sf = window.scale_factor().max(0.5);
         self.sf = sf;
         let bx = plan.cover;
@@ -1821,15 +2216,21 @@ impl Render for MiniPlayer {
         }
 
         // ---------------------------------------------- art and the cover sprite
-        if shape != Shape::Strip {
-            let want = ArtKey { url: art.clone(), n: art_size(WAVY_PX * self.k * sf) };
+        if still {
+            // Held still: one frame of the plain shape.
+            self.beat = -1.0;
+        }
+        if cover_mode != MiniCover::Square {
+            let side = if cover_mode == MiniCover::Shapes { SHAPE_PX } else { WAVY_PX };
+            let want = ArtKey { url: art.clone(), n: art_size(side * self.k * sf) };
             self.sync_art(&want, window, cx);
             let at_now = match cover_mode {
+                MiniCover::Square | MiniCover::Shapes => self.beat,
                 MiniCover::Record => self.spin,
                 MiniCover::Wavy => self.phase,
             };
             let stale = match (&self.covers.shown, self.sprite_key(cover_mode)) {
-                (Some(s), Some(k)) => s.key != k || (!self.looping && s.at != at_now),
+                (Some(s), Some(k)) => s.key != k || ((still || !self.looping) && s.at != at_now),
                 (None, Some(_)) => true,
                 _ => false,
             };
@@ -1874,7 +2275,8 @@ impl Render for MiniPlayer {
                 let skips = self.skips(ctl, cx).gap(px(2.0));
                 let like = if plan.like { self.like_btn(ctl, cx) } else { None };
                 let seek = self.seek_bar(SEEK_H, 4.0, frac, cx);
-                let cover = fade_in(div().child(flat_cover(art.as_deref(), bx)), "mini-flat-cover", self.track_gen);
+                let cover = self.turning_cover(bx, cover_mode, frac, art.as_deref(), true, cx);
+                let cover = fade_in(div().child(cover), "mini-flat-cover", art_gen);
                 div()
                     .size_full()
                     .py(px(6.0))
@@ -1899,8 +2301,8 @@ impl Render for MiniPlayer {
                     .into_any_element()
             }
             Shape::Card => {
-                let cover = self.turning_cover(bx, cover_mode, frac, art.is_some(), cx);
-                let cover = fade_in(div().child(cover), "mini-cover-art", self.track_gen);
+                let cover = self.turning_cover(bx, cover_mode, frac, art.as_deref(), false, cx);
+                let cover = fade_in(div().child(cover), "mini-cover-art", art_gen);
                 let compact = plan.controls == Controls::Compact;
                 let like = self.like_btn(30.0, cx);
                 let (info_like, seek_like) = if compact { (None, like) } else { (like, None) };
@@ -1959,8 +2361,8 @@ impl Render for MiniPlayer {
                     .into_any_element()
             }
             Shape::Tall => {
-                let cover = self.turning_cover(bx, cover_mode, frac, art.is_some(), cx);
-                let cover = fade_in(div().child(cover), "mini-cover-art", self.track_gen);
+                let cover = self.turning_cover(bx, cover_mode, frac, art.as_deref(), false, cx);
+                let cover = fade_in(div().child(cover), "mini-cover-art", art_gen);
                 let like = self.like_btn(32.0, cx);
                 let like_room = like.is_some();
                 let seek = self.seek_bar(TALL_SEEK_H, 5.0, frac, cx);
@@ -2032,6 +2434,19 @@ impl Render for MiniPlayer {
         let pointer = canvas(
             |_, _, _| (),
             move |_, _, window, _| {
+                // A right-click anywhere opens the cover menu, instead of Windows' own menu.
+                let v = view.clone();
+                window.on_mouse_event(move |ev: &MouseDownEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && ev.button == MouseButton::Right {
+                        cx.stop_propagation();
+                        let _ = v.update(cx, |this, cx| this.toggle_menu(cx));
+                    }
+                });
+                window.on_mouse_event(|ev: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && ev.button == MouseButton::Right {
+                        cx.stop_propagation();
+                    }
+                });
                 let v = view.clone();
                 window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
                     if phase != DispatchPhase::Capture || ev.button != MouseButton::Left {
@@ -2080,6 +2495,8 @@ impl Render for MiniPlayer {
         .absolute()
         .size_0();
         let grips = self.grips(cx);
+        let (corner, marks) = (self.corner_grip(vw, vh, cx), self.corner_marks());
+        let menu = self.cover_menu(vw, vh, cx);
 
         self.ensure_loop(window, cx);
         // Without a frame loop only the progress moves: a few repaints a second do.
@@ -2113,14 +2530,18 @@ impl Render for MiniPlayer {
                         this.bar_gen += 1;
                         cx.notify();
                     }
+                    "escape" if this.menu => this.close_menu(cx),
                     "escape" => cx.defer(close),
                     _ => return,
                 }
                 cx.stop_propagation();
             }))
             .child(drag)
+            .children(corner)
             .child(content)
             .children(floating)
+            .children(marks)
+            .children(menu)
             .child(pointer)
             .children(grips)
     }
@@ -2435,6 +2856,34 @@ fn raster_label(art: &[u8], na: u32, n: u32, angle: f32) -> Vec<u8> {
     out
 }
 
+/// `angle` after `dt` seconds at `speed` (0..1) of `rate` rad/s.
+fn turned(angle: f32, speed: f32, dt: f32, rate: f32) -> f32 {
+    (angle + dt * speed * rate) % TAU
+}
+
+/// The visualizer cover: the art cut to `outline` ([`music_shape`]), `n` pixels across, with
+/// the renderer of the main player's shaped covers.
+fn raster_shape(art: Option<&sprite::Art>, n: u32, dev: f32, outline: &[f32]) -> Vec<u8> {
+    let side = n as f32 / dev.max(1e-3);
+    let scene = sprite::Scene {
+        side: n,
+        scale: dev,
+        a: outline,
+        b: outline,
+        e: 0.0,
+        rot: 0.0,
+        cx: side / 2.0,
+        cy: side / 2.0,
+        radius: side / 2.0,
+        points: shapes::K / 2,
+        fill: sprite::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
+        shadow: None,
+        art_d: side,
+        ring: None,
+    };
+    sprite::render(&scene, art).map(|r| r.2).unwrap_or_else(|| vec![0; (n * n * 4) as usize])
+}
+
 /// Standard normal CDF (Abramowitz & Stegun 7.1.26 erf, |error| < 1.5e-7).
 fn phi(x: f32) -> f32 {
     let z = x / std::f32::consts::SQRT_2;
@@ -2528,6 +2977,7 @@ mod tests {
         WAVY_PX, WAVY_R, WAVY_SHADOW_A, WAVY_SHADOW_Y, art_size, bands, clamp_size, cluster_at, cookie_cover, cookie_shadow,
         cover_fit, cover_moved, dot_positions, ease_levels, fmt_time, frame_due, layout_for, one_line, outline, path_len, place, plan,
         raster_label, raster_wavy, resize_rect, strip_ctl, wave_clips, wave_points, wheel_volume,
+        Moving, coast, corner_area, cover_for, frames_wanted, menu_at, music_shape, nearest_corner, raster_shape, turned,
     };
     use gpui_kit::{Bounds, ScrollDelta, point, px, size};
     use std::f32::consts::{PI, TAU};
@@ -2666,6 +3116,121 @@ mod tests {
                 Shape::Tall => {}
             }
         }
+    }
+
+    #[test]
+    fn the_nearest_corner_gets_the_handle() {
+        let (w, h) = (430.0, 144.0);
+        for (at, e) in [((5.0, 5.0), (-1, -1)), ((425.0, 5.0), (1, -1)), ((5.0, 140.0), (-1, 1)), ((425.0, 140.0), (1, 1))] {
+            assert_eq!(nearest_corner(None, at.0, at.1, w, h), e);
+            // From any other corner too.
+            assert_eq!(nearest_corner(Some((-e.0, -e.1)), at.0, at.1, w, h), e);
+        }
+        // Around the middle the last one stays, a bit further the other takes over.
+        assert_eq!(nearest_corner(Some((-1, -1)), w / 2.0 + 5.0, h / 2.0 + 5.0, w, h), (-1, -1));
+        assert_eq!(nearest_corner(Some((1, 1)), w / 2.0 + 5.0, h / 2.0 - 5.0, w, h), (1, 1));
+        assert_eq!(nearest_corner(Some((-1, -1)), w / 2.0 + 20.0, h / 2.0 + 5.0, w, h), (1, -1));
+        // The smallest size still reaches all four.
+        for e in [(-1, -1), (1, -1), (-1, 1), (1, 1)] {
+            let (x, y, s) = corner_area(e, MIN_W, MIN_H);
+            assert_eq!(nearest_corner(Some((-e.0, -e.1)), x + s / 2.0, y + s / 2.0, MIN_W, MIN_H), e);
+        }
+    }
+
+    #[test]
+    fn corner_handles_stay_clear_of_the_controls() {
+        type R = (f32, f32, f32, f32);
+        let meet = |a: R, b: R| a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3;
+        for (w, h, viz, has_next) in sizes() {
+            let p = plan(w, h, viz, has_next);
+            let (cx, cy) = cluster_at(&p, w, h);
+            let mut controls: Vec<R> = vec![(cx + 2.0, cy + 2.0, CLUSTER_W - 4.0, HOVER_BTN)];
+            match p.shape {
+                Shape::Strip => {
+                    let ctl = strip_ctl(h);
+                    let row = 3.0 * ctl + 8.0 + if p.like { ctl + 2.0 } else { 0.0 };
+                    controls.push((w - 14.0 - row, (h - ctl) / 2.0, row, ctl));
+                    controls.push((16.0 + p.cover, h / 2.0, w - 36.0 - p.cover - row, SEEK_H + 4.0));
+                }
+                // Everything lies inside the cards, which keep the window's padding.
+                _ => controls.push((PAD, PAD, w - 2.0 * PAD, h - 2.0 * PAD)),
+            }
+            for e in [(-1, -1), (1, -1), (-1, 1), (1, 1)] {
+                let (x, y, s) = corner_area(e, w, h);
+                assert!((20.0..=24.0).contains(&s) && x >= 0.0 && y >= 0.0 && x + s <= w && y + s <= h);
+                if p.shape == Shape::Strip {
+                    assert!(controls.iter().all(|c| !meet((x, y, s, s), *c)), "{w}x{h} {e:?}");
+                }
+                // Where controls come near (they win), the outer band is always the handle's.
+                let band = PAD - 0.01;
+                let (bx, by) = (if e.0 < 0 { 0.0 } else { w - band }, if e.1 < 0 { 0.0 } else { h - band });
+                assert!(controls.iter().all(|c| !meet((bx, y, band, s), *c) && !meet((x, by, s, band), *c)), "{w}x{h} {e:?}");
+            }
+            let (item, (x, y, mw, mh)) = menu_at(w, h);
+            assert!(item >= 60.0 && x >= 8.0 && y >= 8.0 && x + mw <= w - 8.0 && y + mh <= h - 8.0, "menu at {w}x{h}");
+        }
+    }
+
+    #[test]
+    fn covers_change_only_when_picked() {
+        assert_eq!(cover_for(Shape::Strip, MiniCover::Record, false), MiniCover::Square);
+        assert_eq!(cover_for(Shape::Card, MiniCover::Record, false), MiniCover::Record);
+        assert_eq!(cover_for(Shape::Tall, MiniCover::Wavy, false), MiniCover::Wavy);
+        for s in [Shape::Strip, Shape::Card, Shape::Tall] {
+            assert_eq!(cover_for(s, MiniCover::Shapes, true), MiniCover::Shapes);
+        }
+    }
+
+    #[test]
+    fn the_record_runs_down_and_carries_on() {
+        let rate = TAU / 9.0;
+        let run = |mut a: f32, mut v: f32, on: bool, secs: f32| {
+            for _ in 0..(secs * 60.0) as u32 {
+                v = coast(v, on, 1.0 / 60.0);
+                a = turned(a, v, 1.0 / 60.0, rate);
+            }
+            (a, v)
+        };
+        let (a, v) = run(0.0, 1.0, true, 2.0);
+        assert!(v == 1.0 && (a - 2.0 * rate).abs() < 0.01);
+        // A pause: still moving a moment later, then at rest for good.
+        assert!(coast(v, false, 1.0 / 60.0) > 0.8);
+        let (b, v) = run(a, v, false, 2.0);
+        assert!(v == 0.0 && b > a && b - a < rate * 0.4);
+        assert_eq!(run(b, v, false, 5.0), (b, 0.0));
+        // Playing again goes on from there; a seek is no part of the angle.
+        let first = turned(b, coast(v, true, 1.0 / 60.0), 1.0 / 60.0, rate);
+        assert!(first > b && first - b < rate / 60.0);
+    }
+
+    #[test]
+    fn no_frames_while_paused_or_hidden() {
+        let m = Moving { shown: true, playing: true, still: false, strip: true, cover: MiniCover::Record, viz: true, speed: 1.0, levels_moving: true };
+        for (cover, _) in MiniCover::ALL {
+            for strip in [true, false] {
+                let m = Moving { cover, strip, ..m };
+                assert!(!frames_wanted(Moving { shown: false, ..m }), "{cover:?} hidden");
+                assert!(!frames_wanted(Moving { playing: false, speed: 0.0, levels_moving: false, ..m }), "{cover:?} paused");
+                assert!(!frames_wanted(Moving { still: true, viz: false, ..m }), "{cover:?} held still");
+                assert_eq!(frames_wanted(m), !(strip && cover == MiniCover::Square), "{cover:?}");
+            }
+        }
+        // It runs down first.
+        assert!(frames_wanted(Moving { playing: false, speed: 0.5, levels_moving: false, ..m }));
+    }
+
+    #[test]
+    fn the_shape_moves_with_the_music_and_stays_in_its_box() {
+        let (a, b) = (&crate::ui::shapes::PROFILES[0], &crate::ui::shapes::PROFILES[4]);
+        let size = |l: Option<&[f32; BANDS]>| music_shape(a, b, 0.5, 0.7, l).iter().sum::<f32>();
+        assert!(size(Some(&[1.0; BANDS])) > size(None) && size(None) > size(Some(&[0.0; BANDS])));
+        let loud = music_shape(a, b, 0.0, 1.0, Some(&[1.0; BANDS]));
+        assert!(loud.len() == crate::ui::shapes::K && loud.iter().all(|r| (0.0..=1.0).contains(r)));
+        // The art fills the shape, and the corners stay see-through.
+        let art = crate::ui::cover_sprite::Art::from_bgra(4, 4, &ART_BG.repeat(16), 64).unwrap();
+        let img = raster_shape(Some(&art), 64, 1.0, &loud);
+        let at = |x: usize, y: usize| img[(y * 64 + x) * 4 + 3];
+        assert_eq!((at(32, 32), at(0, 0), at(63, 0), at(0, 63), at(63, 63)), (255, 0, 0, 0, 0));
     }
 
     #[test]
