@@ -1280,7 +1280,12 @@ impl AppState {
         // While one is on its way it only learns that the queue has run out meanwhile.
         let Some(list) = self.refill.ask(play) else { return };
         let avoid: Vec<String> = self.player.queue.iter().map(|t| t.key.clone()).collect();
-        let f = self.backend.radio(seed, avoid);
+        // My Wave goes on as My Wave, not as a radio of the song it happens to end on.
+        let f = if self.player.radio.as_deref() == Some("My Wave") {
+            self.backend.wave_more(avoid)
+        } else {
+            self.backend.radio(seed, avoid)
+        };
         self.run_or(f, cx, move |s, r, cx| {
             let Some(play) = s.refill.done(list) else { return };
             match r {
@@ -1469,10 +1474,10 @@ impl AppState {
 
     pub fn play_wave(&mut self, cx: &mut Context<Self>) {
         let wave = match &self.discover {
-            Load::Ready(d) if !d.wave.is_empty() => Some(d.wave.clone()),
-            _ => None,
+            Load::Ready(d) => d.wave.iter().filter(|t| !self.is_blocked(t)).cloned().collect(),
+            _ => Vec::new(),
         };
-        match wave {
+        match Some(wave).filter(|w| !w.is_empty()) {
             Some(w) => {
                 self.play_list(w, 0, Some(false), cx);
                 self.player.radio = Some("My Wave".into());
@@ -1485,6 +1490,7 @@ impl AppState {
                     if s.play_seq != seq {
                         return;
                     }
+                    let w: Vec<TrackRow> = w.into_iter().filter(|t| !s.is_blocked(t)).collect();
                     s.play_list(w, 0, Some(false), cx);
                     s.player.radio = Some("My Wave".into());
                 });
