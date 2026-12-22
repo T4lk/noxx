@@ -140,11 +140,12 @@ pub fn to_stereo(interleaved: &[f32], weights: &[(f32, f32)], out: &mut Vec<f32>
     for frame in interleaved.chunks_exact(ch) {
         let (mut l, mut r) = (0.0, 0.0);
         for (x, (wl, wr)) in frame.iter().zip(weights) {
+            let x = sane(*x);
             l += x * wl;
             r += x * wr;
         }
-        out.push(sane(l));
-        out.push(sane(r));
+        out.push(l);
+        out.push(r);
     }
 }
 
