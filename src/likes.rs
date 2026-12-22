@@ -178,6 +178,10 @@ fn squeeze(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut space = false;
     for ch in s.chars() {
+        // Apostrophes and loose accents join what they stand in: "don't" is "dont".
+        if matches!(ch, '\'' | '’' | '‘' | '`' | '´' | '\u{300}'..='\u{36f}') {
+            continue;
+        }
         let ch = fold(ch);
         if ch.is_alphanumeric() {
             if space && !out.is_empty() {
@@ -194,13 +198,21 @@ fn squeeze(s: &str) -> String {
 
 fn fold(c: char) -> char {
     match c {
-        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
-        'ç' => 'c',
-        'è' | 'é' | 'ê' | 'ë' => 'e',
-        'ì' | 'í' | 'î' | 'ï' => 'i',
-        'ñ' => 'n',
-        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' => 'o',
-        'ù' | 'ú' | 'û' | 'ü' => 'u',
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ą' | 'ā' | 'ă' => 'a',
+        'ç' | 'č' | 'ć' => 'c',
+        'ď' | 'đ' => 'd',
+        'è' | 'é' | 'ê' | 'ë' | 'ę' | 'ė' | 'ē' | 'ě' => 'e',
+        'ğ' | 'ģ' => 'g',
+        'ì' | 'í' | 'î' | 'ï' | 'į' | 'ī' | 'ı' => 'i',
+        'ķ' => 'k',
+        'ł' | 'ļ' => 'l',
+        'ñ' | 'ń' | 'ň' | 'ņ' => 'n',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ő' | 'ō' => 'o',
+        'ř' => 'r',
+        'š' | 'ś' | 'ş' | 'ș' => 's',
+        'ť' | 'ţ' | 'ț' => 't',
+        'ù' | 'ú' | 'û' | 'ü' | 'ų' | 'ū' | 'ů' | 'ű' => 'u',
+        'ž' | 'ź' | 'ż' => 'z',
         'ý' | 'ÿ' => 'y',
         'ё' => 'е',
         _ => c,
@@ -415,6 +427,24 @@ impl LikesState {
     pub fn count(&self, s: LikeSource) -> usize {
         self.counts.get(&s).copied().unwrap_or(0)
     }
+
+    /// Picks what shows from the merged list: the filter's songs that match the search.
+    fn narrow(&mut self) {
+        let mut ix = filtered(&self.all, self.filter);
+        let words = query_words(&self.query);
+        if !words.is_empty() {
+            ix.retain(|&i| matches_query(&self.all[i].row.title, &self.all[i].row.artist, &words));
+        }
+        self.view = ix
+            .iter()
+            .map(|&i| {
+                let mut r = self.all[i].row.clone();
+                r.liked = true;
+                r
+            })
+            .collect();
+        self.badges = ix.iter().map(|&i| (self.all[i].row.key.clone(), self.all[i].sources.clone())).collect();
+    }
 }
 
 impl AppState {
@@ -436,21 +466,8 @@ impl AppState {
             LikesFilter::Only(s) if p.count(s) == 0 => LikesFilter::All,
             f => f,
         };
-        let mut ix = filtered(&all, p.filter);
-        let words = query_words(&p.query);
-        if !words.is_empty() {
-            ix.retain(|&i| matches_query(&all[i].row.title, &all[i].row.artist, &words));
-        }
-        p.view = ix
-            .iter()
-            .map(|&i| {
-                let mut r = all[i].row.clone();
-                r.liked = true;
-                r
-            })
-            .collect();
-        p.badges = ix.iter().map(|&i| (all[i].row.key.clone(), all[i].sources.clone())).collect();
         p.all = all;
+        p.narrow();
     }
 
     /// The Likes search box changed.
@@ -459,7 +476,8 @@ impl AppState {
             return;
         }
         self.likes_page.query = q.to_string();
-        self.rebuild_likes();
+        // Only the search changed: no need to merge every like again on each letter.
+        self.likes_page.narrow();
         cx.notify();
     }
 
@@ -620,6 +638,10 @@ mod tests {
         assert!(matches_query("NUMB", "DEADLIGHT", &w));
         assert!(!matches_query("NUMB", "Linkin Park", &w));
         assert!(matches_query("Café del Mar", "Energy 52", &query_words("cafe")));
+        for q in ["dont", "don't", "Don’t need"] {
+            assert!(matches_query("YOU DON'T NEED IT", "DEADLIGHT", &query_words(q)), "{q}");
+        }
+        assert!(matches_query("Šiaurės žvaigždė", "Ąžuolas", &query_words("siaures zvaigzde azuolas")));
         assert!(query_words("   ").is_empty());
         let rows = [row("a", "NUMB", "DEADLIGHT", 1, Source::SoundCloud), row("b", "Snow Drive", "Namine Ritsu", 1, Source::SoundCloud)];
         assert!(matches!(filter_rows(&rows, " "), std::borrow::Cow::Borrowed(r) if r.len() == 2));
@@ -740,5 +762,25 @@ mod tests {
         assert_eq!(LikesFilter::from_key(""), LikesFilter::All);
         assert_eq!(synced_text(true, true), "synced with SoundCloud and Spotify");
         assert_eq!(synced_text(false, false), "saved in noxx");
+    }
+
+    #[test]
+    fn searching_narrows_and_clearing_brings_everything_back() {
+        let like = |key: &str, title: &str, artist: &str| Merged {
+            row: TrackRow { key: key.into(), title: title.into(), artist: artist.into(), ..TrackRow::default() },
+            sources: vec![LikeSource::SoundCloud],
+            liked_at: None,
+            members: vec![],
+        };
+        let mut p = LikesState { all: vec![like("1", "Call the Doctor", "Matya"), like("2", "Deja vu", "celadon")], ..LikesState::default() };
+        let keys = |p: &LikesState| p.view.iter().map(|r| r.key.clone()).collect::<Vec<_>>();
+        // Each letter counts, not only finished words.
+        for (q, want) in [("", vec!["1", "2"]), ("c", vec!["1", "2"]), ("cel", vec!["2"]), ("doct mat", vec!["1"]), ("zzz", vec![]), ("", vec!["1", "2"])] {
+            p.query = q.into();
+            p.narrow();
+            assert_eq!(keys(&p), want, "{q:?}");
+            assert_eq!(p.badges.len(), want.len());
+        }
+        assert!(p.view.iter().all(|r| r.liked));
     }
 }

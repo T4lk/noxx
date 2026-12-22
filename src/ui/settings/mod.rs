@@ -22,7 +22,7 @@ use crate::theme::*;
 #[allow(unused_imports)]
 use crate::theme::{px, rx, tx};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::cell::Cell;
@@ -504,14 +504,11 @@ impl NoxxApp {
             return;
         }
         let s = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
-        let sub = cx.subscribe_in(&s, window, |this: &mut Self, s, ev: &InputEvent, _, cx| {
-            if let InputEvent::Change = ev {
-                let q = s.read(cx).value().to_string();
-                if q != this.settings_ui.query {
-                    this.settings_ui.query = q;
-                    this.page_scroll.set_offset(point(gpui_kit::px(0.0), gpui_kit::px(0.0)));
-                    cx.notify();
-                }
+        let sub = crate::ui::on_text(&s, cx, |this: &mut Self, q, cx| {
+            if q != this.settings_ui.query {
+                this.settings_ui.query = q;
+                this.page_scroll.set_offset(point(gpui_kit::px(0.0), gpui_kit::px(0.0)));
+                cx.notify();
             }
         });
         self.settings_ui.subs.push(sub);

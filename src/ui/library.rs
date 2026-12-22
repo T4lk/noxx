@@ -16,7 +16,7 @@ use crate::theme::*;
 #[allow(unused_imports)]
 use crate::theme::{px, rx, tx};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -420,7 +420,7 @@ impl NoxxApp {
     }
 
     /// What a list shows when its search matches nothing.
-    fn no_match(what: &str, query: &str) -> AnyElement {
+    pub(super) fn no_match(what: &str, query: &str) -> AnyElement {
         empty_state(IconName::Search, "No matches", Some(format!("Nothing in {what} matches \u{201c}{}\u{201d}.", query.trim()).into()))
     }
 
@@ -503,17 +503,14 @@ impl NoxxApp {
     /// A list's search field, made the first time the list opens. Typing narrows the list
     /// (and jumps back to its top).
     /// `full`: the field takes the row's width (phone), else 260 px.
-    fn search_field(&mut self, k: ListSearch, full: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn search_field(&mut self, k: ListSearch, full: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let input = match self.lib_search.get(&k) {
             Some(i) => i.clone(),
             None => {
                 let i = cx.new(|cx| InputState::new(window, cx).placeholder(k.placeholder()));
-                let sub = cx.subscribe_in(&i, window, move |this: &mut Self, s, ev: &InputEvent, _, cx| {
-                    if let InputEvent::Change = ev {
-                        let q = s.read(cx).value().to_string();
-                        this.list_scroll.0.borrow().base_handle.set_offset(point(gpui_kit::px(0.0), gpui_kit::px(0.0)));
-                        this.state.update(cx, |st, cx| st.set_list_query(k, &q, cx));
-                    }
+                let sub = super::on_text(&i, cx, move |this: &mut Self, q, cx| {
+                    this.list_scroll.0.borrow().base_handle.set_offset(point(gpui_kit::px(0.0), gpui_kit::px(0.0)));
+                    this.state.update(cx, |st, cx| st.set_list_query(k, &q, cx));
                 });
                 self._subs.push(sub);
                 self.lib_search.insert(k, i.clone());

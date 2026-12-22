@@ -537,20 +537,27 @@ impl NoxxApp {
         if id != "likes" {
             return self.page_view(PageKey::Playlist(id.to_string()), lay, window, cx);
         }
+        if lay.compact {
+            // Opened while the window was wide.
+            return self.library_view(super::LibTab::Likes, lay, window, cx);
+        }
+        let search = self.search_field(crate::likes::ListSearch::Likes, false, window, cx);
         let st = self.state.read(cx);
-        // The same combined list as the Likes page (under its source chip).
+        // The same combined list as the Likes page (under its source chip and search).
+        let any = !st.likes_page.all.is_empty();
         let likes = &st.likes_page.view;
         let total: u64 = likes.iter().map(|t| t.duration_ms).sum();
         let n = likes.len();
         let first = likes.iter().find_map(|t| t.artwork.clone());
         let synced = crate::likes::synced_text(st.account.signed_in, st.likes_page.spotify_connected);
         let sub = join_parts([plural(n, "song", "songs"), fmt_total(total), synced.to_string()]);
-        let overlay = lay.compact && n > 0;
-        let top = if overlay { self.overlay_top(lay) } else { 0.0 };
-        let body = if n == 0 {
+        let query = st.likes_page.query.trim().to_string();
+        let body = if n == 0 && any {
+            Self::no_match("your likes", &query)
+        } else if n == 0 {
             empty_state(IconName::Heart, "No liked songs yet", Some("Tap the heart on any song.".into()))
         } else {
-            self.track_list(ListSrc::Likes, RowOpts { hide_fav: true, like_badges: true, top }, cx)
+            self.track_list(ListSrc::Likes, RowOpts { hide_fav: true, like_badges: true, ..RowOpts::default() }, cx)
         };
         let actions = self.play_buttons("lk", ListSrc::Likes, lay.compact, cx);
         let hero = self.detail_hero(
@@ -569,12 +576,8 @@ impl NoxxApp {
             window,
             cx,
         );
-        if overlay {
-            let art = Self::detail_cover(PlaylistKind::Liked, None, 48.0);
-            let mini = self.detail_mini_head("lk", art, "Liked Songs".into(), sub, ListSrc::Likes, cx);
-            return self.detail_overlay_page(lay, hero, mini, body);
-        }
-        self.detail_list_page(lay, hero, body, cx)
+        let hero = div().flex().flex_col().gap(px(14.0)).child(hero).children(any.then(|| div().flex().justify_end().child(search)));
+        self.detail_list_page(lay, hero.into_any_element(), body, cx)
     }
 
     pub(super) fn page_view(&mut self, key: PageKey, lay: Layout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

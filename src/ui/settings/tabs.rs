@@ -12,7 +12,7 @@ use crate::theme::*;
 #[allow(unused_imports)]
 use crate::theme::{px, rx, tx};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::rc::Rc;
@@ -484,11 +484,9 @@ impl NoxxApp {
         }
         if self.settings_ui.lang_search.is_none() {
             let s = cx.new(|cx| InputState::new(window, cx).placeholder("Search languages"));
-            let sub = cx.subscribe_in(&s, window, |this: &mut Self, s, ev: &InputEvent, _, cx| {
-                if let InputEvent::Change = ev {
-                    this.settings_ui.lang_query = s.read(cx).value().to_string();
-                    cx.notify();
-                }
+            let sub = crate::ui::on_text(&s, cx, |this: &mut Self, q, cx| {
+                this.settings_ui.lang_query = q;
+                cx.notify();
             });
             self.settings_ui.subs.push(sub);
             self.settings_ui.lang_search = Some(s);

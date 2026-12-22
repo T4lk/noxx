@@ -272,6 +272,8 @@ pub struct NoxxApp {
     sound_panel: sound::SoundPanel,
     import_dialog: import_dialog::ImportDialog,
     search_open: bool,
+    /// What the search field last searched for as it was typed.
+    search_seen: String,
     menu: Option<Menu>,
     menu_seq: u64,
     modal: Option<Modal>,
@@ -319,6 +321,23 @@ pub struct NoxxApp {
     /// Glow orbs, the karaoke visualizer and lyric line motion (ambient.rs).
     amb: ambient::Ambient,
     _subs: Vec<Subscription>,
+}
+
+/// Runs `f` with a field's text whenever it changed, however it did. The field's own `Change`
+/// event leaves out words a phone keyboard is still composing and text set by code (the ✕).
+pub(in crate::ui) fn on_text(
+    input: &Entity<InputState>,
+    cx: &mut Context<NoxxApp>,
+    f: impl Fn(&mut NoxxApp, String, &mut Context<NoxxApp>) + 'static,
+) -> gpui_kit::Subscription {
+    let mut seen = input.read(cx).value();
+    cx.observe(input, move |this, s, cx| {
+        let now = s.read(cx).value();
+        if now != seen {
+            seen = now.clone();
+            f(this, now.to_string(), cx);
+        }
+    })
 }
 
 impl NoxxApp {
@@ -385,6 +404,23 @@ impl NoxxApp {
                 }
                 _ => {}
             }),
+            // A phone keyboard reports a word only once it is finished: follow it as it is typed.
+            cx.observe(&search, |this: &mut Self, s, cx| {
+                if s.read(cx).value().is_empty() {
+                    // Emptied (the ✕ says nothing): the same words may be typed again.
+                    this.search_seen.clear();
+                } else if s.read(cx).is_composing() {
+                    let q = s.read(cx).value().to_string();
+                    this.search_open = q.is_empty();
+                    this.search_typed(q, cx);
+                }
+            }),
+            cx.observe(&import_input, |this: &mut Self, s, cx| {
+                if s.read(cx).is_composing() {
+                    this.import_dialog.text = s.read(cx).value().to_string();
+                    cx.notify();
+                }
+            }),
         ];
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -423,6 +459,7 @@ impl NoxxApp {
             sound_panel: Default::default(),
             import_dialog: Default::default(),
             search_open: false,
+            search_seen: String::new(),
             menu: None,
             menu_seq: 0,
             modal: None,
@@ -584,6 +621,7 @@ impl NoxxApp {
     // ------------------------------------------------------------ navigation
 
     pub fn go(&mut self, route: Route, cx: &mut Context<Self>) {
+        let route = if frame_layout().compact { mobile::one_likes_page(route) } else { route };
         if route == self.route {
             return;
         }
@@ -775,6 +813,7 @@ impl NoxxApp {
             return;
         }
         self.search_open = false;
+        self.search_seen = q.clone();
         self.search
             .update(cx, |s, cx| s.set_value(q.clone(), window, cx));
         self.state.update(cx, |s, cx| s.search(&q, cx));
@@ -787,6 +826,11 @@ impl NoxxApp {
     /// Typing searches after a pause (380 ms, 2+ characters).
     fn search_typed(&mut self, q: String, cx: &mut Context<Self>) {
         cx.notify();
+        // Finishing a word reports the same text again.
+        if self.search_seen == q {
+            return;
+        }
+        self.search_seen = q.clone();
         if q.trim().chars().count() < 2 {
             return;
         }

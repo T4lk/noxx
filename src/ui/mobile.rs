@@ -46,6 +46,14 @@ pub(super) fn top_level(route: &Route) -> bool {
     matches!(route, Route::Home | Route::Discover | Route::Search | Route::Library(_))
 }
 
+/// A phone has one page for liked songs: the Library's Likes tab, with its search and filters.
+pub(super) fn one_likes_page(route: Route) -> Route {
+    match route {
+        Route::Playlist(id) if id == "likes" => Route::Library(LibTab::Likes),
+        r => r,
+    }
+}
+
 /// A tab's root page.
 pub(super) fn tab_route(tab: &str) -> Route {
     tabs().into_iter().find(|t| t.0 == tab).map_or(Route::Home, |t| t.3)
@@ -346,5 +354,19 @@ impl NoxxApp {
         if key == "search" {
             self.focus_search(window, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LibTab, Route, one_likes_page};
+
+    #[test]
+    fn a_phone_has_one_liked_songs_page() {
+        let likes = Route::Library(LibTab::Likes);
+        assert!(one_likes_page(Route::Playlist("likes".into())) == likes);
+        assert!(one_likes_page(likes.clone()) == likes);
+        let other = Route::Playlist("p1".into());
+        assert!(one_likes_page(other.clone()) == other);
     }
 }
