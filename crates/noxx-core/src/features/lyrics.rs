@@ -430,10 +430,22 @@ async fn fetch(q: &Query) -> Result<Value, String> {
     if errors == total {
         return Err("lyrics provider unreachable".into());
     }
+    settle(choose(q, &cands, &records), errors)
+}
 
+/// "Not found" is remembered for days, so it counts only when every search was answered.
+fn settle(found: Value, errors: usize) -> Result<Value, String> {
+    if errors > 0 && found["found"] != true && found["instrumental"] != true {
+        return Err("lyrics provider didn't answer every search".into());
+    }
+    Ok(found)
+}
+
+/// The result for `q` out of the records the provider has.
+fn choose(q: &Query, cands: &[Candidate], records: &[Record]) -> Value {
     let tags = variant_tags(&q.title);
     let picked = if tags.is_empty() {
-        pick_best(&records, &cands, q.duration).cloned()
+        pick_best(records, cands, q.duration).cloned()
     } else {
         // A remix/edit/sped-up cut: only accept lyrics filed under the same kind of version,
         // or a record whose length matches almost exactly. The original song's lyrics are wrong here.
@@ -446,13 +458,13 @@ async fn fetch(q: &Query) -> Result<Value, String> {
             })
             .cloned()
             .collect();
-        pick_best(&same, &cands, q.duration).cloned()
+        pick_best(&same, cands, q.duration).cloned()
     };
     let Some(best) = picked else {
-        return Ok(not_found(false));
+        return not_found(false);
     };
     if best.instrumental && best.synced.is_empty() && best.plain.is_empty() {
-        return Ok(not_found(true));
+        return not_found(true);
     }
     let dd = if q.duration > 0.0 && best.duration > 0.0 { (best.duration - q.duration).abs() } else { 0.0 };
     // Timings from a very different cut (sped up, extended…) would be wrong: show plain text.
@@ -464,7 +476,7 @@ async fn fetch(q: &Query) -> Result<Value, String> {
         }
     }
     let matched = json!({ "artist": best.artist, "title": best.title, "duration": best.duration });
-    Ok(result_from(&p, "lrclib", Some(matched)))
+    result_from(&p, "lrclib", Some(matched))
 }
 
 /// Best record for the candidates, or None when nothing plausibly matches.
@@ -473,7 +485,7 @@ fn pick_best<'a>(records: &'a [Record], cands: &[Candidate], duration: f64) -> O
     for r in records {
         let dd = (duration > 0.0 && r.duration > 0.0).then(|| (r.duration - duration).abs());
         let full = cands.iter().any(|c| plausible(r, c));
-        let title_exact = cands.iter().any(|c| norm(&c.title) == norm(&r.title));
+        let title_exact = cands.iter().any(|c| norm(&c.title) == norm(&r.title) && !norm(&r.title).is_empty());
         let ok = (r.exact && dd.is_none_or(|d| d <= 3.0))
             || (full && dd.is_none_or(|d| d <= 20.0))
             || (title_exact && dd.is_some_and(|d| d <= 2.0));
@@ -781,6 +793,21 @@ fn parse_lrc(text: &str) -> Parsed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_search_is_not_a_missing_song() {
+        assert!(settle(not_found(false), 1).is_err());
+        assert!(settle(not_found(false), 0).is_ok());
+        assert!(settle(not_found(true), 1).is_ok());
+        let p = parse_lrc("[00:01.00]Hello");
+        assert!(settle(result_from(&p, "lrclib", None), 2).is_ok());
+    }
+
+    #[test]
+    fn titles_of_symbols_only_match_nothing() {
+        let r = Record { artist: "Other".into(), title: "!!!".into(), duration: 180.0, plain: "x".into(), ..Default::default() };
+        assert!(pick_best(&[r], &[Candidate { artist: "Me".into(), title: "?".into() }], 180.0).is_none());
+    }
 
     fn cand(a: &str, t: &str) -> Candidate {
         Candidate { artist: a.into(), title: t.into() }
