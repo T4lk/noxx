@@ -86,8 +86,8 @@ pub fn verdict(h: &Heard) -> f64 {
     }
 }
 
-/// How the parts of a score are weighed. Checked on the first half of a real log (see `eval`):
-/// `keep` matters, the others barely do.
+/// How the parts of a score are weighed. Picked with a small prototype on the first half of one
+/// real log: `keep` helped there, the others barely mattered. `eval` compares the result.
 #[derive(Clone, Debug)]
 pub struct Knobs {
     pub half_life_days: f64,

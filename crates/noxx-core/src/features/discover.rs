@@ -29,7 +29,7 @@ use regex::Regex;
 use serde_json::{json, Value};
 use crate::AppHandle;
 
-use super::mixes::taste::{self, Candidate, Rerank};
+use super::mixes::taste::{self, Candidate, Rerank, Why};
 use super::youtube::Yt;
 use crate::soundcloud::{artwork, collection, id_of, listable, map_track, playable, str_of, unwrap_item, SoundCloud, Track};
 
@@ -1243,6 +1243,17 @@ async fn my_wave(app: &AppHandle, sc: &SoundCloud, args: &Value) -> super::Out {
         return Err("Nothing for My Wave right now. Try again in a moment.".into());
     }
     hand_out(&out);
+    // What decided for each song, as counts only: titles don't belong in the log.
+    let mut why = [0usize; 4];
+    for t in &out {
+        why[match taste.score(t).why {
+            Why::Song => 0,
+            Why::Artist(_) => 1,
+            Why::Style(_) => 2,
+            Why::New => 3,
+        }] += 1;
+    }
+    log::debug!("My Wave: {} songs, by song {}, artist {}, style {}, nothing known {}", out.len(), why[0], why[1], why[2], why[3]);
     let basis = if tuned { "Songs picked from your likes and what you play" } else { "Picked from what's trending. Like a few songs to make it yours" };
     Ok(json!({ "tracks": out, "basis": basis }))
 }
