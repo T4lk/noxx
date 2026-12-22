@@ -265,17 +265,16 @@ mod platform {
                 0
             }
             WM_REFRESH => {
-                with_ctx(|c| {
-                    let nid = notify_data(hwnd, c.icon, &tip(c));
+                // Built first: `add_icon` may run while the shell call waits.
+                if let Some(nid) = with_ctx(|c| notify_data(hwnd, c.icon, &tip(c))) {
                     unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) };
-                });
+                }
                 0
             }
             WM_CLOSE => {
-                with_ctx(|c| {
-                    let nid = notify_data(hwnd, c.icon, "");
+                if let Some(nid) = with_ctx(|c| notify_data(hwnd, c.icon, "")) {
                     unsafe { Shell_NotifyIconW(NIM_DELETE, &nid) };
-                });
+                }
                 unsafe { DestroyWindow(hwnd) };
                 0
             }
