@@ -378,6 +378,7 @@ struct Control {
     hints: HashMap<TrackId, f64>,
     spare_events: Vec<RtEvent>,
     spare_garbage: Vec<VoiceRt>,
+    park: Park,
 }
 
 impl Control {
@@ -416,6 +417,7 @@ impl Control {
             hints: HashMap::new(),
             spare_events: Vec::with_capacity(64),
             spare_garbage: Vec::with_capacity(16),
+            park: Park { on: cfg!(target_os = "android"), ..Default::default() },
         }
     }
 
@@ -425,7 +427,7 @@ impl Control {
 
     fn run(&mut self, rx: flume::Receiver<Msg>) {
         loop {
-            match rx.recv_timeout(Duration::from_millis(10)) {
+            match rx.recv_timeout(self.park.poll()) {
                 Ok(Msg::Shutdown) | Err(flume::RecvTimeoutError::Disconnected) => break,
                 Ok(Msg::Cmd(c)) => self.command(c),
                 Ok(Msg::Dec { uid, msg }) => self.decoder_msg(uid, msg),
@@ -668,7 +670,10 @@ impl Control {
             }
             Cmd::Device(name) => {
                 self.device_pref = name;
-                self.reopen(true);
+                // Parked: the next play opens it.
+                if !self.park.parked {
+                    self.reopen(true);
+                }
             }
             Cmd::PauseOnUnplug(on) => self.pause_on_unplug = on,
             Cmd::DurationHint(id, d) => {
@@ -862,6 +867,19 @@ impl Control {
             self.emit(EngineEvent::State(state));
         }
 
+        // A phone closes the output while nothing plays, and opens it again for the next play.
+        match self.park.update(matches!(state, PlayState::Playing | PlayState::Buffering), Instant::now()) {
+            Some(true) => {
+                log::info!("nothing plays, closing the audio output");
+                self.output = None;
+            }
+            Some(false) => self.reopen(false),
+            None => {}
+        }
+        if self.park.parked {
+            return;
+        }
+
         // device loss / default device switch
         if self.device_failed.load(Ordering::Relaxed) {
             log::info!("audio device lost, reopening");
@@ -930,6 +948,42 @@ impl Control {
     }
 }
 
+/// Closes the audio output after a while without playback. On for Android only: an open stream
+/// keeps the phone's audio hardware and the control thread's 10 ms poll awake.
+#[derive(Default)]
+struct Park {
+    on: bool,
+    parked: bool,
+    idle_since: Option<Instant>,
+}
+
+/// Long enough for a reverb tail to ring out, and for a short pause to resume at once.
+const PARK_AFTER: Duration = Duration::from_secs(8);
+
+impl Park {
+    /// How long the control thread waits for a message (one wakes it at once).
+    fn poll(&self) -> Duration {
+        Duration::from_millis(if self.parked { 1000 } else { 10 })
+    }
+
+    /// `Some(true)`: close the output now. `Some(false)`: open it again.
+    fn update(&mut self, active: bool, now: Instant) -> Option<bool> {
+        if !self.on {
+            return None;
+        }
+        if active {
+            self.idle_since = None;
+            return std::mem::take(&mut self.parked).then_some(false);
+        }
+        let since = *self.idle_since.get_or_insert(now);
+        if self.parked || now.duration_since(since) < PARK_AFTER {
+            return None;
+        }
+        self.parked = true;
+        Some(true)
+    }
+}
+
 /// (tempo for the time-stretcher, tape factor for the resampler) from the fx settings.
 fn rates(s: &DspSettings) -> (f64, f64) {
     let (tape, rate) = s.audio.rate();
@@ -949,6 +1003,53 @@ mod tests {
         assert_eq!(volume_gain(2.0), 1.0);
         assert_eq!(volume_gain(-1.0), 0.0);
         assert_eq!(volume_gain(f32::NAN), 0.0);
+    }
+
+    #[test]
+    fn idle_output_parks_and_comes_back() {
+        let t = Instant::now();
+        let s = |n| t + Duration::from_secs(n);
+        let mut p = Park { on: true, ..Default::default() };
+        assert_eq!(p.update(true, t), None);
+        assert_eq!(p.update(false, s(1)), None, "a short pause keeps the output");
+        assert_eq!(p.update(true, s(5)), None);
+        assert_eq!(p.update(false, s(6)), None);
+        assert_eq!(p.update(false, s(13)), None, "counted from the last pause");
+        assert_eq!(p.update(false, s(14)), Some(true));
+        assert_eq!(p.update(false, s(60)), None, "closed once");
+        assert_eq!(p.poll(), Duration::from_secs(1));
+        assert_eq!(p.update(true, s(61)), Some(false));
+        assert_eq!(p.poll(), Duration::from_millis(10));
+        let mut off = Park::default();
+        assert_eq!((off.update(false, t), off.update(false, s(100))), (None, None), "off never parks");
+    }
+
+    #[test]
+    fn only_a_phone_parks() {
+        assert_eq!(Rig::new().c.park.on, cfg!(target_os = "android"));
+    }
+
+    /// Parked, a paused song keeps its place, a seek still counts and no device is looked for.
+    #[test]
+    fn a_parked_engine_keeps_the_song() {
+        let mut rig = Rig::new();
+        load(&mut rig, 1, 5.0);
+        rig.settle(false);
+        rig.render(0.2);
+        rig.cmd(Cmd::Pause);
+        rig.render(0.1);
+        rig.c.park.on = true;
+        rig.c.park.idle_since = Instant::now().checked_sub(PARK_AFTER);
+        rig.c.tick();
+        assert!(rig.c.park.parked);
+        rig.cmd(Cmd::Device(None));
+        rig.cmd(Cmd::Seek(2.0));
+        rig.settle(false);
+        assert!(rig.c.output.is_none() && rig.c.park.parked);
+        assert_eq!(rig.c.state, PlayState::Paused);
+        let (id, pos, _) = rig.c.renderer.lock().position().unwrap();
+        assert_eq!(id, 1);
+        assert!((pos - 2.0).abs() < 0.1, "{pos}");
     }
 
     // ---- headless control-thread harness: real decoder threads, no output device
