@@ -149,6 +149,17 @@ fn ms(t: Instant) -> u64 {
 }
 
 pub const YTDLP_MISSING: &str = "YTDLP_MISSING";
+
+/// The error for a song without a direct link and without yt-dlp (`missing`). On a phone it
+/// doesn't ask for yt-dlp: there is none to install.
+fn no_ytdlp(phone: bool, missing: String, direct_err: &str) -> String {
+    match (phone, direct_err.is_empty()) {
+        (true, true) => "YouTube didn't hand out this song. Try again later".into(),
+        (true, false) => format!("YouTube didn't hand out this song ({direct_err})"),
+        (false, true) => missing,
+        (false, false) => format!("{missing} ({direct_err})"),
+    }
+}
 /// Bytes googlevideo serves without a PO token in a capped session (measured: 1 132 660).
 const CAP_FREE: u64 = 1 << 20;
 /// Visitor sessions tried before settling for a capped link.
@@ -929,7 +940,7 @@ impl Yt {
                 self.store(vid, s.clone());
                 Ok(s)
             }
-            Err(e) if e.starts_with(YTDLP_MISSING) => Err(if direct_err.is_empty() { e } else { format!("{e} ({direct_err})") }),
+            Err(e) if e.starts_with(YTDLP_MISSING) => Err(no_ytdlp(cfg!(target_os = "android"), e, &direct_err)),
             Err(e) => Err(if direct_err.is_empty() { e } else { format!("{direct_err}; yt-dlp: {e}") }),
         }
     }
@@ -956,6 +967,7 @@ impl Yt {
         let s = match self.ytdlp_stream(vid, dead.itag).await {
             Ok(s) => s,
             Err(e) if e.starts_with(YTDLP_MISSING) && dead.method == "innertube" => self.player(vid).await?.0,
+            Err(e) if e.starts_with(YTDLP_MISSING) => return Err(no_ytdlp(cfg!(target_os = "android"), e, "")),
             Err(e) => return Err(e),
         };
         self.store(vid, s.clone());
@@ -1188,6 +1200,17 @@ pub async fn handle(app: &AppHandle, cmd: &str, args: Value) -> super::Out {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_phone_is_never_told_to_get_ytdlp() {
+        let missing = || format!("{YTDLP_MISSING}: YouTube needs yt-dlp for this track");
+        for direct in ["", "ANDROID_VR: LOGIN_REQUIRED: Sign in to confirm your age"] {
+            let e = no_ytdlp(true, missing(), direct);
+            assert!(!e.to_lowercase().replace(['-', '_'], "").contains("ytdlp") && e.contains(direct), "{e}");
+            assert!(no_ytdlp(false, missing(), direct).starts_with(YTDLP_MISSING), "the desktop message stays");
+        }
+        assert_eq!(no_ytdlp(false, missing(), "x"), format!("{} (x)", missing()));
+    }
 
     #[test]
     fn youtube_stream_freshness() {
