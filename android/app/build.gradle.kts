@@ -13,8 +13,8 @@ android {
         applicationId = "dev.noxx.player"
         minSdk = 26          // Vulkan 1.0 is mandatory from API 26+
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.4.3"
+        versionCode = 3
+        versionName = "0.4.4"
 
         // Tell NativeActivity which .so to load.
         // This must match the cdylib / example output name.
