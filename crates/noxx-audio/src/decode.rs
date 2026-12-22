@@ -128,6 +128,12 @@ fn downmix_weights(spec: &SignalSpec) -> Vec<(f32, f32)> {
     w
 }
 
+/// A damaged float file can hold samples that are no number, or absurdly loud ones. One of
+/// them would stay in the filters and the echo and mute everything played after it.
+fn sane(v: f32) -> f32 {
+    if v.is_finite() { v.clamp(-8.0, 8.0) } else { 0.0 }
+}
+
 pub fn to_stereo(interleaved: &[f32], weights: &[(f32, f32)], out: &mut Vec<f32>) {
     out.clear();
     let ch = weights.len().max(1);
@@ -137,8 +143,8 @@ pub fn to_stereo(interleaved: &[f32], weights: &[(f32, f32)], out: &mut Vec<f32>
             l += x * wl;
             r += x * wr;
         }
-        out.push(l);
-        out.push(r);
+        out.push(sane(l));
+        out.push(sane(r));
     }
 }
 
@@ -457,6 +463,14 @@ mod tests {
         let h = std::f32::consts::FRAC_1_SQRT_2;
         assert!((out[0] - (1.0 + h)).abs() < 1e-6);
         assert!((out[1] - (h + h)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn broken_samples_never_reach_the_effects() {
+        let stereo = SignalSpec::new(44100, Channels::FRONT_LEFT | Channels::FRONT_RIGHT);
+        let mut out = vec![];
+        to_stereo(&[f32::NAN, 0.5, f32::INFINITY, -1e30], &downmix_weights(&stereo), &mut out);
+        assert_eq!(out, vec![0.0, 0.5, 0.0, -8.0]);
     }
 }
 
