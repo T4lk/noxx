@@ -178,6 +178,32 @@ pub struct Integrations {
     pub sc_syncing: bool,
 }
 
+/// A coming moment (unix seconds): "today 18:40", "tomorrow 09:05", "28 Dec 09:05".
+pub fn day_time(at: u64) -> String {
+    use chrono::TimeZone as _;
+    let Some(t) = chrono::Local.timestamp_opt(at as i64, 0).single() else { return "tomorrow".into() };
+    day_time_from(t.naive_local(), chrono::Local::now().date_naive())
+}
+
+fn day_time_from(t: chrono::NaiveDateTime, today: chrono::NaiveDate) -> String {
+    let day = match (t.date() - today).num_days() {
+        0 => "today".to_string(),
+        1 => "tomorrow".to_string(),
+        _ => t.format("%-d %b").to_string(),
+    };
+    format!("{day} {}", t.format("%H:%M"))
+}
+
+/// What the SoundCloud row adds about hearts that aren't on SoundCloud ("" = nothing).
+pub fn waiting_text(count: usize, blocked: bool) -> String {
+    let n = if count == 1 { "1 like".to_string() } else { format!("{count} likes") };
+    match (count, blocked) {
+        (0, _) => String::new(),
+        (_, true) => format!("{n} not on SoundCloud: it isn't taking them from noxx right now"),
+        (_, false) => format!("{n} waiting to go to SoundCloud"),
+    }
+}
+
 /// "just now", "5 min ago", "2 h ago", "3 days ago".
 pub fn ago(t: SystemTime) -> String {
     let s = SystemTime::now().duration_since(t).unwrap_or(Duration::ZERO).as_secs();
@@ -358,6 +384,18 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn says_when_a_sign_in_ends_and_what_waits() {
+        let d = |d| chrono::NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+        let at = |x| d(x).and_hms_opt(9, 5, 0).unwrap();
+        assert_eq!(day_time_from(at(22), d(22)), "today 09:05");
+        assert_eq!(day_time_from(at(23), d(22)), "tomorrow 09:05");
+        assert_eq!(day_time_from(at(28), d(22)), "28 Dec 09:05");
+        assert_eq!(waiting_text(0, true), "");
+        assert_eq!(waiting_text(1, false), "1 like waiting to go to SoundCloud");
+        assert!(waiting_text(3, true).starts_with("3 likes not on SoundCloud"));
+    }
     use serde_json::json;
 
     #[test]

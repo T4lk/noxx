@@ -318,7 +318,7 @@ impl NoxxApp {
                 _ => div()
                     .size(px(30.0))
                     .rounded_full()
-                    .bg(if acct.expired { c(DANGER) } else { c(ACCENT) })
+                    .bg(c(ACCENT))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -329,7 +329,7 @@ impl NoxxApp {
                 div()
                     .text_size(tx(13.5))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(if acct.expired { c(DANGER) } else { c(TEXT) })
+                    .text_color(c(TEXT))
                     .child(l)
             }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -338,8 +338,10 @@ impl NoxxApp {
                     let a = &this.state.read(cx).account;
                     (a.signed_in, a.expired)
                 };
-                // "Connect" and "Reconnect" both mean: sign in again.
-                if !signed || expired {
+                // "Reconnect" is one click: straight to the sign-in.
+                if signed && expired {
+                    this.state.update(cx, |s, cx| s.sign_in(false, cx));
+                } else if !signed {
                     this.open_modal(super::ModalKind::SignIn, window, cx);
                 } else {
                     let b = acct_cell.get();

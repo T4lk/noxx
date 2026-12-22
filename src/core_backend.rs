@@ -193,12 +193,15 @@ fn year(v: &Value) -> Option<u16> {
         .or_else(|| s(v, "year").get(..4).and_then(|y| y.parse().ok()))
 }
 
-fn account_of(st: &noxx_core::ScStatus) -> AccountInfo {
+fn account_of(st: &noxx_core::ScStatus, likes: noxx_core::LikesWaiting) -> AccountInfo {
     AccountInfo {
         signed_in: st.logged_in,
         expired: st.expired,
         name: opt(&st.username),
         avatar: opt(&st.avatar),
+        ends_at: st.ends_at,
+        likes_waiting: likes.count,
+        likes_blocked: likes.blocked,
     }
 }
 
@@ -309,7 +312,7 @@ impl CoreBackend {
                     Err(RecvError::Closed) => break,
                 };
                 let out = match ev {
-                    CoreEvent::ScStatus(st) => BackendEvent::Account(account_of(&st)),
+                    CoreEvent::ScStatus(st) => BackendEvent::Account(account_of(&st, conv.core.soundcloud().likes_waiting())),
                     CoreEvent::LibraryChanged(_) | CoreEvent::LocalFilesChanged { .. } => {
                         BackendEvent::LibraryChanged
                     }
@@ -453,20 +456,31 @@ impl Backend for CoreBackend {
     }
 
     fn account(&self) -> Fut<AccountInfo> {
-        let st = self.core.soundcloud().status();
-        Box::pin(async move { Ok(account_of(&st)) })
+        let sc = self.core.soundcloud();
+        let a = account_of(&sc.status(), sc.likes_waiting());
+        Box::pin(async move { Ok(a) })
     }
 
-    fn sign_in(&self) -> Fut<AccountInfo> {
+    fn sign_in(&self, browser: bool) -> Fut<AccountInfo> {
         let c = self.core.clone();
-        self.task(async move { Ok(account_of(&c.soundcloud().login_browser().await?)) })
+        self.task(async move {
+            let sc = c.soundcloud();
+            let st = if browser { sc.login_browser().await? } else { sc.login_window().await? };
+            Ok(account_of(&st, sc.likes_waiting()))
+        })
+    }
+
+    fn has_sign_in_window(&self) -> bool {
+        self.core.soundcloud().has_login_window()
+    }
+
+    fn show_sign_in_window(&self) -> bool {
+        self.core.soundcloud().show_login_window()
     }
 
     fn sign_out(&self) -> Fut<AccountInfo> {
-        let sc = self.core.soundcloud();
-        sc.logout();
-        let st = sc.status();
-        Box::pin(async move { Ok(account_of(&st)) })
+        self.core.soundcloud().logout();
+        self.account()
     }
 
     // ---- browsing

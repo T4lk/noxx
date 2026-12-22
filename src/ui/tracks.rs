@@ -113,6 +113,8 @@ impl NoxxApp {
         let playing = st.player.current.as_ref().is_some_and(|c| c.key == t.key);
         let is_playing = playing && st.player.playing;
         let liked = st.is_liked(&t.key);
+        // Liked in noxx while the connected SoundCloud account doesn't have it (yet).
+        let not_there = st.account.signed_in && crate::app_state::mirrored_to_sc(t);
         let badges: Vec<crate::model::LikeSource> = if opts.like_badges {
             st.likes_page.badges.get(&t.key).cloned().unwrap_or_default()
         } else {
@@ -234,7 +236,7 @@ impl NoxxApp {
                         ),
                     ),
             )
-            .children((!badges.is_empty()).then(|| like_badges(&badges)))
+            .children((!badges.is_empty()).then(|| like_badges(&badges, not_there)))
             .child(actions)
             .when(liked && !opts.hide_fav, |d| d.child(crate::assets::heart(true, 13.0, c(ACCENT))))
             .child(
@@ -318,7 +320,8 @@ impl NoxxApp {
 }
 
 /// The Likes list's service badges ("noxx", "SoundCloud", "Spotify").
-fn like_badges(sources: &[crate::model::LikeSource]) -> AnyElement {
+fn like_badges(sources: &[crate::model::LikeSource], not_there: bool) -> AnyElement {
+    let only_noxx = not_there && sources == [crate::model::LikeSource::Noxx];
     div()
         .flex()
         .flex_none()
@@ -334,7 +337,7 @@ fn like_badges(sources: &[crate::model::LikeSource]) -> AnyElement {
                 .text_size(tx(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(c(DIM))
-                .child(s.label())
+                .child(if only_noxx { "noxx only" } else { s.label() })
         }))
         .into_any_element()
 }

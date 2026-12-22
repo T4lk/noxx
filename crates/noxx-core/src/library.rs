@@ -97,6 +97,20 @@ impl Library {
         self.save();
     }
 
+    /// [`apply_likes`](Self::apply_likes) when `fresh` likes were sent so recently that
+    /// SoundCloud's list may not show them yet: they stay.
+    pub fn apply_likes_with(&mut self, liked: Vec<(Track, i64)>, fresh: &[String]) -> SyncResult {
+        self.data.synced_like_ids.retain(|id| !fresh.contains(id));
+        let r = self.apply_likes(liked);
+        let mut again: Vec<String> = fresh.iter().filter(|id| self.is_favorite(id)).cloned().collect();
+        if !again.is_empty() {
+            again.append(&mut self.data.synced_like_ids);
+            self.data.synced_like_ids = again;
+            self.save();
+        }
+        r
+    }
+
     /// Mirror SoundCloud likes into favorites:
     /// liked tracks first in SoundCloud's order (newest like on top), then
     /// favorites that never came from SoundCloud. Tracks that came from an

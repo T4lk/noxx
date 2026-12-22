@@ -472,6 +472,12 @@ pub struct AccountInfo {
     pub expired: bool,
     pub name: Option<String>,
     pub avatar: Option<String>,
+    /// When this sign-in ends (unix seconds): it came without what noxx needs to renew it.
+    pub ends_at: Option<u64>,
+    /// Hearts that haven't reached SoundCloud yet.
+    pub likes_waiting: usize,
+    /// SoundCloud refuses noxx's likes for now.
+    pub likes_blocked: bool,
 }
 
 // ---------------------------------------------------------------- prefs

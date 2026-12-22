@@ -23,5 +23,9 @@ dirs = "6"
 # local dates for Wrapped (already in the tree)
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
+# the SoundCloud sign-in window (signin_window_win.rs)
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

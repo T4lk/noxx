@@ -446,7 +446,7 @@ impl NoxxApp {
                 let name = if text.is_empty() { "My playlist".to_string() } else { text };
                 self.state.update(cx, |s, cx| s.create_playlist(name, t, cx));
             }
-            ModalKind::SignIn => self.state.update(cx, |s, cx| s.sign_in(cx)),
+            ModalKind::SignIn => self.state.update(cx, |s, cx| s.sign_in(false, cx)),
             ModalKind::RenamePlaylist(id, _) => {
                 if !text.is_empty() {
                     self.state.update(cx, |s, cx| s.rename_playlist(&id, text, cx));
@@ -492,13 +492,14 @@ impl NoxxApp {
             ),
             ModalKind::SignIn => (
                 "Connect SoundCloud",
-                Some(
-                    "Sign in to sync your likes and playlists. Your likes sync on launch and every 30 minutes."
-                        .to_string(),
-                ),
-                Some("Open sign-in"),
+                Some(if self.state.read(cx).has_sign_in_window() {
+                    "Brings in your likes and playlists. A window opens with SoundCloud's own sign-in page: sign in there, then close it. noxx never sees your password.".to_string()
+                } else {
+                    "Brings in your likes and playlists. Your browser opens and shows the steps.".to_string()
+                }),
+                Some(if self.state.read(cx).has_sign_in_window() { "Open sign-in window" } else { "Open browser" }),
                 false,
-                420.0,
+                480.0,
             ),
             ModalKind::Shortcuts => ("Keyboard shortcuts", None, None, false, 560.0),
             ModalKind::RenamePlaylist(..) => ("Rename playlist", None, Some("Rename"), true, 420.0),
@@ -532,6 +533,8 @@ impl NoxxApp {
             }
         };
         let shortcuts = matches!(m.kind, ModalKind::Shortcuts);
+        // Connecting SoundCloud: the sign-in window, or the user's own browser.
+        let both_ways = matches!(m.kind, ModalKind::SignIn) && self.state.read(cx).has_sign_in_window();
         let danger = matches!(m.kind, ModalKind::DeletePlaylist(..) | ModalKind::SpotifySignOut);
         let (glyph, a, b) = match &m.kind {
             ModalKind::CreatePlaylist(_) => (IconName::ListPlus, COOKIE_9, FLOWER),
@@ -578,7 +581,13 @@ impl NoxxApp {
                 cx,
             )
             .on_click(cx.listener(|this, _, w, cx| this.close_modal(w, cx)));
-        let mut buttons = div().mt(px(12.0)).flex().justify_end().gap(px(10.0)).child(cancel);
+        let own_browser = both_ways.then(|| {
+            self.button("modal-own-browser", None, Some("Use my browser".into()), Kind::OnRaised, 40.0, cx).on_click(cx.listener(|this, _, w, cx| {
+                this.close_modal(w, cx);
+                this.state.update(cx, |s, cx| s.sign_in(true, cx));
+            }))
+        });
+        let mut buttons = div().mt(px(12.0)).flex().justify_end().gap(px(10.0)).child(cancel).children(own_browser);
         if let Some(ok) = ok {
             buttons = buttons.child(
                 self.button("modal-ok", None, Some(ok.to_string().into()), if danger { Kind::Danger } else { Kind::Accent }, 40.0, cx)

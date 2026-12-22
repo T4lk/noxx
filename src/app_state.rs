@@ -65,7 +65,16 @@ pub trait Backend: 'static {
     fn load_prefs(&self) -> Prefs;
     fn save_prefs(&self, prefs: &Prefs);
     fn account(&self) -> Fut<AccountInfo>;
-    fn sign_in(&self) -> Fut<AccountInfo>;
+    /// Connects SoundCloud in noxx's own sign-in window, or (`browser`) with the bookmark in
+    /// the user's browser.
+    fn sign_in(&self, browser: bool) -> Fut<AccountInfo>;
+    fn has_sign_in_window(&self) -> bool {
+        false
+    }
+    /// Brings an open sign-in window to the front; false when there is none.
+    fn show_sign_in_window(&self) -> bool {
+        false
+    }
     fn sign_out(&self) -> Fut<AccountInfo>;
 
     // ---- browsing
@@ -245,6 +254,8 @@ pub struct AppState {
     pub prefs: Prefs,
     pub player: PlayerState,
     pub account: AccountInfo,
+    /// Counts sign-ins: only the last one started has a say.
+    sign_in_seq: u64,
     pub home: Load<HomeFeed>,
     pub discover: Load<DiscoverFeed>,
     /// A "more My Wave" fetch is in flight.
@@ -321,6 +332,7 @@ impl AppState {
             prefs,
             player,
             account: AccountInfo::default(),
+            sign_in_seq: 0,
             home: Load::Loading,
             discover: Load::Loading,
             wave_loading: false,
@@ -834,19 +846,18 @@ impl AppState {
     pub(crate) fn set_like(&mut self, t: &TrackRow, on: bool, toast: bool, cx: &mut Context<Self>) {
         // Optimistic: the heart flips at once, the backend confirms.
         self.like_seq += 1;
-        let signed_in = self.account.signed_in;
+        let to_sc = self.account.signed_in && mirrored_to_sc(t);
         if on {
             self.liked.insert(t.key.clone());
             if let Load::Ready(lib) = &mut self.library {
                 let mut t = t.clone();
                 t.liked = true;
-                // The core likes SoundCloud tracks on SoundCloud too while signed in.
-                let source = if signed_in && t.source == Source::SoundCloud { LikeSource::SoundCloud } else { LikeSource::Noxx };
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_millis() as i64)
                     .ok();
-                lib.like_info.insert(t.key.clone(), LikeInfo { source, liked_at: now });
+                // It says "SoundCloud" once SoundCloud has it.
+                lib.like_info.insert(t.key.clone(), LikeInfo { source: LikeSource::Noxx, liked_at: now });
                 lib.likes.insert(0, t);
             }
         } else {
@@ -857,10 +868,9 @@ impl AppState {
             }
         }
         self.rebuild_likes();
-        // A heart that goes to SoundCloud too only says something if SoundCloud refuses it
-        // (a like then stays noxx-only, an unlike is put back, and a toast says so).
-        if toast && !(signed_in && mirrored_to_sc(t)) {
-            self.toast(if on { "Added to your likes" } else { "Removed from your likes" }, cx);
+        // A heart that goes to SoundCloud too only says something when it can't get there now.
+        if toast && let Some(text) = like_text(on, to_sc, &self.account) {
+            self.toast(text, cx);
         }
         cx.notify();
         let f = self.backend.set_liked(t.clone(), on);
@@ -973,27 +983,67 @@ impl AppState {
         });
     }
 
-    pub fn sign_in(&mut self, cx: &mut Context<Self>) {
-        let f = self.backend.sign_in();
-        self.run(f, cx, |s, a, cx| {
-            if a.signed_in {
-                s.toast(
-                    format!("Connected as {}", a.name.clone().unwrap_or_default()),
-                    cx,
-                );
+    /// Connects SoundCloud: in the sign-in window, or with the user's own browser (`browser`,
+    /// and wherever that window isn't available).
+    pub fn sign_in(&mut self, browser: bool, cx: &mut Context<Self>) {
+        if !browser && self.backend.show_sign_in_window() {
+            return;
+        }
+        let browser = browser || !self.backend.has_sign_in_window();
+        self.sign_in_seq += 1;
+        let seq = self.sign_in_seq;
+        self.toast(
+            if browser { "Follow the steps in your browser to connect SoundCloud" } else { "Sign in to SoundCloud in the new window, then close it" },
+            cx,
+        );
+        let f = self.backend.sign_in(browser);
+        self.run_or(f, cx, move |s, r, cx| {
+            // Another sign-in was started meanwhile.
+            if s.sign_in_seq != seq {
+                return;
             }
-            s.account = a;
-            s.reload_library(cx);
-            cx.notify();
+            match r {
+                Ok(a) => {
+                    if a.signed_in {
+                        let who = a.name.clone().unwrap_or_default();
+                        s.toast(
+                            match a.ends_at {
+                                Some(t) => format!("Connected as {who}, but only until {}. SoundCloud didn't give noxx a login that lasts", crate::integrations::day_time(t)),
+                                None => format!("Connected as {who}"),
+                            },
+                            cx,
+                        );
+                    }
+                    s.set_account(a, cx);
+                    s.reload_library(cx);
+                }
+                Err(e) => s.toast_err(format!("{e:#}"), cx),
+            }
         });
+    }
+
+    pub fn has_sign_in_window(&self) -> bool {
+        self.backend.has_sign_in_window()
+    }
+
+    fn set_account(&mut self, a: AccountInfo, cx: &mut Context<Self>) {
+        let works = |a: &AccountInfo| a.signed_in && !a.expired;
+        let changed = a.signed_in != self.account.signed_in || works(&a) != works(&self.account);
+        self.account = a;
+        if changed {
+            // SoundCloud's mixes, stations and playlists come and go with the account.
+            self.load_home(cx);
+            self.load_discover(cx);
+            self.reload_library(cx);
+        }
+        cx.notify();
     }
 
     pub fn sign_out(&mut self, cx: &mut Context<Self>) {
         let f = self.backend.sign_out();
         self.run(f, cx, |s, a, cx| {
-            s.account = a;
+            s.set_account(a, cx);
             s.toast("Disconnected", cx);
-            cx.notify();
         });
     }
 
@@ -1529,17 +1579,7 @@ impl AppState {
                 }
                 cx.notify();
             }
-            BackendEvent::Account(a) => {
-                let changed = a.signed_in != self.account.signed_in;
-                self.account = a;
-                if changed {
-                    // SoundCloud's mixes, stations and playlists come and go with the account.
-                    self.load_home(cx);
-                    self.load_discover(cx);
-                    self.reload_library(cx);
-                }
-                cx.notify();
-            }
+            BackendEvent::Account(a) => self.set_account(a, cx),
             BackendEvent::Toast(t) => self.toast(t, cx),
             BackendEvent::ToastError(t) => self.toast_err(t, cx),
             BackendEvent::MixesChanged => {
@@ -1552,7 +1592,38 @@ impl AppState {
     }
 }
 
+/// What to say after a heart (`to_sc`: it should reach SoundCloud too); None when it is on its
+/// way there as usual.
+fn like_text(on: bool, to_sc: bool, a: &AccountInfo) -> Option<&'static str> {
+    match (to_sc, on) {
+        (false, true) => Some("Added to your likes"),
+        (false, false) => Some("Removed from your likes"),
+        (true, true) if a.expired => Some("Liked in noxx. It goes to SoundCloud once you reconnect"),
+        (true, false) if a.expired => Some("Unliked in noxx. SoundCloud follows once you reconnect"),
+        (true, true) if a.likes_blocked => Some("Liked in noxx only. SoundCloud isn't taking likes from noxx right now"),
+        (true, false) if a.likes_blocked => Some("Unliked in noxx only. SoundCloud isn't taking changes from noxx right now"),
+        _ => None,
+    }
+}
+
 /// A heart on this row is also sent to SoundCloud (the core's rule: a SoundCloud track id).
 pub(crate) fn mirrored_to_sc(t: &TrackRow) -> bool {
     t.source == Source::SoundCloud && t.key.strip_prefix("sc:").is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AccountInfo, like_text};
+
+    #[test]
+    fn a_heart_says_when_soundcloud_doesnt_get_it() {
+        let ok = AccountInfo { signed_in: true, ..Default::default() };
+        assert_eq!(like_text(true, false, &ok), Some("Added to your likes"));
+        assert_eq!(like_text(true, true, &ok), None);
+        let over = AccountInfo { expired: true, ..ok.clone() };
+        assert!(like_text(true, true, &over).unwrap().contains("reconnect"));
+        let blocked = AccountInfo { likes_blocked: true, ..ok };
+        assert!(like_text(true, true, &blocked).unwrap().contains("noxx only"));
+        assert!(like_text(false, true, &blocked).unwrap().starts_with("Unliked"));
+    }
 }
