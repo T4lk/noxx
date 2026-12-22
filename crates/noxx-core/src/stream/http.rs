@@ -53,7 +53,7 @@ async fn fetch(url: String, headers: Vec<(String, String)>, a: u64, b: u64) -> R
     for (k, v) in &headers {
         req = req.header(k.as_str(), v.as_str());
     }
-    let res = req.send().await.map_err(|e| FetchErr::Net(e.to_string()))?;
+    let res = req.send().await.map_err(|e| FetchErr::Net(e.without_url().to_string()))?;
     let status = res.status().as_u16();
     if res.status().is_client_error() {
         return Err(FetchErr::Dead(status));
@@ -67,7 +67,7 @@ async fn fetch(url: String, headers: Vec<(String, String)>, a: u64, b: u64) -> R
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.rsplit('/').next())
         .and_then(|s| s.trim().parse().ok());
-    let body = res.bytes().await.map_err(|e| FetchErr::Net(e.to_string()))?.to_vec();
+    let body = res.bytes().await.map_err(|e| FetchErr::Net(e.without_url().to_string()))?.to_vec();
     Ok(Fetched { partial: status == 206, total, body })
 }
 
