@@ -173,6 +173,7 @@ pub enum Cmd {
     /// "Import into" in the import dialog (None: a new playlist).
     ImportTarget(Option<(String, String)>),
     SignIn,
+    OpenOnSoundCloud(String),
     SignOut,
     Search(String),
     ClearRecent,
@@ -740,7 +741,12 @@ impl NoxxApp {
                 )
             }),
             Cmd::SleepEnd => st.update(cx, |s, cx| s.set_sleep(Some(crate::app_state::Sleep::EndOfTrack), cx)),
-            Cmd::SignIn => st.update(cx, |s, cx| s.sign_in(cx)),
+            Cmd::SignIn => st.update(cx, |s, cx| s.sign_in(false, cx)),
+            Cmd::OpenOnSoundCloud(url) => {
+                if let Err(e) = crate::system::dialogs::open_url(&url) {
+                    st.update(cx, |s, cx| s.toast_err(format!("Couldn't open the browser: {e}"), cx));
+                }
+            }
             Cmd::SignOut => st.update(cx, |s, cx| s.sign_out(cx)),
             Cmd::Search(q) => self.run_search(q, window, cx),
             Cmd::ClearRecent => st.update(cx, |s, cx| s.clear_recent_searches(cx)),
@@ -833,6 +839,10 @@ impl NoxxApp {
             Item::Sep,
             Item::act("Copy link", Some(I::Link), Cmd::CopyLink(t.clone())),
         ]);
+        // Also the way to like a song there when SoundCloud won't take it from noxx.
+        if let Some(url) = t.url.clone().filter(|u| t.source == Source::SoundCloud && u.starts_with("https://soundcloud.com/")) {
+            items.push(Item::act("Open on SoundCloud", Some(I::ExternalLink), Cmd::OpenOnSoundCloud(url)));
+        }
         items
     }
 
